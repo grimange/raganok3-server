@@ -10,7 +10,7 @@ public sealed partial class NewActivityService
     private void ScheduleDeadline(GameSession session)
     {
         // A bot keeps no calendar wake-ups: each would refresh and save its activity state.
-        if (session.Role == null || session.IsBot || session.Activities.NewActivities == null || session.Activities.ActivityRuntime == null)
+        if (session.Role == null || session.IsStockBot || session.Activities.NewActivities == null || session.Activities.ActivityRuntime == null)
         {
             _deadlines.Cancel(session, DeadlineKey);
             return;

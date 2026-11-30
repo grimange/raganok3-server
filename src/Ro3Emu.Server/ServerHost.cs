@@ -30,12 +30,18 @@ public static class ServerHost
         SocialComposition.AddSocial(builder.Services, options);
         PanelComposition.AddPanel(builder.Services, options);
         BotComposition.AddBots(builder.Services, options);
+#if MVAP
+        Game.Bots.MvapComposition.Add(builder);
+#endif
 
         var app = builder.Build();
         CoreComposition.WireCore(app, options, httpConnections);
         CharacterComposition.WireCharacterCore(app);
         SocialComposition.WireChatChannelRule(app);
         CoreComposition.MapServerEndpoints(app);
+#if MVAP
+        Game.Bots.MvapComposition.Map(app);
+#endif
         WireFeatures(app);
         RegisterGmModules(app);
         PanelComposition.WirePanel(app, options);

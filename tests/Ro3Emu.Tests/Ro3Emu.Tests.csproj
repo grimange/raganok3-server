@@ -47,4 +47,7 @@
     <ProjectReference Include="..\..\tools\EconomyProbe\EconomyProbe.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(MvapPolicyProject)' != ''">
+    <DefineConstants>$(DefineConstants);MVAP</DefineConstants>
+  </PropertyGroup>
 </Project>

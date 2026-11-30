@@ -50,7 +50,7 @@ public abstract class LazyRolePart(GameLoop loop, Accounts.RoleStore roles, ILog
     public void MarkDirty(GameSession s, bool urgent)
     {
         // Checked here, not in Eligible: subclasses override Eligible without the base. Bots persist nothing.
-        if (s.IsBot || !Eligible(s)) return;
+        if (s.IsStockBot || !Eligible(s)) return;
         var part = Get(s) ?? new State();
         Set(s, part);
         part.Applied++;

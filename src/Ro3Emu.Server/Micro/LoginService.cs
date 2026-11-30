@@ -50,6 +50,7 @@ public sealed partial class LoginService(AccountStore accounts, RoleStore roles,
     private async Task<Dictionary<string, object?>> VerifySdkAsync(MicroSession session, string? ticket)
     {
         var account = await accounts.ResolveSdkTokenAsync(ticket);
+        if (account != null && AccountStore.IsMvapAccount(account)) account = null;
         if (account == null)
         {
             // Anyone who reaches the port can send these, so at most one line per 10 s.

@@ -83,7 +83,7 @@ public sealed partial class RoleSessionService(
         session.OfflineBuffsLoaded = false;
         await systems.LeaveAsync(session, Step, () =>
         {
-            if (session.IsBot) return; // bots are placed afresh at every start: nothing of theirs is saved
+            if (session.IsStockBot) return; // bots are placed afresh at every start: nothing of theirs is saved
             if (roles.IsWriterFailed)
             {
                 var p = session.Position;
@@ -238,7 +238,7 @@ public sealed partial class RoleSessionService(
                 if (SelectionPhaseForTest is { } beforeAttach)
                     await beforeAttach("BeforeAttach", session);
                 if (!SelectionAvailable(session)) return;
-                if (!session.IsBot) await roles.TouchLoginAsync(role.Id); // a bot's row is not touched after its creation
+                if (!session.IsStockBot) await roles.TouchLoginAsync(role.Id); // a bot's row is not touched after its creation
                 if (!SelectionAvailable(session)) return;
                 session.ClearRoleLoadState();
                 session.Role = role;
@@ -375,6 +375,9 @@ public sealed partial class RoleSessionService(
     internal async Task WalkAsync(GameSession session, WalkReq walk)
     {
         if (session.Role == null || walk.Pos == null || session.SceneLoading) return;
+#if MVAP
+        if (OperatingSystem.IsLinux() && session.Mvap is { } mvap && !mvap.EnterWalk(session, walk)) return;
+#endif
         if (session.Dead || buffs.HasForbidden(session, ForbiddenState.Walk))
         {
             // The client cannot move now: what it reports later may not include distance covered meanwhile.
@@ -395,6 +398,9 @@ public sealed partial class RoleSessionService(
         session.WorldState.WalkDir = float.IsFinite(walk.Dir) ? walk.Dir : walk.Face;
         session.WorldState.LastWalkUtc = clock.GetUtcNow().UtcDateTime; // also when the walk check is off
         session.WorldState.Walking = !walk.BStop && walk.SpeedRate > 0;
+#if MVAP
+        if (OperatingSystem.IsLinux()) session.Mvap?.WalkApplied(session, session.WorldState.PreviousPosition);
+#endif
         positions.MarkDirty(session, urgent: walk.BStop); // Written lazily, never on the loop
         await systems.MovedAsync(session, walk);
     }

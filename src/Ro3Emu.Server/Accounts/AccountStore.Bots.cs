@@ -13,6 +13,8 @@ public sealed partial class AccountStore
     /// <summary>Whether a name belongs to the reserved bot accounts (any letter case).</summary>
     public static bool IsBotAccount(string name) => name.StartsWith(BotAccountPrefix, StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsMvapAccount(string name) => name.StartsWith("bot-mvap-", StringComparison.OrdinalIgnoreCase);
+
     // One credential for every bot account: nobody signs in to them (the prefix is refused), so there is no password
     // worth 100,000 PBKDF2 rounds per account at a realm's first start.
     private readonly Lazy<(byte[] Hash, byte[] Salt)> _botCredential = new(() =>

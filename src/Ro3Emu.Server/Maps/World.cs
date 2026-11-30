@@ -317,6 +317,14 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         await AfterUnitsEnteredAsync(session, entered);
     }
 
+#if MVAP
+    internal bool IsCurrentMember(GameSession session)
+    {
+        lock (_sync)
+            return _scenes.TryGetValue(session.WorldScene, out var members) && members.Contains(session);
+    }
+#endif
+
     private async Task JoinCoreAsync(GameSession session, List<WorldUnit> entered)
     {
         List<(GameSession Viewer, GameSession Subject)> enters = [];
@@ -334,6 +342,9 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
                 if (other.Visible.Count < other.ViewLimit && Observable(other, session)) { See(other, session); enters.Add((other, session)); }
             }
             members.Add(session);
+#if MVAP
+            session.WorldMembershipGeneration++;
+#endif
             Index(session);
         }
         log.LogInformation("{Name} joins scene {Scene}; sees {Count}", session.Role?.Name, session.SceneEntry, session.Visible.Count);
@@ -784,6 +795,9 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         session.VisibleUnits.Clear();
         bool removed = false;
         foreach (var members in _scenes.Values) removed |= members.Remove(session);
+#if MVAP
+        if (removed) session.WorldMembershipGeneration++;
+#endif
         return removed;
     }
 

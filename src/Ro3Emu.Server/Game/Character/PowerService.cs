@@ -410,7 +410,7 @@ public sealed partial class PowerService : IGameTicker
 
     private void Queue(GameSession s)
     {
-        if (Live(s) && !s.IsBot) _dirty.Add(s); // a bot's power record is never saved
+        if (Live(s) && !s.IsStockBot) _dirty.Add(s); // a bot's power record is never saved
     }
 
     /// <summary>

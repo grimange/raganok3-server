@@ -25,7 +25,6 @@ public sealed partial class BotDirector(IOptions<ServerOptions> options, Account
     private const int LoginBatch = 20;
     /// <summary>Bots logging out at once at a stop.</summary>
     private const int LogoutBatch = 256;
-    private static readonly TimeSpan StepWait = TimeSpan.FromSeconds(15), Poll = TimeSpan.FromMilliseconds(50);
 
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<GameSession> _online = [];
@@ -119,22 +118,10 @@ public sealed partial class BotDirector(IOptions<ServerOptions> options, Account
 
     private async Task<bool> EnterAsync(GameSession session, BotRoster.Member member, CancellationToken stop)
     {
-        var select = new AccountLoginSelectRoleReq { Account = member.Account, AreaId = 1, Id = member.RoleId };
         session.SetSlot(BotSeeder.Request, new BotSeeder.SeedRequest { Profile = member.Profile });
-        await loop.InvokeAsync(async () =>
-        {
-            await sessions.SignInAsync(session, member.Account, register: true);
-            session.ClientAccount = member.Account;
-            await messages.HandleAsync(session, MsgId.LoginRoleSelect, select.ToByteArray());
-        });
-        if (!await WaitAsync(() => session.Role != null && session.SceneLoading && session.Handoff != null, stop)) return false;
-        await loop.InvokeAsync(() =>
-        {
-            var loaded = new SceneLoadedReq { SceneId = session.SceneEntry, ViewMaxCount = 0, NameBoardMaxCount = 0 };
-            return messages.HandleAsync(session, MsgId.SceneLoaded, loaded.ToByteArray());
-        });
-        // Handoff clears last, after the Loaded hooks (the wardrobe among them): the login has written all it writes.
-        if (!await WaitAsync(() => session.Role != null && !session.SceneLoading && session.Handoff == null, stop)) return false;
+        await NativeBotSession.SignInAsync(loop, sessions, session, member.Account);
+        if (!await NativeBotSession.EnterAsync(loop, messages, session, member.Account, member.RoleId, () => true, stop))
+            return false;
         await loop.InvokeAsync(() => WearAsync(session, member.Hair));
         await loop.InvokeAsync(() =>
         {
@@ -169,18 +156,6 @@ public sealed partial class BotDirector(IOptions<ServerOptions> options, Account
         catch (Exception e) when (e is OperationCanceledException or InvalidOperationException) { } // the loop already stopped
     }
 
-    /// <summary>Waits until <paramref name="done"/> holds, reading it on the loop where the session changes.</summary>
-    private async Task<bool> WaitAsync(Func<bool> done, CancellationToken stop)
-    {
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        while (System.Diagnostics.Stopwatch.GetElapsedTime(started) < StepWait && !stop.IsCancellationRequested)
-        {
-            if (await loop.InvokeAsync(() => Task.FromResult(done()))) return true;
-            await Task.Delay(Poll, stop);
-        }
-        return false;
-    }
-
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         await _stopping.CancelAsync();
@@ -208,11 +183,10 @@ public sealed partial class BotDirector(IOptions<ServerOptions> options, Account
     private Task LogoutAsync(GameSession session) => loop.InvokeAsync(async () =>
     {
         long? role = session.Role?.Id; // the handover clears session.Role
-        try { await roleSessions.OnDisconnectedAsync(session); }
+        try { await NativeBotSession.DiscardOnLoopAsync(sessions, roleSessions, session); }
         catch (Exception e) { LogLeaveFailed(log, session.Account ?? "", e); }
         finally
         {
-            sessions.Unregister(session);
             _online.Remove(session);
             if (role is { } id) accounts.ForgetBot(id);
         }

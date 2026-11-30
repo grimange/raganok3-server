@@ -107,7 +107,75 @@ async function adminServerPage() {
       h('div', { class: 'span-6' }, scheduleCard(s.scheduled)),
       h('div', { class: 'span-6' }, maintenanceCard(s.maintenance))),
     rankingsCard(s.hideStaffRankings),
+    autonomousPlayerCard(),
     h('div', { class: 'grid' }, h('div', { class: 'span-12' }, backupsCard(s.backups))),
     h('h2', { class: 'section-title' }, 'Updates'),
     updatesSection(updates));
+}
+
+function autonomousPlayerCard() {
+  const content = h('div', { role: 'status', 'aria-live': 'polite' });
+  const history = h('ol');
+  const refresh = h('button', { type: 'button', class: 'btn secondary sm' }, 'Open trace');
+  let cursor = 0, epoch = '', role = 0, timer = 0, opened = false, generation = 0;
+  async function poll(view) {
+    if (!opened || view !== generation || !content.isConnected) return;
+    let delay = document.hidden ? 30000 : 5000;
+    try {
+      if (document.hidden) return;
+      const base = '/api/admin/autonomous-players';
+      const page = await api('GET', role ? `${base}/${role}/events?epoch=${epoch}&after=${cursor}` : base);
+      if (view !== generation) return;
+      const state = page.status || page;
+      role = state.role;
+      const stale = Date.now() - Date.parse(state.updated) > 10000;
+      content.replaceChildren(facts([
+        ['State', state.state + (stale ? ' (last observed)' : '')],
+        ['Scene', state.scene],
+        ['Receiving client', state.receiverEligible ? 'Eligible' : 'Unavailable'],
+        ['Visible to receiving client', state.viewerShowsActor ? 'Yes' : 'No'],
+        ['Memories', String(state.memoryCount)],
+        ['Pending settlement', state.pending ? 'Yes' : 'No'],
+      ]),
+      h('details', null, h('summary', null, 'Role memory and recovered outcomes'),
+        h('pre', { class: 'break' }, JSON.stringify({ memory: state.memory, results: state.recoverableResults }, null, 2))));
+      if (page.events) {
+        if (page.gap) history.prepend(h('li', null, 'Some earlier events are unavailable.'));
+        for (const event of page.events) {
+          const detail = h('details', null,
+            h('summary', null, `${event.sequence} · ${event.kind} · ${event.reason}`),
+            h('pre', { class: 'break' }, JSON.stringify(event, null, 2)));
+          history.prepend(h('li', null, detail));
+        }
+        while (history.children.length > 64) history.lastElementChild.remove();
+        cursor = page.next;
+      }
+      epoch = state.epoch;
+    } catch (error) {
+      if (view !== generation) return;
+      content.textContent = error.message;
+      if (error.status === 429) delay = 60000;
+      else if ([401, 403, 404].includes(error.status)) {
+        opened = false;
+        refresh.textContent = 'Open trace';
+      }
+    } finally {
+      if (opened && view === generation && content.isConnected) timer = setTimeout(() => poll(view), delay);
+    }
+  }
+  refresh.addEventListener('click', () => {
+    opened = !opened;
+    generation++;
+    refresh.textContent = opened ? 'Close trace' : 'Open trace';
+    if (opened) poll(generation);
+    else {
+      clearTimeout(timer);
+      content.replaceChildren();
+      history.replaceChildren();
+      role = 0;
+      cursor = 0;
+      epoch = '';
+    }
+  });
+  return card('Autonomous player', refresh, body(content, history));
 }

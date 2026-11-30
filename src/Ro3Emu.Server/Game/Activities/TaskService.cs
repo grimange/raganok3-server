@@ -29,7 +29,8 @@ public sealed partial class TaskService
     private const TaskState Running = TaskState.Running, Finished = TaskState.Finish, Delivered = TaskState.Delivery;
 
     // LC_ConditionDefine.enum_Progress target types
-    private const int TDialog = 104001, TArea = 104003, TBaseLevel = 101002, TClientInteract = 103046;
+    private const int TDialog = 104001, TBaseLevel = 101002, TClientInteract = 103046;
+    internal const int TArea = 104003;
     internal const int TPlot = 309002;
     private const int TKill = 104002, TKillInvolved = 104014, TKillOnMap = 310001, TJobChange = 104005, TSkillPoints = 104012,
         TStatPoints = 104013, TTaskDone = 104004, TJobRank = 101019;
@@ -303,6 +304,15 @@ public sealed partial class TaskService
     /// </summary>
     public Task OnAreaAsync(GameSession session, ClientEnterAreaReq req)
     {
+#if MVAP
+        if (OperatingSystem.IsLinux() && session.Mvap is { } mvap)
+        {
+            if (req.AreaId != Bots.MvapOptions.RootRegion || !_scene.NearKnownRegion(session, req.AreaId)) return Task.CompletedTask;
+            return ProgressAsync(session, TArea,
+                t => t is [TArea, Bots.MvapOptions.SouthGate, Bots.MvapOptions.RootRegion] ? 1 : 0,
+                d => d.Id == Bots.MvapOptions.RootTask, guard: () => OperatingSystem.IsLinux() && mvap.EnterQuest(session, Rap.Mvap.Cue.StarterArea));
+        }
+#endif
         if (!_scene.NearRegion(session, req.AreaId))
         {
             _scene.Cheats.Refused(session, CheatMonitor.QuestArea,
@@ -564,15 +574,15 @@ public sealed partial class TaskService
     /// </summary>
     /// <param name="countsOnly">A kill: only the quests' counts can move here, see <see cref="SettleAsync"/>.</param>
     internal async Task ProgressAsync(GameSession session, int? type, Func<long[], long> amount, Func<TaskDef, bool>? eligible = null,
-        bool countsOnly = false)
+        bool countsOnly = false, Func<bool>? guard = null)
     {
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
-        await ProgressCoreAsync(session, type, amount, eligible, countsOnly);
+        await ProgressCoreAsync(session, type, amount, eligible, countsOnly, guard);
     }
 
     private async Task ProgressCoreAsync(GameSession session, int? type, Func<long[], long> amount, Func<TaskDef, bool>? eligible = null,
-        bool countsOnly = false)
+        bool countsOnly = false, Func<bool>? guard = null)
     {
         if (session.Tasks == null || session.Progress == null) return;
         bool changed = false;
@@ -590,6 +600,7 @@ public sealed partial class TaskService
                 long previous = Math.Clamp(info.CompleteNum[i], 0, required);
                 long next = gain >= required - previous ? required : previous + gain;
                 if (next == info.CompleteNum[i]) continue;
+                if (guard?.Invoke() == false) return;
                 info.CompleteNum[i] = next;
                 changed = true;
             }
@@ -741,12 +752,17 @@ public sealed partial class TaskService
             };
             string awardSource = $"task/{session.Role!.Id}/{id}/{next.CompleteTaskNum[id]}/" +
                 $"{session.Activities.Daily?.DailyEpoch ?? 0}/{session.Activities.Daily?.WeeklyEpoch ?? 0}";
+            object outcome = new { Version = 1, Task = id, Count = next.CompleteTaskNum[id], plan.AwardId };
+#if MVAP
+            if (OperatingSystem.IsLinux() && session.Mvap?.Lineage(id, awardSource) is { } intent)
+                outcome = new { Version = 1, Task = id, Count = next.CompleteTaskNum[id], plan.AwardId, MvapIntent = intent };
+#endif
             if (!await _character.ApplyAwardAsync(session, plan, def.Exp, costs, next.ToByteArray(),
                 JsonSerializer.SerializeToUtf8Bytes(runtime), expectedDaily: daily?.Before, nextDaily: daily?.After,
                 expectedTasks: expectedTasks, persist: questMount is { } ride ? tx => _mounts.PersistQuestRide(session, ride, tx) : null,
                 committed: questMount is { } appliedRide ? () => _mounts.ApplyQuestRideCore(session, context, appliedRide) : null,
                 ownedAward: new CharacterService.OwnedAwardSource("cd13e/quest-award", awardSource,
-                    new { Version = 1, Task = id, Count = next.CompleteTaskNum[id], plan.AwardId })))
+                    outcome)))
                 return daily == null ? ErrorCodes.ItemsShort : ErrorCodes.Unknown;
             session.Activities.TaskRuntime = runtime;
             deliveredPlan = plan;
@@ -923,16 +939,7 @@ public sealed partial class TaskService
     internal Dictionary<long, TaskDef> Defs()
     {
         if (_defs != null) return _defs;
-        var defs = new Dictionary<long, TaskDef>();
-        foreach (var row in _data.Table("TaskConfig").Values)
-        {
-            long id = GameData.Int(row, "_iTaskID");
-            if (id == 0) continue;
-            defs[id] = new TaskDef(id, (int)GameData.Int(row, "_iTaskType"), Longs(row, "_kPreTask"), GameData.Int(row, "_iCondition"),
-                (int)First(row, "_kAcceptTask"), (int)First(row, "_kDeliverTask"), Targets(row), GameData.Int(row, "_iAward"),
-                Longs(row, "_kEXP") is [1, var exp, ..] ? exp : 0,
-                Longs(row, "_kAcceptTask"), Longs(row, "_kDeliverTask"), Actions(row, "_kAcceptAction"), Actions(row, "_kEXECAction"), Actions(row, "_kTrack"));
-        }
+        var defs = TaskDefinitionReader.Read(_data);
         var children = new Dictionary<long, List<long>>();
         foreach (var def in defs.Values)
             foreach (var pre in def.Pre)
@@ -946,13 +953,6 @@ public sealed partial class TaskService
     internal static long[] Longs(JsonElement row, string field) =>
         row.TryGetProperty(field, out var a) && a.ValueKind == JsonValueKind.Array
             ? [.. a.EnumerateArray().Select(e => (long)(GameData.Number(e) ?? 0))] : [];
-
-    private static long First(JsonElement row, string field) => Longs(row, field) is [var first, ..] ? first : 0;
-
-    private static long[][] Targets(JsonElement row) =>
-        row.TryGetProperty("_kProgressTarget", out var a) && a.ValueKind == JsonValueKind.Array
-            ? [.. a.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.Array && t.GetArrayLength() > 0).Select(t => t.EnumerateArray().Select(e => (long)(GameData.Number(e) ?? 0)).ToArray())]
-            : [];
 
     // ---- subsystem facades (TaskDomainService) ----
 

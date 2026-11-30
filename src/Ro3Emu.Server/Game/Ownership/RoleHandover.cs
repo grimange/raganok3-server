@@ -100,7 +100,7 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
             }
             PhaseForTest?.Invoke("BeforeFence", session);
             // A bot wrote nothing since its login: no durable fence to read (one read per bot at a stop adds up).
-            if (!session.IsBot)
+            if (!session.IsStockBot)
             {
                 var durable = await ReadFenceAsync(owner.RoleId);
                 if (durable.Deleted || durable.Epoch != owner.LifecycleEpoch ||

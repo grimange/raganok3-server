@@ -33,7 +33,7 @@ public sealed partial class BotSeeder(GameData data, CharacterService character,
 
     private async Task LoginAsync(GameSession session)
     {
-        if (!session.IsBot || session.GetSlot(Request) is not { } request || session.Progress is not { } p) return;
+        if (!session.IsStockBot || session.GetSlot(Request) is not { } request || session.Progress is not { } p) return;
         session.SetSlot(Request, null);
         if (!Needs(request.Profile, p.Level, p.Career)) return;
         await SeedAsync(session, request.Profile);

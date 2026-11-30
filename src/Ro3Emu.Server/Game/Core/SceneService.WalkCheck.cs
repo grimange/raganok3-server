@@ -23,7 +23,7 @@ public sealed partial class SceneService
     /// </summary>
     public async Task<bool> AcceptWalkAsync(GameSession s, WalkReq walk)
     {
-        var mode = options.Value.WalkCheck;
+        var mode = s.IsMvap ? "enforce" : options.Value.WalkCheck;
         if (mode == "off") return true;
         var now = s.UtcNow;
         var from = s.Position;
@@ -64,7 +64,7 @@ public sealed partial class SceneService
         if (WalkOnRide?.Invoke(s) == true) return null;
         double speed = WalkSpeed(s), available = s.WalkAllowance.Available(now, speed);
         bool bridged = WalkBridged?.Invoke(s, from, to) == true;
-        if (!bridged && worldData.Map(s.SceneEntry)?.Nav is { } nav && NavProblem(nav, from, to, available, ref spend) is { } blocked)
+        if (!s.IsMvap && !bridged && worldData.Map(s.SceneEntry)?.Nav is { } nav && NavProblem(nav, from, to, available, ref spend) is { } blocked)
             return blocked;
         if (WalkBlocked?.Invoke(s, from, to) == true) return "path crosses an air wall";
         return spend > available + 1e-3 ? $"too fast ({spend:F1} m, {available:F1} m allowed at {speed:F1} m/s)" : null;

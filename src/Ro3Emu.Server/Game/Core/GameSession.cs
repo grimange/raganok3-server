@@ -58,6 +58,14 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
 
     /// <summary>An in-process player (Ro3Emu:SoloWorld:Bots): shown like any player, never persisted after its creation.</summary>
     internal bool IsBot => Channel is Bots.BotChannel;
+#if MVAP
+    internal Bots.MvapController? Mvap { get; init; }
+    internal bool IsMvap => Mvap != null;
+    internal long WorldMembershipGeneration { get; set; }
+#else
+    internal bool IsMvap => false;
+#endif
+    internal bool IsStockBot => IsBot && !IsMvap;
 
     /// <summary>The socket dropped and the role waits in its reconnect grace.</summary>
     internal bool TransportLost { get; set; }
@@ -174,7 +182,20 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
     public SceneHandoff? Handoff { get; set; }
 
     /// <summary>Last position the client reported (WALK is client-authoritative), and the facing in degrees.</summary>
+#if MVAP
+    private Romsg.Vec3 _position = new();
+    public Romsg.Vec3 Position
+    {
+        get => _position;
+        set
+        {
+            _position = value;
+            if (OperatingSystem.IsLinux()) Mvap?.PositionChanged(this);
+        }
+    }
+#else
     public Romsg.Vec3 Position { get; set; } = new();
+#endif
 
     public float Face { get; set; }
 

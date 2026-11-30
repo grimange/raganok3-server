@@ -9,7 +9,7 @@ namespace Ro3Emu.Server.Game;
 public sealed partial class TaskService
 {
     /// <summary>Preserve action slots, order and string parameters, including the empty sentinel (§1).</summary>
-    private static string[][] Actions(JsonElement row, string field) =>
+    internal static string[][] Actions(JsonElement row, string field) =>
         row.TryGetProperty(field, out var array) && array.ValueKind == JsonValueKind.Array
             ? [.. array.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.Array
                 ? a.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString()).ToArray()

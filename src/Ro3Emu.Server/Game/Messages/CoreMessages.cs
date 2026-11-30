@@ -107,7 +107,7 @@ public sealed class CoreMessages(
         {
             await tasks.OnAreaAsync(session, area);
             // A region whose action is server-hosted (613 EnterDungeon_Sever) is the server's to run.
-            if (scene.ServerHostedRegion(session, area.AreaId) is { } region) await dungeons.EnterFromRegionAsync(session, region);
+            if (!session.IsMvap && scene.ServerHostedRegion(session, area.AreaId) is { } region) await dungeons.EnterFromRegionAsync(session, region);
         });
         routes.Map<TriggerTaskEventReq>(TaskService.TriggerTaskEvent, "tasks", RouteAdmission.Default, tasks.OnClientInteractAsync);
         routes.Map<PlotActingEndReq>(TaskService.PlotActingEnd, "tasks", RouteAdmission.Default, async (session, plotEnd) =>

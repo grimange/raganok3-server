@@ -48,7 +48,7 @@ internal sealed partial class BotBrain(BotDirector director, RoleSessionService 
     internal static BotMind.Phase PhaseOf(GameSession bot) => bot.GetSlot(Mind)?.State ?? BotMind.Phase.Asleep;
 
     /// <summary>A bot that is asleep; false for any client's session (read on the loop, e.g. by monsters choosing a target).</summary>
-    internal static bool Sleeps(GameSession session) => session.IsBot && IsAsleep(session);
+    internal static bool Sleeps(GameSession session) => session.IsStockBot && IsAsleep(session);
 
     /// <summary>Whether bots on the map live for real: a real player is there, or was there a moment ago, or is arriving.</summary>
     private bool Awake(long worldScene)

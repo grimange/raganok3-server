@@ -119,6 +119,7 @@ public sealed class GameGateServer(
             var token = MessagePackSerializer.Deserialize<Dictionary<string, object?>>(request.Token.Memory, Micro.MicroServiceRouter.Untrusted);
             account = accounts.ResolveEngineSign(token.GetValueOrDefault("Sign") as string);
         }
+        if (account != null && AccountStore.IsMvapAccount(account)) account = null;
         Log.LogInformation("GameGate: {Remote} connectServer {Type} account={Account}", session.Channel.Remote, type, account ?? "?");
         if (account == null || (type == ConnectServerReq.Types.ReqType.SwitchToAccount && account != session.Account))
         {

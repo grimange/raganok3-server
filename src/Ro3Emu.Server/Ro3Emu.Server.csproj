@@ -10,6 +10,16 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(MvapPolicyProject)' != ''">
+    <DefineConstants>$(DefineConstants);MVAP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MvapPolicyProject)' != ''">
+    <ProjectReference Include="$(MvapPolicyProject)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MvapPolicyProject)' == ''">
+    <Compile Remove="Game/Bots/Mvap/**/*.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.Tools">
