@@ -1,0 +1,138 @@
+using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Accounts.Persistence;
+using Ro3Emu.Server.Game;
+using Ro3Emu.Server.Game.Bots;
+using Ro3Emu.Server.Maps;
+
+namespace Ro3Emu.Tests;
+
+/// <summary>The bots' idle life: they walk, turn, meditate and emote through the client's own rules and save nothing.</summary>
+public sealed class SoloWorldBotBrainTests
+{
+    private static async Task RunLoopAsync(TestServer server, TimeSpan time)
+    {
+        var elapsed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await server.OnLoopAsync(() => server.Loop.Schedule(time, () => { elapsed.SetResult(); return Task.CompletedTask; }));
+        await elapsed.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task TheBrainRunsWithoutWritingAnything()
+    {
+        await using var server = await TestServer.StartSyntheticAsync(o =>
+        {
+            o.SoloWorld.Bots = 4;
+            o.SoloWorld.Towns = [SyntheticData.Town];
+            o.SoloWorld.Fields = []; // a town bot, not a farmer of 10111 (SoloWorldOptions.DefaultFields)
+        });
+        await server.Service<BotDirector>().Started.WaitAsync(TimeSpan.FromSeconds(30));
+        await RunLoopAsync(server, TimeSpan.FromSeconds(3));
+        Assert.Equal(0, server.Service<AccountStore>().BotWrites);
+        int online = await server.OnLoopAsync(() => Task.FromResult(server.Service<BotDirector>().Online.Count));
+        Assert.Equal(4, online);
+    }
+
+    [Fact]
+    public async Task BotsSleepWithoutAPlayerAndWakeWhenOneStartsEntering()
+    {
+        await using var server = await TestServer.StartSyntheticAsync(o =>
+        {
+            o.SoloWorld.Bots = 4;
+            o.SoloWorld.Towns = [SyntheticData.Town];
+            o.SoloWorld.Fields = []; // a town bot, not a farmer of 10111 (SoloWorldOptions.DefaultFields)
+        });
+        await server.Service<BotDirector>().Started.WaitAsync(TimeSpan.FromSeconds(30));
+        await RunLoopAsync(server, TimeSpan.FromSeconds(2));
+        Task<int> Asleep() => server.OnLoopAsync(() => Task.FromResult(server.Service<BotDirector>().Online.Count(BotBrain.IsAsleep)));
+        Assert.Equal(4, await Asleep()); // nobody to see them
+        await using var player = await server.InWorldAsync("Visitor"); // enters the bots' town
+        await server.UntilAsync(() => server.Service<BotDirector>().Online.All(b => !BotBrain.IsAsleep(b)), "bots awake");
+        Assert.Equal(0, server.Service<AccountStore>().BotWrites);
+    }
+
+    [Fact]
+    public async Task OnlyAWriteOfASleepingBotTripsTheCounter()
+    {
+        await using var server = await TestServer.StartSyntheticAsync();
+        var accounts = server.Service<AccountStore>();
+        const long Role = 424242;
+        var write = new RoleBlobWritePlan(Role, "tasks", [1]);
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(0, accounts.BotWrites); // not a bot
+        accounts.MarkBotSteady(Role);
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(1, accounts.BotWrites); // logged in and asleep: it did nothing that could write
+        accounts.MarkBotAwake(Role);
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(1, accounts.BotWrites); // awake: it persists like a player
+        accounts.MarkBotAsleep(Role);
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(1, accounts.BotWrites); // just asleep: the tail of an action started while awake
+        accounts.BotSleepGrace = TimeSpan.Zero;
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(2, accounts.BotWrites);
+        accounts.ForgetBot(Role);
+        accounts.ObserveBotWrite(write);
+        Assert.Equal(2, accounts.BotWrites); // logged out
+    }
+
+    [Fact]
+    public async Task AMonsterDoesNotEngageASleepingBot()
+    {
+        await using var server = await TestServer.StartSyntheticAsync(o =>
+        {
+            o.SoloWorld.Bots = 1;
+            o.SoloWorld.Towns = [SyntheticData.Town];
+            o.SoloWorld.Fields = []; // a town bot, not a farmer of 10111 (SoloWorldOptions.DefaultFields)
+        });
+        var director = server.Service<BotDirector>();
+        await director.Started.WaitAsync(TimeSpan.FromSeconds(30));
+        var monsters = server.Service<MonsterService>();
+        var bot = await server.OnLoopAsync(() => Task.FromResult(director.Online.Single()));
+        var template = monsters.Template(16320001) ?? throw new InvalidOperationException("Missing synthetic monster.");
+        var monster = await server.OnLoopAsync(async () => await monsters.SpawnSingleAsync(bot.SceneEntry, 16320001,
+            new MapPoint(bot.Position.X, bot.Position.Y, bot.Position.Z, 0), bot.InstanceId,
+            customTemplate: template with { SpeedCm = 0, RoamDistance = 0, AttackRange = 3f })) ?? throw new InvalidOperationException("No monster.");
+
+        var asleep = await server.OnLoopAsync(() => { monsters.Engage(monster, bot); return Task.FromResult(monster.Target); });
+        Assert.Null(asleep); // nobody sees the map: the bot takes no part in a fight
+
+        var awake = await server.OnLoopAsync(async () =>
+        {
+            await director.Brain!.WakeAsync(bot.WorldScene);
+            monsters.Engage(monster, bot);
+            return monster.Target;
+        });
+        Assert.Same(bot, awake);
+    }
+
+    [ClientDataFact]
+    public async Task BotsWalkAroundAClientTownAndSaveNothing()
+    {
+        await using var server = await TestServer.StartClientAsync(o =>
+        {
+            o.SoloWorld.Bots = 40;
+            o.SoloWorld.Towns = [10100]; // Prontera
+            o.SoloWorld.Fields = []; // all of them in town
+        });
+        var director = server.Service<BotDirector>();
+        await director.Started.WaitAsync(TimeSpan.FromSeconds(90));
+        // As when a player starts entering Prontera (SceneService.PlayerEntering): every bot takes a state at once, a share
+        // of them already walking between the town's places, none waiting for a path search (that froze bots for seconds).
+        await server.OnLoopAsync(() => director.Brain!.WakeAsync(10100));
+        var phases = await server.OnLoopAsync(() => Task.FromResult(director.Online.Select(BotBrain.PhaseOf).ToArray()));
+        Assert.DoesNotContain(BotMind.Phase.Asleep, phases);
+        Assert.DoesNotContain(BotMind.Phase.Planning, phases);
+        int walking = phases.Count(p => p == BotMind.Phase.Walking);
+        Assert.True(walking >= 6, $"only {walking} of 40 bots were walking when the player arrived");
+        var nav = server.Service<Ro3Emu.Server.Maps.WorldData>().Map(10100)!.Nav!;
+        var standing = await server.OnLoopAsync(() => Task.FromResult(director.Online.Select(b => b.Position.Clone()).ToArray()));
+        Assert.All(standing, at => Assert.True(nav.IsWalkable(at.X, at.Y, at.Z), $"a bot was placed off the ground at {at}"));
+        var starts = await server.OnLoopAsync(() => Task.FromResult(director.Online.ToDictionary(b => b, b => b.Position.Clone())));
+        await RunLoopAsync(server, TimeSpan.FromSeconds(20));
+        int moved = await server.OnLoopAsync(() => Task.FromResult(starts.Count(p =>
+            MathF.Abs(p.Key.Position.X - p.Value.X) + MathF.Abs(p.Key.Position.Z - p.Value.Z) > 1)));
+        Assert.True(moved >= 8, $"only {moved} of 40 bots walked");
+        Assert.Equal(0, server.Service<AccountStore>().BotWrites);
+    }
+}

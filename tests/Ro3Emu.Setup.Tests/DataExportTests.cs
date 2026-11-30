@@ -1,4 +1,4 @@
-using Ro3Emu.ClientTools;
+using Ro3Emu.ClientPatching;
 using Ro3Emu.DataExport;
 
 namespace Ro3Emu.Setup.Tests;
@@ -62,6 +62,38 @@ public class DataExportTests
             var plain = json.RootElement.GetProperty("800");
             Assert.Equal("plain", plain.GetProperty("name").GetString());
             Assert.Equal(2, plain.GetProperty("list").GetArrayLength());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("return { x = os.execute('echo hi') }")]
+    [InlineData("return { x = io.open('nope', 'r') }")]
+    [InlineData("return { x = io.popen('echo hi') }")]
+    [InlineData("return { x = dofile('nope.lua') }")]
+    [InlineData("return { x = loadfile('nope.lua') }")]
+    [InlineData("return { x = package.loadlib('kernel32.dll', 'Beep') }")]
+    [InlineData("return { x = debug.getinfo(1) }")]
+    public void LuaSandboxBlocksDangerousGlobalsDuringConfigExport(string maliciousLua)
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-sandbox-");
+        try
+        {
+            string chunkPath = Path.Combine(dir.FullName, "Evil.luac");
+            using (var lua = new KeraLua.Lua())
+            {
+                lua.OpenLibs();
+                lua.PushString(maliciousLua);
+                lua.SetGlobal("SOURCE");
+                lua.PushString(chunkPath);
+                lua.SetGlobal("OUT");
+                Assert.False(lua.DoString("local f = assert(io.open(OUT, 'wb')); f:write(string.dump(assert(load(SOURCE)))); f:close()"));
+            }
+
+            using var exporter = new LuaConfigExporter(dir.FullName);
+            bool ok = exporter.TryExport(chunkPath, out _, out string error);
+            Assert.False(ok, "Malicious Lua chunk should have been blocked by the sandbox.");
+            Assert.NotEmpty(error);
         }
         finally { dir.Delete(true); }
     }
@@ -141,6 +173,63 @@ public class DataExportTests
             Assert.Equal((2, 2), (map.FromTables, map.Ours));
         }
         finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void TraditionalChineseMapPairsTheClientsTaiwanTextsAndRecordsItsLanguage()
+    {
+        var dir = Directory.CreateTempSubdirectory("ro3emu-loc-tw-");
+        try
+        {
+            var zh = Path.Combine(dir.FullName, "zh.json");
+            var tw = Path.Combine(dir.FullName, "tw.json");
+            // 确定 has a Taiwan text, 取消 has none (empty), 英文 is only English in the Taiwan table, 无 is the same text.
+            File.WriteAllText(zh, """{"1":{"_kDes":"确定"},"2":{"_kDes":"取消"},"3":{"_kDes":"英文"},"4":{"_kDes":"无"}}""");
+            File.WriteAllText(tw, """{"1":{"_kDes":"確定"},"2":{"_kDes":" "},"3":{"_kDes":"English"},"4":{"_kDes":"无"}}""");
+            var map = new LocMapBuilder(LocMapBuilder.TraditionalChinese);
+            map.AddClientTables(zh, tw);
+            // A translation into Chinese is kept in this language (the English map drops it), one without the source's Chinese is not.
+            map.AddTranslations(["取消\t取消操作\nabc\t甲乙\n"]);
+            var outFile = Path.Combine(dir.FullName, "loc_en.tsv");
+            map.Write(outFile);
+            var lines = File.ReadAllLines(outFile);
+            Assert.StartsWith(ClientPatcher.GeneratedLocHeader, lines[0]);
+            // 无 maps to itself: without the line Ro3Loc would take the English of its embedded map.
+            Assert.Equal(["确定\t確定", "无\t无", "取消\t取消操作"], lines[1..]);
+            Assert.Equal(LocMapBuilder.TraditionalChinese, LocMapBuilder.LanguageOf(outFile));
+
+            var english = Path.Combine(dir.FullName, "english.tsv");
+            new LocMapBuilder().Write(english);
+            Assert.Equal(LocMapBuilder.English, LocMapBuilder.LanguageOf(english));
+            Assert.Equal(LocMapBuilder.English, LocMapBuilder.LanguageOf(Path.Combine(dir.FullName, "absent.tsv")));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("EN", "en")]
+    [InlineData("zh-tw", "zh-TW")]
+    [InlineData("zh-TW", "zh-TW")]
+    [InlineData("fr", null)]
+    [InlineData(null, null)]
+    public void OnlyEnglishAndTraditionalChineseAreSupportedLanguages(string? given, string? expected) =>
+        Assert.Equal(expected, LocMapBuilder.Supported(given));
+
+    [Fact]
+    public void EmbeddedTraditionalChineseTranslationsAreWellFormed()
+    {
+        var files = Flows.Translations(LocMapBuilder.TraditionalChinese);
+        Assert.NotEmpty(files);
+        var map = new LocMapBuilder(LocMapBuilder.TraditionalChinese);
+        map.AddTranslations(files);
+        Assert.True(map.Ours > 1500);
+        foreach (var line in files.SelectMany(f => f.Split('\n')).Where(l => l.Length > 0))
+        {
+            var columns = line.Split('\t');
+            Assert.True(columns.Length == 2 && columns[1].Length > 0, "two columns: " + line);
+            Assert.True(LocMapBuilder.HasCjk(columns[0]) && LocMapBuilder.HasCjk(columns[1]), "Chinese on both sides: " + line);
+        }
     }
 
     [Fact]

@@ -52,7 +52,6 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _app.StopAsync(); await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dir, true); } catch (IOException) { }
     }
 
@@ -166,7 +165,7 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
         await Next(bot, CombatService.SkillHit, SkillHitInfo.Parser, hit => hit.Dsts.Any(d => d.DstID == actor.Uid && d.IsDead));
     }
 
-    private static async Task<int> Interact(BotClient bot, DungeonService.SceneActorUnit actor, int interaction)
+    private static async Task<int> Interact(BotClient bot, SceneActorUnit actor, int interaction)
     {
         await bot.SendGameAsync(SceneService.NpcInteraction, new NpcInteractionReq
         {
@@ -176,7 +175,7 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
             r => r.Req.NpcUid == actor.Uid && r.Req.InteractionId == interaction)).Result;
     }
 
-    private Task Beside(BotClient bot, DungeonService.SceneActorUnit actor) =>
+    private Task Beside(BotClient bot, SceneActorUnit actor) =>
         OnLoop(() => Service<SceneService>().TeleportInMapAsync(Session(bot), new MapPoint(actor.X + 1, actor.Y, actor.Z, 0)));
 
     private MailService.Mailbox Mailbox(long role) => Service<RoleStore>().LoadMailbox(role) is { Length: > 0 } blob
@@ -210,7 +209,7 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
 
         // DailyActivity 3400 is _iIsCustome with _iTimeCtrlId 1079: the custom rows open it once, the day after the
         // opening day (whatever its weekday) at 20:30-21:00; after the four custom weeks TimeLimitConfig 1079 (row 93)
-        // opens it every Thursday 20:00-20:30.
+        // opens it every Friday 19:30-20:00 (Thursday 20:00 before client 2026.11.24.1).
         var schedule = Service<TimedTodoSchedule>();
         var opening = DateTimeOffset.FromUnixTimeSeconds(Service<ActivityClock>().ServerOpen).UtcDateTime.Date;
         var first = schedule.CurrentOrNext(DraculaWeddingService.Activity,
@@ -219,8 +218,8 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
         Assert.Equal(new DateTimeOffset(opening.AddDays(1).AddHours(21), TimeSpan.Zero), DateTimeOffset.FromUnixTimeSeconds(first.End));
         var later = schedule.CurrentOrNext(DraculaWeddingService.Activity,
             new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds())!;
-        Assert.Equal(new DateTimeOffset(2026, 12, 3, 20, 0, 0, TimeSpan.Zero), DateTimeOffset.FromUnixTimeSeconds(later.Start));
-        Assert.Equal(new DateTimeOffset(2026, 12, 3, 20, 30, 0, TimeSpan.Zero), DateTimeOffset.FromUnixTimeSeconds(later.End));
+        Assert.Equal(new DateTimeOffset(2026, 12, 4, 19, 30, 0, TimeSpan.Zero), DateTimeOffset.FromUnixTimeSeconds(later.Start));
+        Assert.Equal(new DateTimeOffset(2026, 12, 4, 20, 0, 0, TimeSpan.Zero), DateTimeOffset.FromUnixTimeSeconds(later.End));
     }
 
     [ClientDataFact]
@@ -263,7 +262,7 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
         var info = await Next(bob, DungeonService.BaseInfo, DungeonBaseInfoNotify.Parser);
         Assert.Equal([select.BridePlayerId], info.Vars.Single(v => v.VarId == 1301).Vi64);
         // The tracker runs the lair's first task (posted on the member's owner loop).
-        await Until(() => Service<TaskService>().ExtraTasks.SelectMany(f => f(Session(bob)))
+        await Until(() => Service<TaskService>().ExtraTasks.Handlers.SelectMany(f => f(Session(bob)))
             .Any(t => t.TaskId == 9000100 && t.Status == TaskState.Running), "the lair's first task");
 
         var plan = await Read(() => Session(alice).DungeonAttempt!.Plan);
@@ -290,7 +289,7 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
 
         // The key: Alice did the fighting, Bob searches the bushes until one holds it.
         await Until(() => Session(alice).DungeonAttempt?.Wave == plan.Waves.Count - 1, "the key step");
-        await Until(() => Service<TaskService>().ExtraTasks.SelectMany(f => f(Session(bob))).Any(t => t.TaskId == 9000110),
+        await Until(() => Service<TaskService>().ExtraTasks.Handlers.SelectMany(f => f(Session(bob))).Any(t => t.TaskId == 9000110),
             "the lair's last task");
         var actors = await Read(() => Session(alice).DungeonAttempt!.SceneActors.ToArray());
         Assert.Equal(5, actors.Length);
@@ -301,9 +300,9 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
         {
             await Beside(bob, bush);
             Assert.Equal(0, await Interact(bob, bush, (int)Service<DungeonCatalog>().Interactions(bush.NpcId)[0]));
-            if (await Read(() => Session(alice).DungeonAttempt!.Dracula!.Rescuer) != 0) break;
+            if (await Read(() => DraculaWeddingService.RunOf(Session(alice).DungeonAttempt)!.Rescuer) != 0) break;
         }
-        Assert.Equal(Id(bob), await Read(() => Session(alice).DungeonAttempt!.Dracula!.Rescuer));
+        Assert.Equal(Id(bob), await Read(() => DraculaWeddingService.RunOf(Session(alice).DungeonAttempt)!.Rescuer));
         var found = await Next(alice, DungeonService.Event, DungeonEventNotify.Parser, e => e.Vars.Any(v => v.VarId == 1302 && v.Vi64[0] != 0));
         Assert.Equal([Id(bob)], found.Vars.Single(v => v.VarId == 1302).Vi64);
         Assert.True(await Read(() => Session(bob).Buffs.Any(b => b.ConfigId == 4121301)), "the key buff");
@@ -402,6 +401,6 @@ public sealed class DraculaWeddingTests : IAsyncLifetime
         await Next(bride, WorldCoreService.CustomChange, CustomDataChange.Parser, c => Camera(c, Id(guest)));
         await guest.SendGameAsync(TowerService.LeaveDungeon, new LeaveDungeonReq());
         await Next(bride, WorldCoreService.CustomChange, CustomDataChange.Parser, c => Camera(c, 0));
-        Assert.Equal(0, await Read(() => Session(bride).DungeonAttempt!.Dracula!.Watched));
+        Assert.Equal(0, await Read(() => DraculaWeddingService.RunOf(Session(bride).DungeonAttempt)!.Watched));
     }
 }

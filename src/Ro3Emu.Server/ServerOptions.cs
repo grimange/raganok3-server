@@ -72,6 +72,54 @@ public sealed class ServerOptions
     /// returns false. The projection is (inferred), kept for an operator who wants the pet visible.</summary>
     public bool PetWorldFollower { get; set; }
 
+    /// <summary>An optional night look (NightCycleService, docs/systems/night-cycle.md): each player's client draws a dark
+    /// layer over the world by the PC clock (dusk 17-19, night 19-05, dawn 05-06), in towns and fields only. Off by default:
+    /// the original game has no day and night (MapConfig _iWeather is 0 on every map and the client has no weather, sky or
+    /// time-of-day module), so this is the emulator's own addition for an operator who wants it.</summary>
+    public bool NightCycle { get; set; }
+
+    /// <summary>Show overhead guild names and emblems on every map (Ro3Emu.ClientHooks.GuildOverhead, #517). Off by
+    /// default: the original client shows them only on the three maps whose MapConfig._iShowNamePara enables ShowGuildName
+    /// and ShowGuildIcon (plus escort carts). When on, the server sends "guildoverhead on" (message 77012) on login so the
+    /// client hook lifts the per-map limit everywhere.</summary>
+    public bool GuildOverheadAllMaps { get; set; }
+
+    /// <summary>
+    /// The HP and SP a player meditating out of combat (emote 10001) recovers per tick, in percent of its normal recovery.
+    /// 100, the original, by default: the client gives meditation no recovery of its own (#633), so anything above is the
+    /// server's choice. Accepted from 100 to 1000.
+    /// </summary>
+    public int MeditationRecoveryPercent { get; set; } = 100;
+
+    /// <summary>
+    /// Each pet faction's own bonus (#685): PetBaseConfig _iCamp to [AttributeConfig id, value] entries, as
+    /// PublicParamConfig.PetCampDestinyAttribute holds them (the value in 1/10000 of the attribute's _iPreAttri, from 0 to
+    /// 10000). Empty by default, the original: the client reads the Destiny row for every camp (PetCampRules), so all four
+    /// factions give the same bonus. A camp left out keeps that row. The login sends the lists ("petcamp" over message
+    /// 77012) to the client hook Ro3Emu.ClientHooks.PetCampBonus, so the pet panels show the bonus the server applies.
+    /// </summary>
+    public Dictionary<int, Dictionary<int, int>> PetCampAttributes { get; set; } = [];
+
+    /// <summary>
+    /// How long a stop (Ctrl+C, SIGTERM, the panel, POST /ro3emu/shutdown) waits for every online character to be logged
+    /// out and saved before the process exits. Logouts run one after another at roughly 80 a second, so 120 seconds covers
+    /// a few thousand players; a stop that runs out of time exits without the clean-shutdown marker. Accepted from 5 to
+    /// 3600. A service manager must allow more than this plus 30 seconds (systemd TimeoutStopSec, docs/guide/hosting.md).
+    /// </summary>
+    public int ShutdownDrainSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// A kill that only adds to currencies and existing stacks holds its bag sync (5009) until the player has not killed
+    /// for this many milliseconds, then one 5009 carries everything (Game/Character/KillBagSync.cs, inferred; server
+    /// tuning): one 5009 per kill made the client stall for about 100 ms on every kill (#708). 0 sends one 5009 per kill.
+    /// Accepted from 0 to 10000.
+    /// </summary>
+    public int KillBagSyncMs { get; set; } = 2000;
+
+    /// <summary>The longest a held kill bag sync waits while the player keeps killing, in milliseconds (at least
+    /// <see cref="KillBagSyncMs"/>). Accepted from 0 to 60000.</summary>
+    public int KillBagSyncMaxMs { get; set; } = 15000;
+
     /// <summary>Game-message JSON log (data/logs/traffic-*.jsonl): "off", "on" or a comma-separated account list.
     /// Formatting and writes run off the game loop; keep it off for load tests and production.</summary>
     public string TrafficLog { get; set; } = "off";
@@ -98,6 +146,12 @@ public sealed class ServerOptions
     /// the others, "log" counts them and lets them through (CheatMonitor), "off" skips the check.
     /// </summary>
     public string TravelCheck { get; set; } = "enforce";
+
+    /// <summary>
+    /// Debugging only: holds every game gate frame sent to a client this long before it goes out (PhonestChannel.SendDelay),
+    /// in order, so a local client plays as at that ping (a round trip of about this much). 0 (default) sends at once.
+    /// </summary>
+    public int DebugSendDelayMs { get; set; }
 
     /// <summary>Anti-cheat limits and the web panel's suspicious-activity thresholds (CheatMonitor, docs/systems/anticheat.md).</summary>
     public AntiCheatOptions AntiCheat { get; set; } = new();
@@ -157,8 +211,29 @@ public sealed class ServerOptions
     /// <summary>In-game bug reports (FeedbackService, docs/guide/feedback.md).</summary>
     public FeedbackOptions Feedback { get; set; } = new();
 
+    /// <summary>In-process players that populate the towns of a single-player realm (Game/Bots). Off by default.</summary>
+    public SoloWorldOptions SoloWorld { get; set; } = new();
+
     /// <summary>Database copies in DataDir/backups (DatabaseBackup).</summary>
     public BackupOptions Backup { get; set; } = new();
+
+    /// <summary>SQLite page cache of the database writer, in MB (inferred; server tuning). The writer's indexes (receipts,
+    /// sources, ledger legs, items) outgrow a small cache on a realm of several GB, and every miss is a disk read inside a
+    /// write transaction that every other save waits behind.</summary>
+    public int WriterCacheMegabytes { get; set; } = 256;
+
+    /// <summary>Every this many minutes the server log gets where the game loop spent its time (LoopProfileLog; 0 off).</summary>
+    public int LoopProfileLogMinutes { get; set; } = 10;
+
+    /// <summary>Run SQLite PRAGMA quick_check(5) on startup before opening the writer. Fails fast on a corrupt file.</summary>
+    public bool StartupIntegrityCheck { get; set; } = true;
+
+    /// <summary>When true (with StartupIntegrityCheck), run full PRAGMA integrity_check(5) instead of quick_check(5) at startup.</summary>
+    public bool StartupFullIntegrityCheck { get; set; }
+
+    /// <summary>Check at startup even when the last close was clean and the file is unchanged since (Accounts.CleanShutdown).
+    /// Off by default: after a crash, a restore or any change to the file the check always runs.</summary>
+    public bool StartupIntegrityCheckAfterCleanShutdown { get; set; }
 
     /// <summary>The web panel's update manager (Updates.UpdateManager, docs/guide/panel.md).</summary>
     public UpdateOptions Updates { get; set; } = new();
@@ -195,12 +270,23 @@ public sealed class ServerOptions
     public ChatFloodOptions ChatFlood { get; set; } = new();
 
     /// <summary>
+    /// The cooldown the client keeps between two lines on a chat channel (#632): ChatChannelConfig _iID (1 world, 2 guild,
+    /// 3 party ...) to seconds, from 0 to 3600. Empty by default: the client's own _iCD. The client alone keeps the
+    /// cooldown (tip 34047), so the server sends the listed channels on login ("chatcd" over message 77012) and the
+    /// client hook Ro3Emu.ClientHooks.ChatCooldown answers them; AntiCheat:ChatLines and ChatFlood still apply.
+    /// </summary>
+    public Dictionary<int, int> ChatCooldowns { get; set; } = [];
+
+    /// <summary>
     /// Gift code attempts (POST /gift-card/use/v2, docs/systems/gift-codes.md) one remote address, and separately one
     /// account, may make per minute; past it the server answers the refusal code GiftCardRateLimited without looking
     /// the code up. Loopback is exempt from the address budget, as for <see cref="LoginAttemptsPerMinute"/>, but not
     /// from the account budget. Behind a reverse proxy every player shares the proxy's address, so raise this there.
     /// </summary>
     public int GiftCodeAttemptsPerMinute { get; set; } = 10;
+
+    /// <summary>Chat voice messages (ChatService.Voice): clips the client hooks record, kept in memory for fetching.</summary>
+    public ChatVoiceOptions ChatVoice { get; set; } = new();
 
     /// <summary>Team voice relay proof of concept (Voice/, docs TBD). Off until a port is set.</summary>
     public VoiceOptions Voice { get; set; } = new();
@@ -227,6 +313,14 @@ public sealed class ServerOptions
     /// AVATAR_LOSE_CONNECTION_TIMEOUT_SECONDS; it must exceed the client's 20 s + 10 s budgets. 0 turns grace off.
     /// </summary>
     public int ReconnectGraceSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Seconds a scene load (a map change, a line switch, entering the world) may take before the role must reconnect
+    /// (SceneService.ExpireLineLoad). The client names no deadline, so the value is (inferred). It was 30, which dropped
+    /// slower PCs on a busy realm: a live server running a fork saw 615 such timeouts in a day at 30 s and none in its
+    /// first 112 loads at 90 s. Each timeout is logged with its map and the deadline.
+    /// </summary>
+    public int SceneLoadTimeoutSeconds { get; set; } = 90;
 
     /// <summary>
     /// TEST AID, not original behaviour: Survivor Battle (match entry 2) starts with this many entrants in teams of
@@ -263,6 +357,14 @@ public sealed class ServerOptions
     /// original had no such knob.)
     /// </summary>
     public List<FieldExpRule> FieldExpRates { get; set; } = [];
+
+    /// <summary>
+    /// Kill EXP shared with the killer's party (Ro3Emu:PartyExpShare). On by default (owner, 27 Nov 2026), Split. The client
+    /// says nothing on how the original split a kill's EXP; its party tip only promises the TeamExpBuffNum bonus for
+    /// fighting together on one field map (Localization 24112-24116). `Enabled: false` gives a kill's EXP to the killer
+    /// alone. (inferred)
+    /// </summary>
+    public PartyExpShareOptions PartyExpShare { get; set; } = new();
 
     /// <summary>
     /// (inferred) Star Cores drop for roles with the Astral Level open (ParagonService.StarCoreDrops). The client data gives
@@ -308,6 +410,38 @@ public sealed class ServerOptions
 }
 
 /// <summary>
+/// A single-player realm's in-process players (Game/Bots): not the original game. They log in through the same handlers
+/// as clients, stand in the towns and are shown to players; nothing of theirs is saved after their creation. Run them on
+/// a realm of their own (its own DataDir): their accounts and roles live in that database.
+/// </summary>
+public sealed class SoloWorldOptions
+{
+    /// <summary>How many bots log in at start; 0 (default) turns the feature off. Accepted from 0 to 5000.</summary>
+    public int Bots { get; set; }
+
+    /// <summary>The towns bots are spread over (scene ids), each filled below its public line's soft limit so a player
+    /// shares the first line with them. Unset: <see cref="DefaultTowns"/>.</summary>
+    public long[]? Towns { get; set; }
+
+    /// <summary>Prontera, Izlude, Payon, Archer Village, Geffen, Morroc, Alberta: outdoor towns the client loads, with nav grids
+    /// and public lines (MapConfig _iRoleAlert 200 or 75).</summary>
+    public static readonly long[] DefaultTowns = [10100, 10101, 10200, 10201, 10300, 10500, 10600];
+
+    /// <summary>The field maps farming bots fight on (scene ids), whatever their monsters' levels. Unset: every hunting map
+    /// of the client data, each bot on one that suits its level (Game/Bots/BotFields.cs).</summary>
+    public long[]? Fields { get; set; }
+
+    /// <summary>The share of bots that hunt (0 to 1, inferred default 0.65), each field filled to its room at most; the rest
+    /// stand in the towns.</summary>
+    public double FieldShare { get; set; } = 0.65;
+
+    /// <summary>The highest level that hunts on a field, and the highest monster level a bot attacks (inferred default 35): bots
+    /// fight with the normal attack only, which stops holding its own against the monsters above it (from level 39-40 ordinary
+    /// monsters hit far harder, AttriMonsterConfig). A higher hunter stays offline.</summary>
+    public int FarmMaxLevel { get; set; } = 35;
+}
+
+/// <summary>
 /// Switches for test realms (Game/TestingSwitches.cs). None of them is the original game's behaviour; the server logs a
 /// warning at startup while one is on.
 /// </summary>
@@ -320,6 +454,14 @@ public sealed class TestingOptions
     /// <summary>Reward allowances and attempt counters never run out: dungeon reward counts (Realm of the Gods, Phantom
     /// Realm), MVP daily reward counts, the Commendation Vault extra awards and Dodo's Request.</summary>
     public bool UnlimitedRewards { get; set; }
+
+    /// <summary>Load tests only: the database writer sleeps this long (0-1000 ms) before every commit, emulating a slow
+    /// disk such as a VPS one, so loop waits on the writer reproduce on a fast local disk. 0 is off.</summary>
+    public int WriterCommitDelayMs { get; set; }
+
+    /// <summary>Tests only: every reuse of a memoized stat sheet (CharacterStatsService.Stats) is compared with a fresh
+    /// build and a difference throws, so a state change the memo does not notice fails the test that makes it.</summary>
+    public bool VerifyStatsCache { get; set; }
 }
 
 /// <summary>
@@ -373,15 +515,31 @@ public sealed class BossSkillOptions
 /// </summary>
 public sealed class ReceiptRetentionOptions
 {
-    /// <summary>Age in days after which a receipt is compacted; 0 keeps every receipt whole. A compacted receipt still
-    /// replays (by its intent hash), so the window only bounds how far back the offline audit re-checks intents.</summary>
-    public int Days { get; set; } = 2;
+    /// <summary>Age in days after which a receipt is compacted (1); 0 keeps every receipt whole. A replay follows a lost
+    /// acknowledgement or a crash within seconds, so the window only bounds how far back the offline audit re-checks intents.</summary>
+    public int Days { get; set; } = 1;
 
     /// <summary>Receipts compacted per writer transaction.</summary>
     public int BatchSize { get; set; } = 500;
 
     /// <summary>Minutes between compaction runs (the first runs a few minutes after startup).</summary>
     public int IntervalMinutes { get; set; } = 60;
+
+    /// <summary>Age in days after which economy_entry rows are rolled into economy_daily_aggregate and, per owner, into
+    /// economy_owner_daily_aggregate, then pruned (3); 0 keeps raw legs forever. The legs are the widest rows of a farming realm
+    /// (issue #667). The panel's suspicion window and per-character totals add the per-owner sums, so only the row-level detail
+    /// (counterparty, exact time) stops at this age: 3 days covers the panel's 24 h tab and a weekend (inferred; server tuning).</summary>
+    public int LedgerDays { get; set; } = 3;
+
+    /// <summary>Age in days after which mail/* receipt payloads are compacted once their replay keys are stored in
+    /// mail_delivery_replay (2); 0 keeps mail receipts whole. A late repeat of a delivery is still answered from the replay key.</summary>
+    public int MailDays { get; set; } = 2;
+
+    /// <summary>Age in days after which a single-use receipt (a monster kill, a closed quest window, a gathering...) is deleted
+    /// whole (3), once it is compacted and its legs are pruned; never before <see cref="Days"/>, <see cref="LedgerDays"/> or
+    /// <see cref="MailDays"/>. Its key cannot recur, so nothing can need it back (Accounts.Persistence.SingleUseSources, issue
+    /// #667). 0 keeps them compacted forever.</summary>
+    public int ExpireDays { get; set; } = 3;
 }
 
 /// <summary>In-game bug reports: the menu's Feedback button and "/bug" in chat (FeedbackService).</summary>
@@ -409,7 +567,7 @@ public sealed class FeedbackOptions
 
 /// <summary>
 /// Ro3Emu:ChatFlood (Game.ChatFloodGuard): per-account chat limits for a public server, off by default. The numbers
-/// stay above the client's own channel cooldowns (ChatChannelConfig _iCD: world 5 s), so an unmodified client typing
+/// stay above the client's own channel cooldowns (ChatChannelConfig _iCD: world 10 s), so an unmodified client typing
 /// at its fastest is never refused. GM accounts (Ro3Emu:GmAccounts) are exempt.
 /// </summary>
 public sealed class ChatFloodOptions
@@ -477,9 +635,13 @@ public sealed class BackupOptions
     /// <summary>Hours between two copies.</summary>
     public double IntervalHours { get; set; } = 6;
 
-    /// <summary>Newest copies left as plain .db files, ready to restore or open; at least 1. Set it to
-    /// <see cref="Keep"/> to compress nothing.</summary>
+    /// <summary>Newest copies left as plain .db files, ready to restore or open. 0 compresses every copy right after its check
+    /// (a large database on a small disk, issue #667); set it to <see cref="Keep"/> to compress nothing.</summary>
     public int Uncompressed { get; set; } = 2;
+
+    /// <summary>Local hour (0-23) of the scheduled copy, once a day instead of every <see cref="IntervalHours"/>; -1 (default)
+    /// keeps the interval. Lets a host put the copy of a large database in its quietest hour.</summary>
+    public int AtHour { get; set; } = -1;
 
     /// <summary>Disk space a backup leaves free for the live database to grow (inferred; server tuning). When a copy and this
     /// do not fit, the oldest copies go first (never the newest two), or the backup is skipped and logged as critical.</summary>
@@ -491,12 +653,40 @@ public sealed class BackupOptions
 
     /// <summary>Hours between integrity checks of scheduled copies on a big database.</summary>
     public int BigDatabaseCheckHours { get; set; } = 24;
+
+    /// <summary>Maximum total size in megabytes of completed backups in DataDir/backups (0 = unlimited, default). Oldest copies past the newest two are pruned to stay within this cap.</summary>
+    public int MaxTotalMegabytes { get; set; }
 }
 
 /// <summary>
 /// Team voice relay (Talk/Listen/Mute in the party panel). The listener only opens when <see cref="Port"/> is set;
 /// an off relay still answers the 77015 ticket request with port 0 so the client's menu can disable itself cleanly.
 /// </summary>
+/// <summary>
+/// Ro3Emu:ChatVoice (Game.ChatService.Voice): chat voice messages. The client's IM SDK recorded, stored and played clips;
+/// here the hooks record and play and the server keeps each clip in memory, for the players it reached only, until it
+/// expires. Clip length comes from PublicParamConfig VoiceDurationLimit (30 s).
+/// </summary>
+public sealed class ChatVoiceOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>How long a clip can still be played.</summary>
+    public int ClipMinutes { get; set; } = 60;
+
+    /// <summary>All clips together; past it the oldest go first.</summary>
+    public int StoreMegabytes { get; set; } = 64;
+
+    /// <summary>Clips one account may have stored at once; past it its oldest go first.</summary>
+    public int AccountClips { get; set; } = 20;
+
+    /// <summary>Clips one player may send, "perSecond/burst".</summary>
+    public string Clips { get; set; } = "0.1/4";
+
+    /// <summary>Clip fetches one player may make, "perSecond/burst".</summary>
+    public string Fetches { get; set; } = "1/10";
+}
+
 public sealed class VoiceOptions
 {
     /// <summary>TCP port the voice gate listens on; 0 keeps the relay off.</summary>
@@ -647,6 +837,20 @@ public sealed class SpawnLimitRule
     public int Npc { get; set; }
     public int Max { get; set; }
 }
+
+/// <summary>
+/// <see cref="ServerOptions.PartyExpShare"/>: with <see cref="Enabled"/>, a kill's EXP pool (the Base EXP dropped times the
+/// party bonus) is shared with the killer's party members who are alive on the same map line (in a 40-member team, the
+/// killer's group of five). Each part then gets its recipient's own level gap, FieldExpRates rule and catch-up.
+/// </summary>
+public sealed class PartyExpShareOptions
+{
+    public bool Enabled { get; set; } = true;
+    public PartyExpShareMode Mode { get; set; } = PartyExpShareMode.Split;
+}
+
+/// <summary>Split: the EXP is divided evenly between the killer and the members. Full: every member gets the killer's EXP.</summary>
+public enum PartyExpShareMode { Split, Full }
 
 /// <summary>One <see cref="ServerOptions.FieldExpRates"/> rule: killers of base level <see cref="MinLevel"/> to
 /// <see cref="MaxLevel"/> get <see cref="Percent"/> percent of the EXP a field monster pays (100 leaves it as it is).</summary>

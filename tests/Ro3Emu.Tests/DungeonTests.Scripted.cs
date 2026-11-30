@@ -56,7 +56,7 @@ public sealed partial class DungeonTests
     }
 
     /// <summary>The stage 2 of the airship with the cannon the player stands by, and its ships.</summary>
-    private async Task<(BotClient Alice, DungeonService.SceneActorUnit Cannon, IReadOnlyList<MonsterUnit> Ships)> AtTheCannons()
+    private async Task<(BotClient Alice, SceneActorUnit Cannon, IReadOnlyList<MonsterUnit> Ships)> AtTheCannons()
     {
         var alice = await InWorld("Alice");
         await Gm(alice, "!lvl 99");
@@ -120,7 +120,7 @@ public sealed partial class DungeonTests
 
             // A shot past everything answers and hits nothing; the skill is the gunner's, not learned.
             long role = Session(alice).Role!.Id;
-            await OnLoop(() => { Session(alice).SkillCds.Clear(); Session(alice).SkillModeCds.Clear(); return Task.CompletedTask; });
+            await OnLoop(() => { Session(alice).Combat.SkillCds.Clear(); Session(alice).Combat.SkillModeCds.Clear(); return Task.CompletedTask; });
             await alice.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 5353001, OpUnitId = role, TargetPos = new Vec3 { X = 300, Y = 240, Z = 450 } });
             Assert.Equal(0, (await Next(alice, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
             Assert.All(ships, ship => Assert.Equal(ship.Template.MaxHp, ship.Hp));
@@ -129,7 +129,7 @@ public sealed partial class DungeonTests
             // takes about a dozen at the row's flat 3000 + 500 a shot and 500 ms, too long to wait for here). The tracker counts the ships.
             async Task Fire(MonsterUnit ship)
             {
-                await OnLoop(() => { Session(alice).SkillCds.Clear(); Session(alice).SkillModeCds.Clear(); Session(alice).SkillCast = null; return Task.CompletedTask; });
+                await OnLoop(() => { Session(alice).Combat.SkillCds.Clear(); Session(alice).Combat.SkillModeCds.Clear(); Session(alice).SkillCast = null; return Task.CompletedTask; });
                 await alice.SendGameAsync(CombatService.UseSkill, new CastSkillReq { SkillId = 5353001, OpUnitId = role, TargetsId = { ship.Uid }, TargetPos = ship.Pos });
                 Assert.Equal(0, (await Next(alice, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
             }
@@ -296,7 +296,7 @@ public sealed partial class DungeonTests
         Assert.Equal(0, await Interact(alice, vortex, 5300030));
     }
 
-    private async Task SeatedOnTheDeniroAsync(BotClient alice, DungeonService.SceneActorUnit actor, int interaction, bool exitByButton)
+    private async Task SeatedOnTheDeniroAsync(BotClient alice, SceneActorUnit actor, int interaction, bool exitByButton)
     {
         long me = Session(alice).Role!.Id;
         Assert.Equal(0, await Interact(alice, actor, interaction));
@@ -563,6 +563,7 @@ public sealed partial class DungeonTests
     public async Task LouiesShellGameTakesTwoRightGuessesWhileWrongOnesChangeNothing()
     {
         const long scene = 3120703;
+        Service<IOptions<ServerOptions>>().Value.ScriptedScenePacePercent = 10; // the shuffle's walks and pauses
         await using var alice = await InWorld("Alice");
         await Gm(alice, "!quest accept 205170"); // A New Round: [101018, 3120703, 1]
         Assert.Equal(0, await Enter(alice, new EnterDungeonReq { SceneEntry = scene }));
@@ -573,6 +574,12 @@ public sealed partial class DungeonTests
         Assert.Equal([25L, 26L], round1.Where(a => a.NpcId is 400131 or 400132).Select(a => a.Point).Order()); // Louie, Martha
         Assert.Equal(3, round1.Count(a => a.NpcId == 400138)); // the Bells
         Assert.DoesNotContain(round1, a => a.NpcId == 400133); // Katie hides
+        // #627: Katie walked under her Bell and went, and the Bells walked (31081) before the rings came.
+        var moves = alice.Inbox.Snapshot().Where(e => e.IsGame(GameAoiSink.MovementChange))
+            .Select(e => MovementChangeNtf.Parser.ParseFrom(e.Body)).ToList();
+        var bells = round1.Where(a => a.NpcId == 400138).Select(a => a.Uid).ToHashSet();
+        Assert.True(moves.Count(m => bells.Contains(m.Uid)) >= 6, $"{moves.Count(m => bells.Contains(m.Uid))} Bell moves");
+        Assert.Contains(moves, m => !bells.Contains(m.Uid) && round1.All(a => a.Uid != m.Uid)); // Katie's walk
 
         // A wrong guess: the ring's dialogue opens, 'Choose this one!' sends message 12, and the round goes on.
         var wrong = round1.Single(a => a.NpcId == 400135);
@@ -620,7 +627,7 @@ public sealed partial class DungeonTests
         await Stage(alice, 1, quest: 1);
         var round1 = await ActorsIn(alice, 8);
         Task<SystemBoardCastMsgNtf> Says(int chat) => Next(alice, 1022, SystemBoardCastMsgNtf.Parser, m => m.ChatId == chat);
-        Task<BuffUpdateNotify> Shows(IEnumerable<DungeonService.SceneActorUnit> shown, long point, int buff) =>
+        Task<BuffUpdateNotify> Shows(IEnumerable<SceneActorUnit> shown, long point, int buff) =>
             Next(alice, BuffService.BuffUpdate, BuffUpdateNotify.Parser, n => n.Buffs.Any(b => b.ConfigId == buff)
                 && n.UnitId == shown.Single(a => a.NpcId == 400138 && a.Point == point).Uid);
 
@@ -702,7 +709,11 @@ public sealed partial class DungeonTests
     {
         var louie = new ReconstructedDungeons(Options.Create(new ServerOptions())).Scripted(3120703)!;
         Assert.All(louie.Steps, step => Assert.Equal(400131, step.React!.Speaker));
-        Assert.Equal([5310008, 5310002], louie.Steps[0].React!.Start);
+        Assert.Equal([5310008], louie.Steps[0].React!.Start); // 'Guess which Bell ...' comes once the Bells stop
+        Assert.Empty(louie.Steps[1].React!.Start);
+        Assert.Equal((31L, 31L), (louie.Steps[0].Shuffle!.Hidden, louie.Steps[0].Shuffle!.Ends));
+        Assert.Equal((31L, 29L), (louie.Steps[1].Shuffle!.Hidden, louie.Steps[1].Shuffle!.Ends));
+        Assert.Equal((400133, 0), (louie.Steps[0].Shuffle!.CatNpc, louie.Steps[1].Shuffle!.CatNpc));
         Assert.Equal(new ReconstructedDungeons.Response(5310004, 5402201, 400138), louie.Steps[0].React!.Ignored);
         Assert.Equal(new ReconstructedDungeons.Response(5310003, 5402101, 400138), louie.Steps[0].React!.Complete);
         Assert.Equal(new ReconstructedDungeons.Response(5310009, 5402101, 400138), louie.Steps[1].React!.Complete);
@@ -804,15 +815,15 @@ public sealed partial class DungeonTests
     }
 
     /// <summary>The scene actors shown, once exactly <paramref name="count"/> of them match.</summary>
-    private Task<IReadOnlyList<DungeonService.SceneActorUnit>> ActorsIn(BotClient bot, int count,
-        Func<DungeonService.SceneActorUnit, bool>? match = null) =>
+    private Task<IReadOnlyList<SceneActorUnit>> ActorsIn(BotClient bot, int count,
+        Func<SceneActorUnit, bool>? match = null) =>
         ActorsWhen(bot, shown => shown.Count(a => match == null || match(a)) == count, match);
 
     /// <summary>The scene actors shown (those matching), once the room's whole set satisfies <paramref name="ready"/>.</summary>
-    private async Task<IReadOnlyList<DungeonService.SceneActorUnit>> ActorsWhen(BotClient bot,
-        Func<IReadOnlyList<DungeonService.SceneActorUnit>, bool> ready, Func<DungeonService.SceneActorUnit, bool>? match = null)
+    private async Task<IReadOnlyList<SceneActorUnit>> ActorsWhen(BotClient bot,
+        Func<IReadOnlyList<SceneActorUnit>, bool> ready, Func<SceneActorUnit, bool>? match = null)
     {
-        DungeonService.SceneActorUnit[] shown = [];
+        SceneActorUnit[] shown = [];
         for (int i = 0; i < 150; i++)
         {
             shown = await Service<GameLoop>().InvokeAsync(() => Task.FromResult(
@@ -823,7 +834,7 @@ public sealed partial class DungeonTests
         throw new TimeoutException($"The scene actors did not reach the expected state; shown: {string.Join(", ", shown.Select(a => $"{a.NpcId}@{a.Point}[{string.Join('/', a.Buffs.Select(b => b.ConfigId))}]"))}");
     }
 
-    private static async Task<int> Interact(BotClient bot, DungeonService.SceneActorUnit actor, int interaction)
+    private static async Task<int> Interact(BotClient bot, SceneActorUnit actor, int interaction)
     {
         await bot.SendGameAsync(SceneService.NpcInteraction, new NpcInteractionReq
         {

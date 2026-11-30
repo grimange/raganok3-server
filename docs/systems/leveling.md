@@ -66,11 +66,39 @@ are rolled as their claim would have paid them, kept in `DailyState.Compensation
 
 ## Faster field levelling
 
+The Odin statue's Field Auto-Battle EXP Bonus is the sum of attribute 4008 through the character's statue level
+(`HeroicSpiritLevelConfig`), in ten-thousandths. On ordinary field auto-battle kills, the server applies this percentage
+to Base EXP after field rates and before catch-up and Job EXP (order and integer rounding inferred).
+It applies with either Bonus Time drop table. Manual kills and dungeon rewards receive no statue bonus.
+
 Not original: an operator who wants quicker levelling sets `Ro3Emu:FieldExpRates` (or `!fieldexp` in game), which scales
 the Base EXP of open-field kills by the killer's level ([monster AI](monster-ai.md)). Empty by default.
+
+## Party EXP sharing
+
+The client says nothing on how the original split a kill's EXP. Its party tip only promises a bonus for fighting together
+on one field map: `PublicParamConfig.TeamExpBuffNum`, +25% per member up to +100% for five (Localization 24112-24116).
+The server shares a kill with the party by default (owner, 27 Nov 2026; inferred):
+
+```json
+"Ro3Emu": { "PartyExpShare": { "Enabled": true, "Mode": "Split" } }
+```
+
+- **The pool.** The Base EXP the monster dropped, times the party bonus.
+- **Who shares.** The killer's party members who are online, alive, not loading a scene and on the same map line. In a
+  40-member team only the killer's group of five slots counts, for the bonus too (`LC_TeamHelper.GetGroupTeamId`).
+- **The parts.** `Split` divides the pool evenly between the killer and those members, `Full` gives each of them all of
+  it.
+- **Each part is personal.** It gets its recipient's own level gap (`LvExpCorrectionConfig`), `FieldExpRates` rule and
+  catch-up bonus, each once, and its Job EXP from that. The Odin Statue's field bonus stays with the killer. Items stay
+  with the killer.
+- **Bonus Time.** A member's part keeps its own Bonus Time running like a kill of its own (no `NoKillTimeout` while it
+  fights beside the killer); its AFK records still count only its own kills.
+
+`Enabled: false` gives a kill's EXP to the killer alone.
 
 ## Tests
 
 ```powershell
-dotnet test tests/Ro3Emu.Tests --filter "FullyQualifiedName~LevelingTests|FullyQualifiedName~DailyTests"
+dotnet test tests/Ro3Emu.Tests --filter "FullyQualifiedName~LevelingTests|FullyQualifiedName~DailyTests|FullyQualifiedName~PartyExpShareTests"
 ```

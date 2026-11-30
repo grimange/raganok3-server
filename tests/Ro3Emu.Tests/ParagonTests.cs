@@ -42,7 +42,6 @@ public sealed class ParagonTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _app.StopAsync(); await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -88,7 +87,7 @@ public sealed class ParagonTests : IAsyncLifetime
     private async Task MaxOut(BotClient bot, params int[] slots)
     {
         foreach (int slot in slots)
-            while (Session(bot).Paragon!.Runegroup.GetValueOrDefault(slot)?.Points is not { } p || p < MaxLevel(slot))
+            while (Session(bot).Profile.Paragon!.Runegroup.GetValueOrDefault(slot)?.Points is not { } p || p < MaxLevel(slot))
                 Assert.Equal(0, await Allocate(bot, slot));
     }
 
@@ -124,6 +123,60 @@ public sealed class ParagonTests : IAsyncLifetime
         // Every node travels, at 0 points too, and the missing ids between them as well.
         Assert.Equal(Enumerable.Range(1, 40), sent.Runegroup.Keys.Order());
         Assert.All(sent.Runegroup.Values, r => Assert.Equal(0, r.Points));
+    }
+
+    /// <summary>A kill's reward is an exchange with Base EXP: at the cap it feeds the Astral Level as the GM grant does.</summary>
+    [ClientDataFact]
+    public async Task AnExchangesBaseExpAtTheCapFeedsTheAstralLevel()
+    {
+        await using var alice = await InWorld("Alice");
+        await Gm(alice, "!lvl 99");
+        var s = Session(alice);
+        var character = Service<CharacterService>();
+        var before = await Read(() => (s.Progress!.ParagonLevel, s.Progress.ParagonExp));
+        await Service<GameLoop>().InvokeAsync(async () =>
+            Assert.NotNull(await character.ExchangeAsync(s, new ExchangeRequest { BaseExp = 1000, Popup = false, Sync = false })));
+        var after = await Read(() => (s.Progress!.Level, s.Progress.Exp, s.Progress.ParagonLevel, s.Progress.ParagonExp));
+        Assert.Equal((99, 0L), (after.Level, after.Exp));
+        Assert.True((after.ParagonLevel, after.ParagonExp) != before, $"Astral Level stayed at {before}");
+        Assert.Equal((after.ParagonLevel, after.ParagonExp), await Read(() =>
+        {
+            var saved = Service<RoleStore>().LoadProgress(s.Role!.Id);
+            return (saved.ParagonLevel, saved.ParagonExp);
+        }));
+    }
+
+    /// <summary>A kill at the cap moves only the Astral Level: ParagonService hears it, the other StateChanged listeners
+    /// are not woken (CharacterInventoryService.QuietKillReward).</summary>
+    [ClientDataFact]
+    public async Task AKillAtTheCapWakesOnlyTheAstralListeners()
+    {
+        await using var alice = await InWorld("Alice");
+        await Gm(alice, "!lvl 99");
+        var s = Session(alice);
+        var character = Service<CharacterService>();
+        int state = 0, astral = 0;
+        using var stateCount = character.StateChanged.Subscribe(x => { if (x == s) state++; });
+        using var astralCount = character.AstralChanged.Subscribe(x => { if (x == s) astral++; });
+        // The level change's quest awards raise StateChanged on their own: wait until they are done.
+        int seen = -1;
+        var quietSince = DateTime.UtcNow;
+        SpinWait.SpinUntil(() =>
+        {
+            if (Volatile.Read(ref state) != seen) (seen, quietSince) = (state, DateTime.UtcNow);
+            return DateTime.UtcNow - quietSince > TimeSpan.FromSeconds(1);
+        }, TimeSpan.FromSeconds(30));
+        var counted = await Service<GameLoop>().InvokeAsync(async () =>
+        {
+            (int State, int Astral) before = (state, astral);
+            Assert.NotNull(await character.ExchangeAsync(s, new ExchangeRequest
+            {
+                BaseExp = 1000, Popup = false, Sync = false,
+                RewardSettlement = new RewardSettlement("kill/astral/" + Guid.NewGuid().ToString("N"), "monster-kill"),
+            }));
+            return (State: state - before.State, Astral: astral - before.Astral);
+        });
+        Assert.Equal((0, 1), counted);
     }
 
     [ClientDataFact]
@@ -169,7 +222,7 @@ public sealed class ParagonTests : IAsyncLifetime
         Assert.Equal(0, (await Next(alice, ParagonService.Remove, ParagonLevelRuneRemoveResp.Parser)).Result);
         Assert.Single(Session(alice).Items, i => i.Entry == PrismGray);
         Assert.Equal(0, (await Sent(alice))!.Runegroup[6].Rune.ItemEntry); // an empty slot's rune, so the client drops the core
-        Assert.Equal(1, Session(alice).Paragon!.Runegroup[6].Points); // its point stays
+        Assert.Equal(1, Session(alice).Profile.Paragon!.Runegroup[6].Points); // its point stays
 
         // Back in, then a reset of star 3: 3, 5 and everything after them (4, 6, 9 ...) are emptied, the core returns.
         Assert.Equal(0, await Install(alice, 6, Session(alice).Items.Single(i => i.Entry == PrismGray).Guid));

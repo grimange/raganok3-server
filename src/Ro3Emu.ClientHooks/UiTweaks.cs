@@ -27,6 +27,7 @@ namespace Ro3Emu.ClientHooks
         {
             Diagnostics.AutoDump();
             TextFit.Tick();
+            GraphicsEnhancer.Tick(); // guards itself: an error there never reaches the pump
             if (++_frame % 10 != 0) return;
             try
             {
@@ -43,10 +44,12 @@ namespace Ro3Emu.ClientHooks
                 if (Done.Count > 64) Done.Clear();
                 QuitButton.Tick();
                 LuaPatches.Tick();
+                GuildOverhead.Tick();
                 PreviewZoom.Tick();
                 PassChallenges.Tick();
                 PassButton.Tick();
                 TitleButton.Tick();
+                NightCycle.Tick();
             }
             catch (Exception e)
             {

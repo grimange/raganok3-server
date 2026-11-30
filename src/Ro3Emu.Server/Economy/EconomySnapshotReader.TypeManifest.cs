@@ -11,7 +11,7 @@ public static partial class EconomySnapshotReader
     /// protobuf cannot silently classify a new balance as progression. Review the decoder and bump this pin when
     /// the persisted format changes; a matching runtime type alone is not a reviewed economic classification.
     /// </summary>
-    // C/D 13e: Dungeon.State.PendingJourney names a captured act/cycle, not a second holding of
+    // Dungeon.State.PendingJourney names a captured act/cycle, not a second holding of
     // its dungeon loot. Authored Journey boss acts have no direct goods; later node claims stay separate.
     // Emotes: role.emoji_play is DBEmojiPlayInfo (emote ids: favourites, unlocks, idle emote); no balance, no asset.
     // Achievements: role.achievements is DBRoleAchievementInfo (statuses, score counters, points, claimed reward and
@@ -106,7 +106,7 @@ public static partial class EconomySnapshotReader
     // First-clear rewards: role.dungeons DungeonService.State.FirstPassPaid names the bosses whose _iPartAward was paid;
     // once-only markers, no balance and no asset (the goods are paid by the dungeon/first-pass-award receipt that writes
     // the marker).
-    public const string ExpectedFormatManifestHash = "A3ECEE99900F588A769DC553C1304940B58C85BF888C0D950462F6D4C3F95227";
+    public const string ExpectedFormatManifestHash = "7CDB4BCE956050D1A7A1A255F64FDC5E4C38E93CDF13821012FFF099ED60495E";
     public static string FormatManifestHash => State.FormatManifestHash;
 
     private sealed partial class State
@@ -145,7 +145,9 @@ public static partial class EconomySnapshotReader
                 foreach (var p in type.GetProperties(BindingFlags.Instance | BindingFlags.Public).OrderBy(x => x.Name, StringComparer.Ordinal))
                 {
                     if (p.GetIndexParameters().Length != 0 || p.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition == JsonIgnoreCondition.Always) continue;
-                    entries.Add($"json:{type.FullName}:{p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? p.Name}:{p.PropertyType.FullName}:{p.GetCustomAttribute<JsonConverterAttribute>()?.ConverterType?.FullName}");
+                    var jsonName = p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? p.Name;
+                    var converter = p.GetCustomAttribute<JsonConverterAttribute>()?.ConverterType?.FullName;
+                    entries.Add($"json:{type.FullName}:{jsonName}:{p.PropertyType.FullName}:{converter}");
                     TypeShape(p.PropertyType);
                 }
                 foreach (var f in type.GetFields(BindingFlags.Instance | BindingFlags.Public).Where(x => x.IsDefined(typeof(JsonIncludeAttribute))))

@@ -40,7 +40,6 @@ public sealed class ParticipationTargetTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _app.StopAsync(); await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -98,7 +97,8 @@ public sealed class ParticipationTargetTests : IAsyncLifetime
         long before = (await QuestProbe.ReadAsync(_app, "alice", 705060))!.CompleteNum[0];
         Assert.Equal(await Read(() => Session.Items.LongCount(i => i.Grid > 0 && EquipmentAffixes.Specials(i).Any())), before);
         Assert.True(before < 3);
-        // EquipConfig _kFixedSpecialAttribute gear for grids 2, 4 and 5: every instance carries Stunts.
+        // EquipConfig _kFixedSpecialAttribute gear for grids 2, 4 and 5: every instance carries Stunts. 90000612 asks a first job.
+        await Gm("!job 1100");
         var gear = new[] { (Entry: 90000612, Grid: 2), (Entry: 90000614, Grid: 4), (Entry: 90000615, Grid: 5) };
         var guids = new List<long>();
         foreach (var (entry, _) in gear) guids.Add(await Give(entry));
@@ -261,12 +261,12 @@ public sealed class ParticipationTargetTests : IAsyncLifetime
         await Accept(120011); // [106605,1]
         await Accept(120013); // [106606,1]
         var siege = Service<TerritoryWarsService>();
-        await Service<GameLoop>().InvokeAsync(() => { foreach (var h in siege.SiegeSettled) h(role, 19, false); return Task.CompletedTask; });
+        await Service<GameLoop>().InvokeAsync(() => { siege.SiegeSettled.Invoke(role, 19, false); return Task.CompletedTask; });
         await Task.Delay(300);
         Assert.Equal(0, (await QuestProbe.ReadAsync(_app, "alice", 1602040))!.CompleteNum[0]);
         await Done(120011);
         Assert.Equal(0, (await QuestProbe.ReadAsync(_app, "alice", 120013))!.CompleteNum[0]); // lost
-        await Service<GameLoop>().InvokeAsync(() => { foreach (var h in siege.SiegeSettled) h(role, 20, true); return Task.CompletedTask; });
+        await Service<GameLoop>().InvokeAsync(() => { siege.SiegeSettled.Invoke(role, 20, true); return Task.CompletedTask; });
         await QuestProbe.DoneAsync(_app, "alice", 1602040); // delivery waits on its action 115
         await Done(120013);
         bot = await Relog(bot);

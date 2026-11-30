@@ -185,6 +185,10 @@ Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/<child>P
 Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/<envelope>P
 Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/pendingAcknowledgementFault
 Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/replay
+Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<batch>P
+Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<futureUtcMs>P
+Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<ledgerCutoffUtcMs>P
+Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<mailCutoffUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.EconomyTransactionPlan/<child>P
 Ro3Emu.Server.Accounts.Persistence.EconomyTransactionPlan/<mutation>P
 Ro3Emu.Server.Accounts.Persistence.EconomyTransactionPlan/<owned>P
@@ -296,6 +300,7 @@ Ro3Emu.Server.Accounts.Persistence.GuildSavePlan/_members
 Ro3Emu.Server.Accounts.Persistence.GuildSavePlan/_missingMessage
 Ro3Emu.Server.Accounts.Persistence.GuildSavePlan/_name
 Ro3Emu.Server.Accounts.Persistence.GuildSavePlan/_state
+Ro3Emu.Server.Accounts.Persistence.IncrementalVacuumPlan/<pages>P
 Ro3Emu.Server.Accounts.Persistence.ItemAwardUpsertPlan/_items
 Ro3Emu.Server.Accounts.Persistence.ItemAwardUpsertPlan/_role
 Ro3Emu.Server.Accounts.Persistence.ItemDeltaWritePlan/_after
@@ -451,6 +456,11 @@ Ro3Emu.Server.Accounts.Persistence.RealmStatePlan/_state
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<batch>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<cutoffUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<futureUtcMs>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<batch>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<cutoffUtcMs>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<futureUtcMs>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<keep>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<nowUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.RoleAwardStatePlan/_checkTasks
 Ro3Emu.Server.Accounts.Persistence.RoleAwardStatePlan/_daily
 Ro3Emu.Server.Accounts.Persistence.RoleAwardStatePlan/_expectedDaily
@@ -562,6 +572,8 @@ Ro3Emu.Server.Accounts.Persistence.TotpWritePlan/<secret>P
 Ro3Emu.Server.Accounts.Persistence.TotpWritePlan/<step>P
 Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_floor
 Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_record
+Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<expectedCount>P
+Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<sellerId>P
 Ro3Emu.Server.Economy.EconomyAsset#Epoch
 Ro3Emu.Server.Economy.EconomyAsset#Id
 Ro3Emu.Server.Economy.EconomyAsset#Kind

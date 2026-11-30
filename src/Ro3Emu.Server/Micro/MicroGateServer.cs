@@ -9,7 +9,9 @@ namespace Ro3Emu.Server.Micro;
 /// The micro-service gate ("ms gate", server list gate_address). Rpc indexes follow the client's
 /// IClientGateMicroServiceStub / IGateClientMicroService (Phonest.Common.Micro.Internal).
 /// </summary>
-public sealed partial class MicroGateServer(IOptions<ServerOptions> options, GateCrypto crypto, MicroServiceRouter router, MicroSessions sessions, ILogger<MicroGateServer> log, Diagnostics.ServerMetrics? metrics = null, Game.GameLoop? loop = null)
+public sealed partial class MicroGateServer(
+    IOptions<ServerOptions> options, GateCrypto crypto, MicroServiceRouter router, MicroSessions sessions,
+    ILogger<MicroGateServer> log, Diagnostics.ServerMetrics? metrics = null, Game.GameLoop? loop = null)
     : GateListener(options.Value.ListenAddress(), options.Value.MicroGatePort, log, metrics)
 {
     // client -> gate
@@ -25,6 +27,7 @@ public sealed partial class MicroGateServer(IOptions<ServerOptions> options, Gat
     private const ushort MicroResponse = 34;
 
     protected override string Name => "MicroGate";
+    protected override TimeSpan? SharedDrainRemaining() => loop?.DrainRemaining();
 
     protected override bool IsSignedIn(PhonestChannel channel) => (channel.Session as MicroSession)?.Account != null;
 

@@ -18,7 +18,7 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
     internal Action<GameSession>? Beginning { get; set; }
 
     /// <summary>Configured after construction to keep the ownership registry independent of game services. The keys
-    /// are what the cleanup writes (C/D 15: the role's own keys plus the shared state its exit publishes, not Realm).</summary>
+    /// are what the cleanup writes (the role's own keys plus the shared state its exit publishes, not Realm).</summary>
     public void Configure(Func<GameSession, Task> cleanup, Func<GameSession, ReservationKey[]> keys)
     {
         _cleanup = cleanup ?? throw new ArgumentNullException(nameof(cleanup));
@@ -99,11 +99,15 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
                 await _cleanup(session);
             }
             PhaseForTest?.Invoke("BeforeFence", session);
-            var durable = await ReadFenceAsync(owner.RoleId);
-            if (durable.Deleted || durable.Epoch != owner.LifecycleEpoch ||
-                owner.Revisions.Any(part => durable.Revision(part.Key) < part.Value))
-                throw new InvalidOperationException($"Role {owner.RoleId} handover revision fence failed.");
-            owner.Revisions = durable.Parts;
+            // A bot wrote nothing since its login: no durable fence to read (one read per bot at a stop adds up).
+            if (!session.IsBot)
+            {
+                var durable = await ReadFenceAsync(owner.RoleId);
+                if (durable.Deleted || durable.Epoch != owner.LifecycleEpoch ||
+                    owner.Revisions.Any(part => durable.Revision(part.Key) < part.Value))
+                    throw new InvalidOperationException($"Role {owner.RoleId} handover revision fence failed.");
+                owner.Revisions = durable.Parts;
+            }
             if (!ReferenceEquals(owner.Attachment, lease))
                 throw new InvalidOperationException("Role attachment changed before its handover fence.");
             owner.Attachment = null;

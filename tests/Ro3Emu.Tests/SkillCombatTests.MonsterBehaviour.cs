@@ -15,7 +15,7 @@ public sealed partial class SkillCombatTests
         var monsters = _app.Services.GetRequiredService<MonsterService>();
         await Loop.InvokeAsync(async () =>
         {
-            long now = MonsterService.NowMs;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             dummy.FromX = dummy.X; dummy.FromY = dummy.Y; dummy.FromZ = dummy.Z;
             dummy.ToX = dummy.X + 100; dummy.ToY = dummy.Y; dummy.ToZ = dummy.Z;
             dummy.StartMs = now - 1000; dummy.EndMs = now + 9000; dummy.SegmentSpeed = 10;
@@ -38,9 +38,9 @@ public sealed partial class SkillCombatTests
         {
             dummy.X = a.Position.X + 1; dummy.Z = a.Position.Z;
             b.Position = a.Position.Clone();
-            monsters.Engage(dummy, b);
             monsters.Engage(dummy, a);
-            Assert.Equal(2, dummy.Hated.Count);
+            monsters.Engage(dummy, b); // engaged already, it keeps its target
+            Assert.Equal(2, dummy.ThreatTable.Count);
             Assert.Same(a, dummy.Target);
             return Task.CompletedTask;
         });

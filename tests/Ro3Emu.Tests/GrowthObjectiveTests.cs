@@ -38,7 +38,6 @@ public sealed class GrowthObjectiveTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _app.StopAsync(); await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -311,7 +310,7 @@ public sealed class GrowthObjectiveTests : IAsyncLifetime
         await Feed(bot, Gm, echoes[2], 14);
         await Delivered(1700414);
         // Achievement 100101401 [316002,3,1] is no longer blocked.
-        await Until(s => s.Achievements?.Infos.TryGetValue(100101401, out var row) == true
+        await Until(s => s.Activities.Achievements?.Infos.TryGetValue(100101401, out var row) == true
             && row.Status == AchievementStatusType.Complete, "achievement 100101401");
         await bot.DisposeAsync();
     }
@@ -330,6 +329,7 @@ public sealed class GrowthObjectiveTests : IAsyncLifetime
         var bot = await InWorld();
         await Gm("!quest done 10103020"); // function 7
         await Gm("!lvl 50"); // function 83
+        await Gm("!job 1100"); // 2030540's _kJobNeed
         await Gm("!item 2 100000");
         // Stage 1: 1700130 [302003,0,1], 1700136 [302003,3,1]; later stages accepted here.
         await At(1700130, 0);

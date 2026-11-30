@@ -41,6 +41,9 @@ public sealed partial class SkillCombatTests
     [InlineData(5300046, 5351001)]   // airship Evil Hunter
     [InlineData(5300088, 5353801)]   // the shortest-cooldown swing it lists, not the 15 s 5354101
     [InlineData(5000001, 5001101)]   // a field Poring keeps its flagged _kSkills row
+    [InlineData(80000001, 5204801)]  // treasure hunt guardian on Phreeoni's model (#647)
+    [InlineData(80000002, 5215401)]  // treasure hunt guardian on Drake's model (#647)
+    [InlineData(24000109, 5204501)]  // Pet Tower Orc Lord ("OrcLordPT"): the field MVP Orc Lord swing
     public void ABossSwingsItsOwnNormalAttack(int npc, int skill)
     {
         var template = _app.Services.GetRequiredService<MonsterService>().Template(npc);
@@ -94,10 +97,10 @@ public sealed partial class SkillCombatTests
         await Loop.InvokeAsync(() => _app.Services.GetRequiredService<MonsterService>().Attack!(bug, Session("alice")));
         await Next(alice, CombatService.UseInSkill, UseInSkillInfo.Parser, u => u.SrcID == bug.Uid && u.SkillID == 4300201);
         var combat = _app.Services.GetRequiredService<CombatService>();
-        await Loop.InvokeAsync(() => combat.BossCooldownStartedAsync(bug, 4300201, MonsterService.NowMs + 2000));
+        await Loop.InvokeAsync(() => combat.BossCooldownStartedAsync(bug, 4300201, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2000));
         Assert.DoesNotContain(4300201, bug.BossSkillCds.Keys);
         // A boss skill still reaches the panel: 4301201 "Pyroblast".
-        await Loop.InvokeAsync(() => combat.BossCooldownStartedAsync(bug, 4301201, MonsterService.NowMs + 30000));
+        await Loop.InvokeAsync(() => combat.BossCooldownStartedAsync(bug, 4301201, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 30000));
         var shown = await Next(alice, CombatService.BossSkillCd, BossSkillShowCdNotify.Parser, n => n.BossUId == bug.Uid);
         Assert.Equal(4301201, shown.SkillId);
         Assert.DoesNotContain(alice.Inbox.Snapshot(), e => e.IsGame(CombatService.BossSkillCd)

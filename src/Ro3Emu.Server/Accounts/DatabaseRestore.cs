@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 namespace Ro3Emu.Server.Accounts;
 
 /// <summary>
-/// Offline restore of a backup made by <see cref="DatabaseBackup"/> (C/D 19): <c>Ro3Emu.Server --restore-backup &lt;file&gt;</c>.
+/// Offline restore of a backup made by <see cref="DatabaseBackup"/>: <c>Ro3Emu.Server --restore-backup &lt;file&gt;</c>.
 /// - The backup must pass <c>PRAGMA quick_check</c> and hold the realm's core tables. A compressed copy
 ///   (<c>.db.gz</c>) is unpacked into the prepared copy and checked there.
 /// - The realm must not be open: the restore takes the data dir's <see cref="RealmLock"/>, which a running server holds.
@@ -81,7 +81,8 @@ public static class DatabaseRestore
 
     /// <param name="stepForTest">Called at each step ("copied", "moved", "moved-wal", "moved-shm", "swap", "rollback",
     /// "swapped"); a test throws from it to fail the restore there.</param>
-    internal static string? Restore(string dataDir, string backup, Action<string>? stepForTest)
+    /// <param name="lockHeld">The caller already holds the realm lock and keeps it through the swap (<see cref="DatabaseVacuum"/>).</param>
+    internal static string? Restore(string dataDir, string backup, Action<string>? stepForTest, bool lockHeld = false)
     {
         backup = Path.GetFullPath(backup);
         if (!File.Exists(backup)) throw new IOException($"No backup at {backup}");
@@ -91,7 +92,8 @@ public static class DatabaseRestore
         var live = Path.Combine(dataDir, "ro3emu.db");
         if (string.Equals(Path.GetFullPath(live), backup, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The backup is the live database.");
-        using var held = RealmLock.Acquire(dataDir); // a running server holds it; none may start mid-restore
+        using var held = lockHeld ? null : RealmLock.Acquire(dataDir); // a running server holds it; none may start mid-restore
+        DeleteQuietly(live + ".clean"); // the clean-close marker vouches for the file being replaced, never for this one
 
         // 1. Prepare: a flushed, checked copy beside the live file. Nothing live has been touched yet.
         var incoming = live + IncomingSuffix;
@@ -164,7 +166,7 @@ public static class DatabaseRestore
     }
 
     /// <summary>
-    /// Refuses to open the realm while a restore is unfinished (C/D 19): the live database may be missing or be the old
+    /// Refuses to open the realm while a restore is unfinished: the live database may be missing or be the old
     /// one, and opening it would create an empty realm or hide the half-done restore.
     /// </summary>
     public static void ThrowIfUnfinished(string dataDir)

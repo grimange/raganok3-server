@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using Ro3Emu.Server.Game;
 
@@ -43,6 +44,63 @@ public sealed partial class SkillCombatTests
         Assert.Equal(row, strike.Row);
         Assert.Equal(mark.Uid, strike.Target);
         Assert.True(mark.Hp < mark.Template.MaxHp);
+    }
+
+    // Lord Knight talents: "... and 2 Other enemies within 4 meters of the target": the target and its two nearest, nobody 6 m away.
+    [ClientDataTheory]
+    [InlineData(1200, 11108, 1, 1110811, 10102127)] // Cavalry's Might
+    [InlineData(1200, 11110, 1, 1111021, 10102115)] // Explosive Spear
+    [InlineData(1300, 11213, 1, 1121311, 10103103)] // Spiral Blast
+    [InlineData(1300, 11221, 1, 1122111, 10104103)] // Joint Beat Blast
+    public async Task ASplashTalentAlsoHitsTwoOthersAroundItsTarget(int job, int group, int level, int row, int talent)
+    {
+        var (bot, me, strikes) = await Caster("Alice", job, group, level, talent);
+        await using var _ = bot;
+        var target = await Mark(me, 1);
+        var near = await Mark(me, 2);
+        var next = await Mark(me, 3);
+        var third = await Mark(me, 4);
+        var far = await Mark(me, 7);
+        Assert.Equal(0, (await Cast(bot, me, group * 100 + level, target)).Result);
+        await Eventually(() => strikes.Select(s => s.Target).Distinct().Count() >= 3);
+        await Task.Run(() => SpinWait.SpinUntil(() => false, 500));
+        Assert.All(strikes, s => Assert.Equal(row, s.Row));
+        Assert.Equal(new[] { target.Uid, near.Uid, next.Uid }.Order(), strikes.Select(s => s.Target).Distinct().Order());
+        Assert.Equal(third.Template.MaxHp, third.Hp);
+        Assert.Equal(far.Template.MaxHp, far.Hp);
+    }
+
+    // Rain of Spears "to up to 5 enemies within a 5m*10m area in front of you", Sonic Burst "6-meter by 15-meter": the five nearest of six
+    // ahead, not one 4 m to the side.
+    [ClientDataTheory]
+    [InlineData(1400, 11310, 1, 1131001)]
+    [InlineData(1400, 11316, 1, 1131601)]
+    public async Task AFrontAreaSpearHitsFiveAheadAndNoneAside(int job, int group, int level, int row)
+    {
+        var (bot, me, strikes) = await Caster("Alice", job, group, level);
+        await using var _ = bot;
+        var target = await Mark(me, 1);
+        for (int i = 2; i <= 6; i++) await Mark(me, i);
+        var aside = await Mark(me, 2);
+        await Loop.InvokeAsync(() => { aside.Z += 4; return Task.CompletedTask; });
+        Assert.Equal(0, (await Cast(bot, me, row, target)).Result);
+        await Eventually(() => strikes.Select(s => s.Target).Distinct().Count() >= 5);
+        await Task.Run(() => SpinWait.SpinUntil(() => false, 500));
+        Assert.Equal(5, strikes.Select(s => s.Target).Distinct().Count());
+        Assert.Contains(strikes, s => s.Target == target.Uid);
+        Assert.Equal(aside.Template.MaxHp, aside.Hp);
+    }
+
+    [ClientDataFact] // Sonic Burst "... inflicts Knock-Up and Immobilize": the Knock-Up (9018) lands with the hit
+    public async Task SonicBurstKnocksUp()
+    {
+        var (bot, me, strikes) = await Caster("Alice", 1400, 11316, 1);
+        await using var _ = bot;
+        var target = await Mark(me, 2);
+        var buffs = _app.Services.GetRequiredService<BuffService>();
+        bool knockedUp = false;
+        Assert.Equal(0, (await Cast(bot, me, 1131601, target)).Result);
+        Assert.True(SpinWait.SpinUntil(() => knockedUp |= buffs.UnitPiles(target, BuffService.KnockUpGroup) > 0, Wait));
     }
 
     [ClientDataFact] // "to a designated ST enemy within 3 meters"; its row's _iTargetMax 5 finds nobody else

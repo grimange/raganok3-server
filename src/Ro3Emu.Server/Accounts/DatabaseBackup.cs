@@ -7,7 +7,7 @@ namespace Ro3Emu.Server.Accounts;
 
 /// <summary>
 /// Copies ro3emu.db to &lt;data&gt;/backups at startup and every <c>Backup:IntervalHours</c> (6), keeping the newest
-/// <c>Backup:Keep</c> (20) (C/D 19).
+/// <c>Backup:Keep</c> (20).
 /// - **Cut:** one SQLite online backup step reads a single WAL snapshot, so a copy holds exactly the transactions
 ///   committed before it started, however fast the writer advances meanwhile.
 /// - **Atomic:** the copy is written as <c>.partial</c>, checked with <c>PRAGMA quick_check</c> and only then renamed
@@ -50,6 +50,26 @@ public sealed partial class DatabaseBackup(IOptions<ServerOptions> options, Acco
     /// <summary>Size of the live database file.</summary>
     internal Func<long> DatabaseBytes { get; set; } = () => new FileInfo(accounts.DatabasePath).Length;
 
+    /// <summary>Backup:AtHour names a local hour: one scheduled copy a day, at that hour.</summary>
+    private bool AtHour => Settings.AtHour is >= 0 and <= 23;
+
+    /// <summary>The time from <paramref name="localNow"/> to the next start of <paramref name="hour"/> (local), a day ahead when
+    /// that hour is now or past.</summary>
+    internal static TimeSpan UntilHour(DateTime localNow, int hour)
+    {
+        var next = localNow.Date.AddHours(hour);
+        if (next <= localNow) next = next.AddDays(1);
+        return next - localNow;
+    }
+
+    /// <summary>The wait after a scheduled copy at <c>Backup:AtHour</c>: a timer that woke a little before the hour (timer slack,
+    /// a clock adjustment, the hour repeated when daylight saving ends) would otherwise copy again within minutes.</summary>
+    internal static TimeSpan NextDailyWait(DateTime localNow, int hour)
+    {
+        var wait = UntilHour(localNow, hour);
+        return wait < TimeSpan.FromHours(1) ? wait + TimeSpan.FromDays(1) : wait;
+    }
+
     private bool BigDatabase => Settings.BigDatabaseMegabytes > 0 && DatabaseBytes() >= Settings.BigDatabaseMegabytes * 1024L * 1024;
 
     /// <summary>How long a starting host waits for its first copy: none for a small database, else what is left of the interval
@@ -73,6 +93,9 @@ public sealed partial class DatabaseBackup(IOptions<ServerOptions> options, Acco
     /// <summary>Test-only: runs on the empty destination before the copy starts.</summary>
     internal Action<SqliteConnection>? BeforeCopyForTest { get; set; }
 
+    /// <summary>Test-only override for total backup directory size limit in bytes.</summary>
+    internal long? MaxTotalBytesOverride { get; set; }
+
     /// <summary>A copy of the live file and its WAL (the most a copy can take) plus the room the live database keeps to grow.</summary>
     internal long RequiredFreeBytes()
     {
@@ -82,42 +105,46 @@ public sealed partial class DatabaseBackup(IOptions<ServerOptions> options, Acco
 
     /// <summary>Unfinished copies of a crashed run are gone before the host reports itself started, under the same
     /// gate as a backup, so neither the startup backup nor a manual one can meet a half-written file.</summary>
-    public override Task StartAsync(CancellationToken ct)
+    public override Task StartAsync(CancellationToken cancellationToken)
     {
         lock (_backupGate) RemoveStalePartials();
-        return base.StartAsync(ct);
+        return base.StartAsync(cancellationToken);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var wait = UntilNextBackup(DateTime.UtcNow);
+        // A big database keeps the copy for its hour; a small one is still checked by a startup copy.
+        var wait = AtHour && BigDatabase ? UntilHour(DateTime.Now, Settings.AtHour) : UntilNextBackup(DateTime.UtcNow);
         if (wait > TimeSpan.Zero)
         {
             LogFirstBackupWaits(log, wait.TotalMinutes);
-            try { await Task.Delay(wait, ct); } catch (OperationCanceledException) { return; }
+            try { await Task.Delay(wait, stoppingToken); } catch (OperationCanceledException) { return; }
         }
-        while (!ct.IsCancellationRequested)
+        while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                Backup(IntegrityCheckDue(DateTime.UtcNow));
+                Backup(IntegrityCheckDue(DateTime.UtcNow), scheduled: true);
             }
             catch (Exception e) when (e is IOException or SqliteException or InvalidDataException)
             {
                 log.LogError(e, "Database backup failed");
             }
-            try { await Task.Delay(Interval, ct); } catch (OperationCanceledException) { return; }
+            var next = AtHour ? NextDailyWait(DateTime.Now, Settings.AtHour) : Interval;
+            try { await Task.Delay(next, stoppingToken); } catch (OperationCanceledException) { return; }
         }
     }
 
+    /// <summary>A checked copy now; it stays a plain file even with Uncompressed 0, since the caller (an update, the panel)
+    /// uses it at once. The next scheduled copy compresses it.</summary>
     public string Backup() => Backup(verify: true);
 
-    internal string Backup(bool verify)
+    internal string Backup(bool verify, bool scheduled = false)
     {
         // Startup and manual requests serialize the copy, the check and the pruning.
         lock (_backupGate)
         {
-            try { return BackupCore(verify); }
+            try { return BackupCore(verify, scheduled); }
             catch { Interlocked.Increment(ref _failures); throw; }
         }
     }
@@ -128,7 +155,7 @@ public sealed partial class DatabaseBackup(IOptions<ServerOptions> options, Acco
     [LoggerMessage(Level = LogLevel.Information, Message = "Big database: the backup {Target} was not integrity checked, a check ran within the last day")]
     private static partial void LogNotChecked(ILogger logger, string target);
 
-    private string BackupCore(bool verify)
+    private string BackupCore(bool verify, bool scheduled)
     {
         var dir = Directory;
         PrivateFiles.Directory(dir);
@@ -159,9 +186,29 @@ public sealed partial class DatabaseBackup(IOptions<ServerOptions> options, Acco
         log.LogInformation("Database backed up to {Target} ({Bytes} bytes, {Ms:F0} ms)", target, _lastBytes, _lastMs);
         int keep = Math.Max(1, Settings.Keep);
         foreach (var old in Completed(dir).Skip(keep)) File.Delete(old);
-        CompressOlder(dir, Math.Clamp(Settings.Uncompressed, 1, keep));
+        CompressOlder(dir, Math.Clamp(Settings.Uncompressed, scheduled ? 0 : 1, keep));
+        EnforceMaxTotalBytes(dir, keep);
         return target;
     }
+
+    private void EnforceMaxTotalBytes(string dir, int keep)
+    {
+        long maxBytes = MaxTotalBytesOverride ?? (Settings.MaxTotalMegabytes > 0 ? Settings.MaxTotalMegabytes * 1024L * 1024 : 0);
+        if (maxBytes <= 0) return;
+        int floor = Math.Min(keep, KeepWhenShort);
+        var files = Completed(dir).ToList();
+        long total = files.Sum(f => new FileInfo(f).Length);
+        for (int i = files.Count - 1; i >= floor && total > maxBytes; i--)
+        {
+            long length = new FileInfo(files[i]).Length;
+            LogRemovedForCap(log, files[i], total, maxBytes);
+            File.Delete(files[i]);
+            total -= length;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Removing old backup {Backup} to stay under backup size cap ({Total} > {Max} bytes)")]
+    private static partial void LogRemovedForCap(ILogger logger, string backup, long total, long max);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not record the backup integrity check")]
     private static partial void LogMarkerFailed(ILogger logger, Exception exception);

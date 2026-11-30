@@ -43,11 +43,16 @@ public readonly partial record struct NPCConfig(JsonElement Row)
     /// <summary>The portrait the client shows for the NPC or monster (a sprite name, "headicon_monster_poring.png").</summary>
     [ConfigField("_kHeadIcon")] public partial string HeadIcon { get; }
     [ConfigField("_kMultiverseArray")] public partial long[] MultiverseArray { get; }
-    [ConfigField("_kName")] public partial long[] Name { get; }
+    private const string NameField = "_kName";
+    [ConfigField(NameField)] public partial long[] Name { get; }
+    public string DisplayName(GameData data) => data.TextOf(Row, NameField);
     [ConfigField("_kNpcShowCondition")] public partial long NpcShowCondition { get; }
     [ConfigField("_kNpcTag")] public partial long[] NpcTag { get; }
     [ConfigField("_kRespawnSkill")] public partial long RespawnSkill { get; }
     [ConfigField("_kSkills")] public partial long[] Skills { get; }
     [ConfigField("_kTitle")] public partial JsonElement? Title { get; }
+    [ConfigField("_kTopHatredBuff")] public partial long[] TopHatredBuff { get; }
     [ConfigField("_kShowIcon")] public partial string ShowIcon { get; }
+    /// <summary>Where the client shows the NPC (2 the map, 3 the minimap; Lua_CFG_NPCConfig): the ones players are meant to find.</summary>
+    [ConfigField("_kShow")] public partial long[] Show { get; }
 }

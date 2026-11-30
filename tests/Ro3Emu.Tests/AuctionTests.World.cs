@@ -86,6 +86,33 @@ public sealed partial class AuctionContentTests
         Assert.Empty((await Count(bob, AuctionType.World)).AuctionSrcTypeCount[(long)AuctionType.World].ItemTypeCount);
     }
 
+    private static async Task<QuerySelfAuctionRes> Self(BotClient bot, AuctionType type)
+    {
+        await bot.SendGameAsync(AuctionService.Self, new QuerySelfAuctionReq { AuctionType = type });
+        return await Next(bot, AuctionService.Self, QuerySelfAuctionRes.Parser, r => r.AuctionType == type);
+    }
+
+    /// <summary>A World self list holds the lots the role bid on or owns: the bidder sees its lot, a role that bid on
+    /// nothing sees none, and a new bid shows at once (the store's per-role index is rebuilt with the lot list).</summary>
+    [ClientDataFact]
+    public async Task WorldSelfListShowsOnlyTheLotsTheRoleBidOn()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await Gm(bob, "!zeny 100000000");
+        await Gm(alice, "!zeny 100000000");
+        await Gm(alice, "!worldauction open");
+        var lots = Lots(AuctionType.World).OrderBy(r => r.Id).ToArray();
+        Assert.True(lots.Length >= 2);
+        Assert.Empty((await Self(bob, AuctionType.World)).SelfAuctions);
+        Assert.Equal(0, (await Bid(bob, lots[0].Id, lots[0].Price + Math.Max(1, lots[0].Raise), BiddingType.Manual)).Result);
+        Assert.Equal(lots[0].Id, Assert.Single((await Self(bob, AuctionType.World)).SelfAuctions).AuctionId);
+        Assert.Empty((await Self(alice, AuctionType.World)).SelfAuctions);
+        Assert.Equal(0, (await Bid(alice, lots[1].Id, lots[1].Price + Math.Max(1, lots[1].Raise), BiddingType.Manual)).Result);
+        Assert.Equal(lots[1].Id, Assert.Single((await Self(alice, AuctionType.World)).SelfAuctions).AuctionId);
+        Assert.Equal(lots[0].Id, Assert.Single((await Self(bob, AuctionType.World)).SelfAuctions).AuctionId);
+    }
+
     [ClientDataFact]
     public async Task UnbidGuildLotMovesToWorldOnceAndPaysItsGuildParticipantsTheWholePrice()
     {
@@ -125,7 +152,7 @@ public sealed partial class AuctionContentTests
             Assert.Empty(r.Joined);
         });
         Assert.All(moved.GroupBy(r => r.Entry), g => Assert.True(g.Count() <= 10));
-        Assert.DoesNotContain(Mailbox(alice).Letters, m => m.DeliveryKey.StartsWith("auction:"));
+        Assert.DoesNotContain(Mailbox(alice).Letters, m => m.DeliveryKey.StartsWith("auction:", StringComparison.Ordinal));
         Assert.Empty((await Count(bob, AuctionType.Guild)).AuctionSrcTypeCount[(long)AuctionType.Guild].SrcTypeCount);
         Assert.NotEmpty((await Count(carol, AuctionType.World)).AuctionSrcTypeCount[(long)AuctionType.World].ItemTypeCount);
 
@@ -136,7 +163,7 @@ public sealed partial class AuctionContentTests
         prebuy.BiddingItems.Add(new BatchBiddingAuctionItem { AuctionId = queued.Id, Price = queued.Price, OpType = BiddingType.Auto });
         await carol.SendGameAsync(AuctionService.BatchBid, prebuy);
         Assert.Equal(0, (await Next(carol, AuctionService.BatchBid, BatchBiddingAuctionRes.Parser)).Result);
-        Assert.Equal(1, Session(carol).Auction!.PreBuyNum[$"2:2:{queued.Entry}"]);
+        Assert.Equal(1, Session(carol).Social.Auction!.PreBuyNum[$"2:2:{queued.Entry}"]);
         await carol.SendGameAsync(AuctionService.PreStack, new PreAuctionItemStackQueryReq
         { AuctionType = AuctionType.World, QueryItemTypes = { (int)Ro3Emu.Server.Data.GameData.Int(Service<Ro3Emu.Server.Data.GameData>().Row("AuctionConfig", queued.Entry)!.Value, "_iType") } });
         var stack = (await Next(carol, AuctionService.PreStack, PreAuctionItemStackQueryRes.Parser)).PreItems[queued.Entry];
@@ -165,7 +192,7 @@ public sealed partial class AuctionContentTests
         var closing = AuctionCut();
         var ledger = AuctionWindow(opening, closing);
         // (Other realm sources, e.g. stall upkeep, also run during the 41 simulated minutes.)
-        var lotSources = ledger.Legs.Where(x => x.Kind == EconomyLegKind.Source && x.Location.Key.StartsWith("auction/lot/")).ToArray();
+        var lotSources = ledger.Legs.Where(x => x.Kind == EconomyLegKind.Source && x.Location.Key.StartsWith("auction/lot/", StringComparison.Ordinal)).ToArray();
         Assert.Equal(guildLots.Select(r => $"auction/lot/{r.Id}").Order(), lotSources.Select(x => x.Location.Key).Order());
         Assert.Equal((long)guildLots.Length, lotSources.Sum(x => x.Delta));
         var check = EconomyExactnessChecker.Check(opening, closing, ledger);

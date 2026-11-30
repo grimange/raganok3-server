@@ -25,8 +25,27 @@ public sealed class GameAoiSink : IAoiSink
     public Task EnterAsync(GameSession viewer, GameSession subject)
     {
         var view = new AoIViewChangeData();
-        view.Bases.Add(RoleSessionService.PlayerEntity(subject));
+        var entity = RoleSessionService.PlayerEntity(subject);
+        Walking(entity.MovementInfo, subject);
+        view.Bases.Add(entity);
         return viewer.SendGameAsync(SyncAoiView, view);
+    }
+
+    /// <summary>How long after its last walk request a player still counts as walking for a viewer that just got it.</summary>
+    private static readonly TimeSpan WalkStillOn = TimeSpan.FromMilliseconds(1200);
+
+    /// <summary>
+    /// A player who is walking reaches a new viewer already walking (31037 with MoveTypeWalk, as monsters do:
+    /// MonsterUnit.CurrentMovement), not standing until his next 31081; the client starts the walk on the enter
+    /// (LC_UnitManager: OnMovement when moveType is not MoveTypeNone). The player's own ENTITYSELF stays as it is.
+    /// </summary>
+    private static void Walking(MovementInfo info, GameSession subject)
+    {
+        var state = subject.WorldState;
+        if (!state.Walking || subject.Dead || subject.Speed <= 0 || subject.UtcNow - state.LastWalkUtc > WalkStillOn) return;
+        info.MoveType = MovementType.MoveTypeWalk;
+        info.MoveDuration = WalkDurationMs;
+        info.MovementWalk = new MovementWalk { Dir = state.WalkDir, Speed = subject.Speed / 100f, Acc = 0, EndHeight = subject.Position.Y };
     }
 
     public Task MoveAsync(GameSession viewer, GameSession subject, WalkReq walk) =>
@@ -44,6 +63,8 @@ public sealed class GameAoiSink : IAoiSink
 
     public Task UnitsChangedAsync(GameSession viewer, IReadOnlyList<WorldUnit> entered, IReadOnlyList<long> left)
     {
+        // The unit visibility itself stays (monsters wake for any viewer); only the client packet is skipped.
+        if (!viewer.ReceivesMessages) return Task.CompletedTask;
         var view = new AoIViewChangeData();
         foreach (var unit in entered) view.Bases.Add(unit.Entity());
         foreach (var uid in left) view.LeaveAoi.Add((ulong)uid);
@@ -76,6 +97,7 @@ public sealed class GameAoiSink : IAoiSink
     /// <summary>31037 pet base follows the owner's base, as required by LC_Unit_Pet.OnCreateOver.</summary>
     public Task PetEnterAsync(GameSession viewer, PetFollowerActor pet)
     {
+        if (!viewer.ReceivesMessages) return Task.CompletedTask;
         var view = new AoIViewChangeData();
         view.Bases.Add(pet.Entity());
         return viewer.SendGameAsync(SyncAoiView, view);
@@ -83,6 +105,7 @@ public sealed class GameAoiSink : IAoiSink
 
     public Task PetLeaveAsync(GameSession viewer, PetFollowerActor pet)
     {
+        if (!viewer.ReceivesMessages) return Task.CompletedTask;
         var view = new AoIViewChangeData();
         view.LeaveAoi.Add((ulong)pet.Uid);
         return viewer.SendGameAsync(SyncAoiView, view);
@@ -90,7 +113,7 @@ public sealed class GameAoiSink : IAoiSink
 
     /// <summary>31081 follows the pet's own displacement and finite movement duration (inferred).</summary>
     public Task PetMoveAsync(GameSession viewer, GameSession owner, PetFollowerActor pet, WalkReq walk)
-        => viewer.SendGameAsync(MovementChange, PetMovement(owner, pet, walk));
+        => viewer.ReceivesMessages ? viewer.SendGameAsync(MovementChange, PetMovement(owner, pet, walk)) : Task.CompletedTask;
 
     public Task PetTurnAsync(GameSession viewer, PetFollowerActor pet, float face) =>
         viewer.SendGameAsync(EntityFaceToAllId, new EntityFaceToAll { EntityID = (ulong)pet.Uid, Face = face });
@@ -138,7 +161,7 @@ public sealed class GameAoiSink : IAoiSink
         };
         var transition = MovementTransitionType.MoveTransNormal;
         float speed = subject.Speed / 100f * Math.Clamp(walk.SpeedRate, 0f, 1f);
-        if (Distance(subject.PreviousPosition, walk.Pos) > TeleportDistance)
+        if (Distance(subject.WorldState.PreviousPosition, walk.Pos) > TeleportDistance)
         {
             transition = MovementTransitionType.MoveTransForceTeleport;
             info.MoveType = MovementType.MoveTypeNone;

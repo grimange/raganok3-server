@@ -25,7 +25,7 @@ public sealed class GuildProfileTests : IAsyncLifetime
         _app = ServerHost.Create([], o =>
         {
             o.DataDir = _dataDir;
-            o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = http;
             o.MicroGatePort = micro;
             o.GameGatePort = game;
@@ -38,7 +38,6 @@ public sealed class GuildProfileTests : IAsyncLifetime
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -83,6 +82,14 @@ public sealed class GuildProfileTests : IAsyncLifetime
             Assert.Equal("Asters", joined.Snap.Name);
             Assert.Equal(2, joined.Snap.MemberCount);
             Assert.True(joined.Version > empty.Version);
+
+            // Another scene load of a member already shown online at that level writes no roster (it held the whole guild).
+            var bobSession = _app.Services.GetRequiredService<SessionRegistry>().All().Single(s => s.Role?.Id == bobId);
+            long before = GuildSaves();
+            Assert.True(before > 0); // the join saved the roster under this label
+            await _app.Services.GetRequiredService<GameLoop>().InvokeAsync(
+                () => _app.Services.GetRequiredService<GuildService>().OnlineChangedAsync(bobSession, true));
+            Assert.Equal(before, GuildSaves());
         }
         finally { await bob.DisposeAsync(); }
 
@@ -135,6 +142,14 @@ public sealed class GuildProfileTests : IAsyncLifetime
             Convert.ToInt64(fields["OfflineTime"]), Convert.ToInt32(fields["Level"]), Convert.ToInt64(versions["Base"]));
     }
 
+    /// <summary>Ordinary guild saves the writer executed so far (DbAccessMetrics writerByLabel).</summary>
+    private long GuildSaves()
+    {
+        var snapshot = System.Text.Json.JsonSerializer.SerializeToElement(_app.Services.GetRequiredService<AccountStore>().AccessMetrics.Snapshot());
+        return snapshot.GetProperty("writerByLabel").EnumerateArray()
+            .Where(w => w.GetProperty("label").GetString() == "guild/ordinary-save").Sum(w => w.GetProperty("count").GetInt64());
+    }
+
     private async Task<BotClient> InWorld(string name, bool create = true)
     {
         var bot = new BotClient(_httpUrl, File.ReadAllText(Path.Combine(_dataDir, "gate_rsa_public.pem")));
@@ -155,12 +170,5 @@ public sealed class GuildProfileTests : IAsyncLifetime
     private static async Task<T> Next<T>(BotClient bot, uint id, MessageParser<T> parser, Func<T, bool>? match = null)
         where T : IMessage<T> => parser.ParseFrom((await bot.Inbox.WaitAsync(
             e => e.IsGame(id) && (match == null || match(parser.ParseFrom(e.Body))), Wait)).Body);
-
-    private static string RepoRoot()
-    {
-        var path = new DirectoryInfo(AppContext.BaseDirectory);
-        while (path != null && !File.Exists(Path.Combine(path.FullName, "Ro3Emu.slnx"))) path = path.Parent;
-        return path?.FullName ?? throw new DirectoryNotFoundException("Ro3Emu.slnx");
-    }
 
 }

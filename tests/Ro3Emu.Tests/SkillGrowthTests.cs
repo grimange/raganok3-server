@@ -23,7 +23,7 @@ public sealed class SkillGrowthTests : IAsyncLifetime
         _app = ServerHost.Create([], o =>
         {
             o.DataDir = _dataDir;
-            o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = httpPort;
             o.MicroGatePort = microPort;
             o.GameGatePort = gamePort;
@@ -61,13 +61,6 @@ public sealed class SkillGrowthTests : IAsyncLifetime
     {
         using var client = new HttpClient();
         (await client.PostAsync($"{_http}/ro3emu/gm?account={account}", Operator.Command(command))).EnsureSuccessStatusCode();
-    }
-
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "Ro3Emu.slnx"))) dir = dir.Parent;
-        return dir?.FullName ?? throw new DirectoryNotFoundException("Ro3Emu.slnx");
     }
 
     [ClientDataFact]
@@ -265,7 +258,7 @@ public sealed class SkillGrowthTests : IAsyncLifetime
             int[] there = [1, 0];
             foreach (int plan in there)
             {
-                session.SkillPlanSwitchUtc = default;
+                session.Combat.SkillPlanSwitchUtc = default;
                 await sword.SendGameAsync(SkillService.SwitchPlan, new SwitchPlanReq { Plan = plan });
                 Assert.Equal(0, (await Next(sword, SkillService.SwitchPlan, SwitchPlanResp.Parser)).Result);
             }
@@ -353,7 +346,7 @@ public sealed class SkillGrowthTests : IAsyncLifetime
         Assert.Equal(0, await Update(0, (Sight, 1), (FireWall, 1)));
         await alice.SendGameAsync(SkillService.SwitchPlan, new SwitchPlanReq { Plan = 1 });
         Assert.Equal(0, (await Next(alice, SkillService.SwitchPlan, SwitchPlanResp.Parser)).Result);
-        Assert.Equal(1, session.SkillPlans!.CurrentPlanIndex);
+        Assert.Equal(1, session.Combat.SkillPlans!.CurrentPlanIndex);
         Assert.Equal(1, skills.Level(session.Progress!, Sprout));
         Assert.Equal(0, skills.Level(session.Progress!, Sight));
         Assert.Equal(0, await Update(1, (FireBolt, 1)));
@@ -408,9 +401,32 @@ public sealed class SkillGrowthTests : IAsyncLifetime
         Assert.Equal(0, (await Next(alice, SkillService.PlanUpdate, SkillGrowthSkillPlanUpdateResp.Parser)).Result);
     }
 
+    // A Ranger at job level 26 choosing build 305 (profession 303): its row lists 28 points of Ranger skills where the job
+    // level earned 26. 13312 comes off (13310, the last listed, is what 13312 needs), the rest of the row stays.
+    [ClientDataFact]
+    public async Task ChoosingABuildOverTheJobLevelsPointsAllocatesWhatFits()
+    {
+        const int Ranger = 3400, Cut = 13312, Needed = 13310, Kept = 13307;
+        var skills = _app.Services.GetRequiredService<SkillService>();
+        await using var alice = await InWorld("Alice");
+        await Gm("alice", $"!job {Ranger}");
+        var progress = Session(alice).Progress!;
+        progress.JobLevel = 26;
+
+        await alice.SendGameAsync(SkillService.SwitchGenre, new SkillSwitchGenreReq { Genre = 305 });
+        Assert.Equal(0, (await Next(alice, SkillService.SwitchGenre, SkillSwitchGenreResp.Parser)).Result);
+        var plan = skills.Build(Session(alice)).SkillAssignPlans[0];
+        Assert.Equal(305, plan.SkillGenre);
+        Assert.Equal(0, plan.SkillAssigns[Cut].SkillLevel);
+        Assert.Equal(1, plan.SkillAssigns[Needed].SkillLevel);
+        Assert.Equal(5, plan.SkillAssigns[Kept].SkillLevel);
+        Assert.Equal(26, skills.SpentPoints(Session(alice).Progress!, 5));
+    }
+
     [ClientDataFact]
     public async Task PlansNameGenreAndSelectedLevelsSurviveRelog()
     {
+        int built;
         await using (var alice = await InWorld("Alice"))
         {
             await Next(alice, SkillService.SkillDataSync, DBSkillDataIncrement.Parser);
@@ -432,12 +448,14 @@ public sealed class SkillGrowthTests : IAsyncLifetime
             await alice.SendGameAsync(SkillService.PlanNameChange, new SkillPlanChangeNameReq { Plan = 1, Name = "TooLong01" });
             Assert.Equal(ErrorCodes.Parameter,
                 (await Next(alice, SkillService.PlanNameChange, SkillPlanChangeNameResp.Parser)).Result);
-            await alice.SendGameAsync(SkillService.SwitchGenre, new SkillSwitchGenreReq { Genre = 2 });
-            Assert.Equal(0, (await Next(alice, SkillService.SwitchGenre, SkillSwitchGenreResp.Parser)).Result);
             learn.Plan = 1;
             learn.LevelUpList[11001] = new SkillData { SkillLevel = 2 };
             await alice.SendGameAsync(SkillService.PlanUpdate, learn);
             Assert.Equal(0, (await Next(alice, SkillService.PlanUpdate, SkillGrowthSkillPlanUpdateResp.Parser)).Result);
+            // After the hand allocation, which cancels a chosen build: the Swordman's build 101 allocates its own levels.
+            await alice.SendGameAsync(SkillService.SwitchGenre, new SkillSwitchGenreReq { Genre = 101 });
+            Assert.Equal(0, (await Next(alice, SkillService.SwitchGenre, SkillSwitchGenreResp.Parser)).Result);
+            built = _app.Services.GetRequiredService<SkillService>().Build(Session(alice)).SkillAssignPlans[1].SkillAssigns[11001].SkillLevel;
             await alice.SendGameAsync(SkillService.SwitchPlan, new SwitchPlanReq { Plan = 0 });
             Assert.Equal(ErrorCodes.Cooldown,
                 (await Next(alice, SkillService.SwitchPlan, SwitchPlanResp.Parser)).Result);
@@ -446,8 +464,8 @@ public sealed class SkillGrowthTests : IAsyncLifetime
         var reloaded = await Next(again, SkillService.SkillDataSync, DBSkillDataIncrement.Parser);
         Assert.Equal(1, reloaded.CurrentPlanIndex);
         Assert.Equal("Quest", reloaded.SkillAssignPlans.All.Value[1].Name);
-        Assert.Equal(2, reloaded.SkillAssignPlans.All.Value[1].SkillGenre);
-        Assert.Equal(2, reloaded.SkillAssignPlans.All.Value[1].SkillAssigns[11001].SkillLevel);
+        Assert.Equal(101, reloaded.SkillAssignPlans.All.Value[1].SkillGenre);
+        Assert.Equal(built, reloaded.SkillAssignPlans.All.Value[1].SkillAssigns[11001].SkillLevel);
         Assert.Equal(3, reloaded.SkillAssignPlans.All.Value[0].SkillAssigns[11001].SkillLevel);
         await again.SendGameAsync(SkillService.SwitchPlan, new SwitchPlanReq { Plan = 0 });
         Assert.Equal(0, (await Next(again, SkillService.SwitchPlan, SwitchPlanResp.Parser)).Result);
@@ -591,7 +609,7 @@ public sealed class SkillGrowthTests : IAsyncLifetime
         });
         Assert.Equal(0, (await Next(bot, SkillService.SkillLoad, SkillLoadResp.Parser)).Result);
         var session = _app.Services.GetRequiredService<SessionRegistry>().All().Single(x => x.Account == "auto");
-        Assert.Contains(session.SkillPlans!.SkillAssignPlans[0].AutoLoadSkill, load => load.SkillId == 11001);
+        Assert.Contains(session.Combat.SkillPlans!.SkillAssignPlans[0].AutoLoadSkill, load => load.SkillId == 11001);
 
         // Job 2100 has no Bash: the rebuilt plan must not leave it in the Auto-Battle list, where every cast would be
         // refused 3002 (Skill has not been learned).

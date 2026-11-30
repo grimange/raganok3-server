@@ -23,7 +23,7 @@ public sealed class RoleSnapshotTests(ITestOutputHelper output) : IAsyncLifetime
         var (hp, mp, gp) = TestPorts.FreePorts();
         _app = ServerHost.Create([], o =>
         {
-            o.DataDir = _dataDir; o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.DataDir = _dataDir; o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = hp; o.MicroGatePort = mp; o.GameGatePort = gp;
         });
         await _app.StartAsync();
@@ -34,15 +34,7 @@ public sealed class RoleSnapshotTests(ITestOutputHelper output) : IAsyncLifetime
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
-    }
-
-    private static string RepoRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
-            if (File.Exists(Path.Combine(dir.FullName, "Ro3Emu.slnx"))) return dir.FullName;
-        throw new InvalidOperationException("repo root not found");
     }
 
     private long NewRole(string name) => Service<RoleStore>().Create(name.ToLowerInvariant(), 1, name, 1, 1000, 1)!.Id;
@@ -192,6 +184,11 @@ public sealed class RoleSnapshotTests(ITestOutputHelper output) : IAsyncLifetime
         roles.Commit(other, "test/other-tasks-writer");
         Assert.False(accounts.Snapshots.TryBlob(id, "tasks", out _));
         Assert.Equal(new byte[] { 7 }, await loop.InvokeAsync(() => Task.FromResult(roles.LoadTasks(id))));
+        // A lazy save writes its committed bytes through too: a kill transaction reads wild_afk after one (#484).
+        var vector = await roles.ReadRevisionVectorAsync(id);
+        Assert.True(await roles.SaveBlobLazyAsync(id, vector.Epoch, vector.Revision("tasks"), "tasks", [9]));
+        Assert.True(accounts.Snapshots.TryBlob(id, "tasks", out var lazy));
+        Assert.Equal(new byte[] { 9 }, lazy);
         // Leaving the world releases the snapshot.
         await bot.DisposeAsync();
         var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);

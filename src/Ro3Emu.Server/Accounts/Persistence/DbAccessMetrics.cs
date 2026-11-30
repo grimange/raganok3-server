@@ -19,9 +19,12 @@ public sealed class DbAccessMetrics
     private int _writerJobs, _writerBytes, _lazyJobs, _lazyBytes, _readerJobs, _writerThreadId;
     private long _maxWriterQueueTicks;
     private long _lazyPromoted, _postCommitFailures, _writerTerminal, _writerCommits, _writerGroupedJobs;
-    // D1 inventory (C/D 16): synchronous DB waits on the loop by plan label, bounded to the labels the code has.
+    // Inventory of synchronous DB waits on the loop by plan label, bounded to the labels the code has.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopWait> _loopWaits = new(StringComparer.Ordinal);
     private sealed class LoopWait { internal long Count, Ticks, MaxTicks; }
+    // Writer execution time by plan label (its bounded WaitLabel): what the single writer spends its time on.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopWait> _writerLabels = new(StringComparer.Ordinal);
+    private const int MaxWriterLabels = 512;
     internal void WriterDequeued(long enqueuedAt)
     {
         long age = Stopwatch.GetTimestamp() - enqueuedAt;
@@ -44,7 +47,7 @@ public sealed class DbAccessMetrics
     }
     internal void WriterRefused() => Interlocked.Increment(ref _writerRefused);
     internal void LazyPromoted() => Interlocked.Increment(ref _lazyPromoted);
-    /// <summary>Stage G group commit: one durable commit of <paramref name="jobs"/> executed jobs.</summary>
+    /// <summary>Group commit: one durable commit of <paramref name="jobs"/> executed jobs.</summary>
     internal void WriterCommitted(int jobs)
     {
         Interlocked.Increment(ref _writerCommits);
@@ -53,10 +56,20 @@ public sealed class DbAccessMetrics
     internal void PostCommitFailure() => Interlocked.Increment(ref _postCommitFailures);
     internal void WriterTerminal() => Interlocked.Exchange(ref _writerTerminal, 1);
     /// <summary>Dequeued writer work through outer commit/rollback, including failed executions; excludes queue wait.</summary>
-    internal void WriterExecuted(long elapsedTicks)
+    internal void WriterExecuted(long elapsedTicks, string? label = null)
     {
         Interlocked.Increment(ref _writerExecutionCount);
         Interlocked.Add(ref _writerExecutionTicks, elapsedTicks);
+        // Plan labels are a bounded set (kinds, never ids); a cap still keeps a mislabelled plan from growing it.
+        if (label != null) Add(_writerLabels.GetOrAdd(_writerLabels.Count < MaxWriterLabels || _writerLabels.ContainsKey(label) ? label : "other", _ => new LoopWait()), elapsedTicks);
+    }
+
+    private static void Add(LoopWait entry, long ticks)
+    {
+        Interlocked.Increment(ref entry.Count);
+        Interlocked.Add(ref entry.Ticks, ticks);
+        long max;
+        while (ticks > (max = Interlocked.Read(ref entry.MaxTicks)) && Interlocked.CompareExchange(ref entry.MaxTicks, ticks, max) != max) { }
     }
     internal void RevisionConflict() => Interlocked.Increment(ref _revisionConflicts);
     internal void ReaderAdmitted() { Interlocked.Increment(ref _readerAdmitted); Interlocked.Increment(ref _readerJobs); }
@@ -107,11 +120,7 @@ public sealed class DbAccessMetrics
         long ticks = Stopwatch.GetTimestamp() - started;
         if (onLoop && label != null)
         {
-            var wait = _loopWaits.GetOrAdd((writer ? "W " : "R ") + label, _ => new LoopWait());
-            Interlocked.Increment(ref wait.Count);
-            Interlocked.Add(ref wait.Ticks, ticks);
-            long max;
-            while (ticks > (max = Interlocked.Read(ref wait.MaxTicks)) && Interlocked.CompareExchange(ref wait.MaxTicks, ticks, max) != max) { }
+            Add(_loopWaits.GetOrAdd((writer ? "W " : "R ") + label, _ => new LoopWait()), ticks);
         }
         Interlocked.Increment(ref _legacySync);
         Interlocked.Add(ref _legacyBlockedTicks, ticks);
@@ -160,15 +169,29 @@ public sealed class DbAccessMetrics
         legacyWriterBlockedMs = Interlocked.Read(ref _legacyWriterBlockedTicks) * 1000d / Stopwatch.Frequency,
         legacyWriterLoopBlockedMs = Interlocked.Read(ref _legacyWriterLoopBlockedTicks) * 1000d / Stopwatch.Frequency,
         loopWaitLabels = _loopWaits.Count,
+        loopWaits = LoopWaits(20),
+        writerByLabel = Top(_writerLabels, 25),
         lazyPromoted = Interlocked.Read(ref _lazyPromoted), postCommitFailures = Interlocked.Read(ref _postCommitFailures),
         writerCommits = Interlocked.Read(ref _writerCommits), writerCommittedJobs = Interlocked.Read(ref _writerGroupedJobs),
         writerTerminal = Interlocked.Read(ref _writerTerminal) != 0,
     };
 
-    /// <summary>Synchronous DB waits on the loop by "R|W label", heaviest first (the C/D 16 work list).</summary>
-    public IReadOnlyList<object> LoopWaits(int top) => [.. _loopWaits
+    /// <summary>Synchronous DB waits on the loop by "R|W label", heaviest first.</summary>
+    public IReadOnlyList<object> LoopWaits(int top) => Top(_loopWaits, top);
+
+    private static IReadOnlyList<object> Top(System.Collections.Concurrent.ConcurrentDictionary<string, LoopWait> entries, int top) => [.. entries
         .Select(p => (Label: p.Key, Count: Interlocked.Read(ref p.Value.Count), Ticks: Interlocked.Read(ref p.Value.Ticks), Max: Interlocked.Read(ref p.Value.MaxTicks)))
         .OrderByDescending(w => w.Ticks).Take(top)
         .Select(w => (object)new { label = w.Label, count = w.Count, ms = w.Ticks * 1000d / Stopwatch.Frequency, maxMs = w.Max * 1000d / Stopwatch.Frequency })];
+    /// <summary>Every loop wait and writer label with its totals (count, ms): the loop profile diffs these per interval,
+    /// where the snapshot's top lists, ranked by lifetime totals, would show a label entering the list as all new.</summary>
+    internal (Dictionary<string, (long Count, double Ms)> LoopWaits, Dictionary<string, (long Count, double Ms)> Writer) LabelTotals() =>
+        (Totals(_loopWaits), Totals(_writerLabels));
+
+    private static Dictionary<string, (long Count, double Ms)> Totals(System.Collections.Concurrent.ConcurrentDictionary<string, LoopWait> entries) =>
+        entries.ToDictionary(p => p.Key, p => (Interlocked.Read(ref p.Value.Count), Interlocked.Read(ref p.Value.Ticks) * 1000d / Stopwatch.Frequency),
+            StringComparer.Ordinal);
+
+    internal void ResetLoopWaits() { _loopWaits.Clear(); _writerLabels.Clear(); }
     internal IReadOnlyDictionary<string, long> LoopWaitCounts() => _loopWaits.ToDictionary(p => p.Key, p => Interlocked.Read(ref p.Value.Count), StringComparer.Ordinal);
 }

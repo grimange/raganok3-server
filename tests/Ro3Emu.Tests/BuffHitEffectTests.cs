@@ -73,11 +73,11 @@ public sealed class BuffHitEffectTests
             var a = sessions.All().Single(s => s.Role?.Id == (long)alice.Self!.Uuid);
             var b = sessions.All().Single(s => s.Role?.Id == (long)bob.Self!.Uuid);
             var combat = host.Service<CombatService>();
-            combat.SameParty = (_, _) => true;
+            using var _ = combat.AddRuleForTest(new DelegateCombatRule { SameParty = (_, _) => true });
             await host.Service<GameLoop>().InvokeAsync(() =>
             {
                 b.Position = a.Position.Clone();
-                a.Energy[Meter] = new PlayerEnergyState { Value = 10 };
+                a.Combat.Energy[Meter] = new PlayerEnergyState { Value = 10 };
                 a.GmCastSkill = skill;
                 return Task.CompletedTask;
             });
@@ -114,7 +114,7 @@ public sealed class BuffHitEffectTests
         await Task.Delay(300);
         Assert.Single(Hits(c.Alice, c.SessionId)); // the caster sees it too, once
         Assert.DoesNotContain(c.Alice.Inbox.Snapshot(), e => e.IsGame(CombatService.DamageStatistics)); // nothing recorded as damage or healing
-        Assert.Equal(c.EnergyBefore, c.A.Energy[Meter].Value); // no energy recovered on hit
+        Assert.Equal(c.EnergyBefore, c.A.Combat.Energy[Meter].Value); // no energy recovered on hit
     });
 
     [Theory]

@@ -32,7 +32,7 @@ public sealed partial class SkillCombatTests
         var combat = _app.Services.GetRequiredService<CombatService>();
         combat.Rolls = new CritRolls(1);
         var strikes = new List<Strike>();
-        combat.DealtAsync.Add((source, monster, row, amount) =>
+        combat.DealtAsync.Subscribe((source, monster, row, amount) =>
         {
             var skill = new SkillConfig(row);
             if (source == me) strikes.Add(new Strike(skill.Id, monster.Uid, amount, skill.DamageParam1, skill.DamageParam2));
@@ -201,7 +201,7 @@ public sealed partial class SkillCombatTests
         Assert.Equal(0, (await Cast(bot, me, 1100200 + level, mark)).Result);
         await Eventually(() => me.Buffs.Any(b => b.ConfigId == 1100200 + level));
         var buff = Assert.Single(me.Buffs, b => b.ConfigId == 1100200 + level);
-        Assert.InRange(buff.ExpireMs - MonsterService.NowMs, 110_000, 120_000);
+        Assert.InRange(buff.ExpireMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 110_000, 120_000);
     }
 
     // Critical Attack (10102106 for the Knight line) selects BowlingBashBD01, [ratio, 5000] / [flat, 400]: "When [Bowling
@@ -272,7 +272,7 @@ public sealed partial class SkillCombatTests
         await Eventually(() => buffs.UnitBuffs(mark).Count > 0);
         var live = buffs.UnitBuffs(mark);
         foreach (int row in new[] { 1122201, 1122301, 1122401, 1122501 })
-            Assert.InRange(Assert.Single(live, b => b.ConfigId == row).ExpireMs - MonsterService.NowMs, 5000, 8000);
+            Assert.InRange(Assert.Single(live, b => b.ConfigId == row).ExpireMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 5000, 8000);
         Assert.Equal(4, Assert.Single(live, b => b.ConfigId == 1122101).PileCount);
         var attributes = buffs.UnitCombatAttributes(mark).ToList();
         Assert.Contains((1052L, -500d), attributes); // "reduces PDEF by 5%"
@@ -320,22 +320,22 @@ public sealed partial class SkillCombatTests
         await Teach("alice", 11310);
         me.GmCombat &= ~GmCombatSwitches.Unlimited; // what this measures is the cost
         var mark = await Mark(me, 5);
-        await Loop.InvokeAsync(() => { me.Energy[140002].Value = 5; return Task.CompletedTask; });
+        await Loop.InvokeAsync(() => { me.Combat.Energy[140002].Value = 5; return Task.CompletedTask; });
         Assert.Equal(0, (await Cast(bot, me, 1131601, mark)).Result);
         await Eventually(() => strikes.Count > 0);
-        Assert.Equal(0, me.Energy[140002].Value);
-        Assert.Equal(5, me.Energy[140003].Value);
+        Assert.Equal(0, me.Combat.Energy[140002].Value);
+        Assert.Equal(5, me.Combat.Energy[140003].Value);
         for (int left = 4; left >= 0; left--)
         {
             Assert.Equal(0, (await Cast(bot, me, 1131001, mark)).Result);
-            Assert.Equal(left, me.Energy[140003].Value);
+            Assert.Equal(left, me.Combat.Energy[140003].Value);
             await Task.Delay(1500);
             Assert.Equal(1131011, strikes[^1].Row);
         }
         // (inferred) The storm ends with its charges: Rain of Spears is back on its own row and its own charges.
         Assert.DoesNotContain(me.Buffs, b => b.ConfigId == 1132401);
         Assert.Equal(ErrorCodes.SkillEnergyShort, (await Cast(bot, me, 1131001, mark)).Result);
-        await Loop.InvokeAsync(() => { me.Energy[140002].Value = 1; return Task.CompletedTask; });
+        await Loop.InvokeAsync(() => { me.Combat.Energy[140002].Value = 1; return Task.CompletedTask; });
         Assert.Equal(0, (await Cast(bot, me, 1131001, mark)).Result);
         await Task.Delay(1500);
         Assert.Equal(1131001, strikes[^1].Row);

@@ -34,6 +34,9 @@ public sealed class ServerMetrics : IDisposable
     {
         var next = new Epoch();
         Interlocked.Exchange(ref _epoch, next);
+        // The by-label tables start over with the epoch too, so a load test's setup does not count in its scenario.
+        DbAccess?.ResetLoopWaits();
+        Owners?.ResetOriginStats();
         return next.Id;
     }
 
@@ -75,13 +78,49 @@ public sealed class ServerMetrics : IDisposable
         counts.AddOrUpdate(counts.Count < 512 ? key : "(other)", 1, static (_, n) => n + 1);
     }
 
+    private const int MaxItemWorkNames = 1024;
+
+    /// <summary>Every loop item's and timer's time, by the work it ran (bounded to 1024 names, the rest under
+    /// "(other)"): what the loop spends its time on beyond tickers (await continuations, posted work, timers).</summary>
+    public void RecordItemWork(string name, double durationMs)
+    {
+        var e = Current;
+        if (!e.ItemWork.TryGetValue(name, out var histogram))
+        {
+            // A counter, not ConcurrentDictionary.Count (which takes every lock), once the names run out. The loop thread
+            // is the only writer, so a name is never counted twice.
+            if (Volatile.Read(ref e.ItemWorkNames) >= MaxItemWorkNames) histogram = e.ItemWorkOther;
+            else
+            {
+                histogram = e.ItemWork.GetOrAdd(name, static _ => new());
+                Interlocked.Increment(ref e.ItemWorkNames);
+            }
+        }
+        histogram.Record(Math.Max(0, durationMs));
+    }
+
+    private static Dictionary<string, object> ItemWorkSnapshot(Epoch e)
+    {
+        var work = e.ItemWork.ToDictionary(x => x.Key, x => (object)x.Value.Snapshot());
+        if (Volatile.Read(ref e.ItemWorkNames) >= MaxItemWorkNames) work["(other)"] = e.ItemWorkOther.Snapshot();
+        return work;
+    }
+
     /// <summary>Loop items over 10 ms, by the work they ran (bounded to 256 names).</summary>
     public void RecordSlowItem(string name, double durationMs) =>
-        Current.SlowItems.GetOrAdd(Current.SlowItems.Count < 256 ? name : "(other)", static _ => new()).Record(durationMs);
+        Current.SlowItems.GetOrAdd(Current.SlowItems.Count < 256 ? name : "(other)", static _ => new()).Record(Math.Max(0, durationMs));
 
     /// <summary>One ticker's share of a tick, by ticker type (bounded: one entry per registered type).</summary>
     public void RecordTicker(string type, double durationMs) =>
         Current.Tickers.GetOrAdd(type, static _ => new()).Record(durationMs);
+
+    /// <summary>Isolated hook subscriber exceptions, keyed by hook and subscriber name (bounded to 256 keys).</summary>
+    public void RecordHookError(string hook, string subscriber)
+    {
+        var key = string.IsNullOrEmpty(hook) ? subscriber : hook + "/" + subscriber;
+        var counts = Current.HookErrors;
+        counts.AddOrUpdate(counts.Count < 256 ? key : "(other)", 1, static (_, n) => n + 1);
+    }
 
     public void RecordTimer(double latenessMs, double durationMs)
     {
@@ -146,7 +185,12 @@ public sealed class ServerMetrics : IDisposable
         return new
         {
             schemaVersion = 1, epoch = e.Id, capturedUtc = DateTimeOffset.UtcNow, elapsedSeconds = elapsed,
-            semantics = "Cumulative epoch counters; database.routedAccess is cumulative for the AccountStore lifetime and requires start/end subtraction. Histogram buckets are disjoint upper bounds; snapshots are weakly consistent. Wire replies cover the first same-id response on the originating connection, after a full socket send. Egress gauges include the frame currently being sent and are lifetime gauges. DB commitStatementMs includes the statement causing an implicit commit, not only fsync. Sessions are the game loop's census, taken once a second (sessions.capturedUtc).",
+            semantics = "Cumulative epoch counters; database.routedAccess is cumulative for the AccountStore lifetime and requires start/end subtraction. "
+                + "Histogram buckets are disjoint upper bounds; snapshots are weakly consistent. "
+                + "Wire replies cover the first same-id response on the originating connection, after a full socket send. "
+                + "Egress gauges include the frame currently being sent and are lifetime gauges. "
+                + "DB commitStatementMs includes the statement causing an implicit commit, not only fsync. "
+                + "Sessions are the game loop's census, taken once a second (sessions.capturedUtc).",
             loop = new
             {
                 lifecycle = new
@@ -164,6 +208,7 @@ public sealed class ServerMetrics : IDisposable
                 tickerDurationMs = e.TickerDurationMs.Snapshot(),
                 tickers = e.Tickers.ToDictionary(x => x.Key, x => x.Value.Snapshot()),
                 slowItems = e.SlowItems.ToDictionary(x => x.Key, x => x.Value.Snapshot()),
+                itemWork = ItemWorkSnapshot(e),
                 dbCallSites = e.DbCallSites.ToDictionary(x => x.Key, x => x.Value),
             },
             inbound = e.Inbound.ToDictionary(x => x.Key, x => new
@@ -201,8 +246,9 @@ public sealed class ServerMetrics : IDisposable
             sessions = new
             {
                 capturedUtc = census.CapturedUtc,
-                login = census.Login, loading = census.Roles.Count(s => s.Loading),
-                inWorld = census.Roles.Count(s => !s.Loading),
+                login = census.Login, loading = census.Roles.Count(s => s.Loading && !s.Bot),
+                inWorld = census.Roles.Count(s => !s.Loading && !s.Bot),
+                bots = census.Roles.Count(s => s.Bot),
                 byMap = census.Roles.GroupBy(s => s.Map).Select(g => new
                 {
                     map = g.Key.SceneEntry, line = g.Key.LineNumber,
@@ -216,7 +262,8 @@ public sealed class ServerMetrics : IDisposable
                         line = l.Map.LineNumber, sceneId = l.Map.WorldScene, players = l.Players,
                         reservations = l.Reservations, softLimit = l.SoftLimit, hardLimit = l.HardLimit
                     }).ToArray(),
-                lineSemantics = "byMap is approximate registered-session locality, including provisional/loading roles; line is public line number (private/event line is 1), kind + runtimeId distinguish rooms; sceneId is RuntimeMap.WorldScene. publicLines is the admission manager's occupied players + reservations, used for capacity checks",
+                lineSemantics = "byMap is approximate registered-session locality, including provisional/loading roles; line is public line number (private/event line is 1), "
+                    + "kind + runtimeId distinguish rooms; sceneId is RuntimeMap.WorldScene. publicLines is the admission manager's occupied players + reservations, used for capacity checks",
             },
             runtime = new
             {
@@ -227,7 +274,12 @@ public sealed class ServerMetrics : IDisposable
                 workingSetBytes = process.WorkingSet64, threadPoolQueueLength = ThreadPool.PendingWorkItemCount,
                 processCpuSeconds = (process.TotalProcessorTime - e.Cpu).TotalSeconds,
             },
-            errors = new { exceptions = Volatile.Read(ref e.Exceptions), errorLogs = Volatile.Read(ref e.ErrorLogs) },
+            errors = new
+            {
+                exceptions = Volatile.Read(ref e.Exceptions),
+                errorLogs = Volatile.Read(ref e.ErrorLogs),
+                hookErrors = e.HookErrors.ToDictionary(x => x.Key, x => x.Value),
+            },
         };
     }
 
@@ -259,7 +311,11 @@ public sealed class ServerMetrics : IDisposable
         public readonly ConcurrentDictionary<string, DatabaseMetrics> Database = new();
         public readonly ConcurrentDictionary<string, FixedHistogram> Tickers = new();
         public readonly ConcurrentDictionary<string, FixedHistogram> SlowItems = new();
+        public readonly ConcurrentDictionary<string, FixedHistogram> ItemWork = new();
+        public readonly FixedHistogram ItemWorkOther = new();
+        public int ItemWorkNames;
         public readonly ConcurrentDictionary<string, long> DbCallSites = new();
+        public readonly ConcurrentDictionary<string, long> HookErrors = new();
         public long BusyTicks, Overruns, FramesIn, FramesOut, SocketSends, BytesIn, BytesOut, PartialSends, WriterErrors, Commits, Exceptions, ErrorLogs, DatabaseProfileErrors;
         public int QueueLengthCurrent;
         public InboundMetrics Message(uint id) => Inbound.TryGetValue(id, out var found) ? found : Inbound.GetOrAdd(Inbound.Count < 4096 ? id : uint.MaxValue, static _ => new());

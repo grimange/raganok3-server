@@ -58,13 +58,38 @@ conflict.
 - **Intent v2.** The intent no longer embeds the outcome (it used to, in base64, so large activity results were stored
   twice); it binds it with `OutcomeHash`. Receipts written with the v1 intent stay valid: replay and
   `EconomyLedgerReader` recompute the v1 bytes (`LegacyIntent()`) when the stored hash is not the v2 one.
-- **Retention** (`Accounts/ReceiptRetention.cs`, options `ReceiptRetention`). A receipt older than `Days` (2) has its
-  `intent_payload` replaced by the marker `compacted` and its `outcome` emptied, `BatchSize` (500) rows per write
-  transaction, every `IntervalMinutes` (60). The row, its hashes, sequence, child receipts, revisions, legs and source
-  claims stay. A replay of a compacted operation is accepted by its intent hash (the same request) and returns the
-  stored child receipts; the ledger reader certifies its sequence, legs and sources and counts it in
-  `CompactedReceipts` instead of re-checking its intent. `mail/*` receipts are never compacted: a delivery's payload is
-  read again when its delivery key comes back. Each run starts from the watermark `economy_meta.compacted_seq` and
-  stops at the first receipt that is not due yet, so it walks only the receipts recorded since the last run instead of
-  the whole history.
-- SQLite reuses the freed pages, so the file stops growing; it only shrinks after an offline `VACUUM`.
+- **Retention** (`Accounts/ReceiptRetention.cs`, options `ReceiptRetention`). A receipt older than `Days` (1) has its
+  `intent_payload` replaced by the marker `compacted`, its `outcome` emptied, its `child_receipts` replaced by the
+  same marker, its revision vectors emptied and its `owner_operation_receipt` row deleted, at most `BatchSize` (500) rows
+  per write transaction, every `IntervalMinutes` (60). Every retention batch runs on the writer's background lane
+  (`DbWriter.ExecuteInBackgroundAsync`): it starts only when no game write is queued (or once it waited 10 s) and never
+  joins a group of game writes. A phase starts at 16 rows and sizes each batch by how long the last one held the writer
+  (about 20 ms), then waits at least that long before the next, so on a cold file on a slow disk a batch shrinks to a
+  few rows instead of holding every save for seconds (issue #692). The row, its hashes, sequence, legs and source claims stay. A replay
+  of a compacted operation is refused as a conflict (`EconomyTransactionPlan.DecodeChildReceipts`): it is never paid
+  twice, but it is no longer answered with its old result, which only a retry within seconds of the commit needs.
+  Kept forever, the child results and owner acknowledgements of monster kills grew a small realm by about 3 GB a week
+  (issue #473). The ledger reader certifies a compacted receipt's sequence, legs and sources and counts it in
+  `CompactedReceipts` instead of re-checking its intent. `mail/*` receipts are never compacted: a delivery's payload
+  is read again when its delivery key comes back. Escrow receipts (auction, market) keep their child receipts. Each
+  run starts from the watermark `economy_meta.compacted_seq` and stops at the first receipt that is not due yet, so it
+  walks only the receipts recorded since the last run instead of the whole history. Receipts compacted by a version
+  that kept child results are walked once more, from `economy_meta.compacted_full_seq`, before new ones.
+- **Ledger pruning** (`Accounts/Persistence/EconomyRetentionPlan.cs`, option `LedgerDays`, 3). Older legs roll into
+  `economy_daily_aggregate` (day, asset, reason, leg kind) and `economy_owner_daily_aggregate` (the same per owner) in
+  the transaction that deletes them. Panel totals, a character's totals and the suspicion window add these sums, so only
+  row-level detail is lost; legs pruned before the per-owner table existed count in the global sums only.
+- **Expiry** (`Accounts/Persistence/ReceiptExpiryPlan.cs`, option `ExpireDays`, 3, never before `Days`, `LedgerDays` or
+  `MailDays`). A compacted receipt still kept about 1 KB forever (issue #667). Once a single-use receipt is behind both
+  the compaction and the ledger pruning watermarks and past the window, the receipt and its source claim are deleted.
+  Single use means an explicit kind with the exact key shape its builder mints (`Accounts/Persistence/SingleUseSources.cs`):
+  monster kills `kill/{realm}/{run}/{generation}` (three server GUIDs, `RewardSourceId`), gathering, the per-call
+  `{kind}/{role}/{guid}` keys of login reconciles, item-consuming casts, EXP and bound grants, and quest awards
+  `task/{role}/{quest}/{count}/{daily epoch}/{weekly epoch}` once their day closed (epochs only move forward and the
+  completion count commits with the award; the week is not waited for, since the walk passes each receipt once). Starter kits, daily resets, mail and escrow stay compacted.
+  Kills a dungeon reward obligation names (`KillSourceKey`) stay. Each batch that deletes something writes
+  `economy_expiry(from_seq, to_seq, expired)`; the ledger reader accepts a sequence gap only inside those ranges, requires
+  each range to miss exactly its count (a lost kept receipt is still corruption), and reports `ledger/expired` coverage
+  for a window that contains one. The walk starts from `economy_meta.expired_seq`.
+- New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
+  `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).

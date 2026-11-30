@@ -19,7 +19,7 @@ public sealed class MapLineSpawnTests : IAsyncLifetime
         _app = ServerHost.Create([], o =>
         {
             o.DataDir = _dataDir;
-            o.GameDataDir = Path.Combine(RepoRoot(), "data");
+            o.GameDataDir = Path.Combine(ClientData.RepoRoot, "data");
             o.HttpPort = httpPort;
             o.MicroGatePort = microPort;
             o.GameGatePort = gamePort;
@@ -27,7 +27,7 @@ public sealed class MapLineSpawnTests : IAsyncLifetime
         // Seed before the game ticker can load MVP states, so cooldown behavior is deterministic.
         FixtureSql.Execute(_app.Services.GetRequiredService<AccountStore>(),
             "INSERT INTO mvp_line_cooldown(cfg_id, death_ms) VALUES (1, $death)",
-            ("$death", MonsterService.NowMs));
+            ("$death", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
         await _app.StartAsync();
     }
 
@@ -35,7 +35,6 @@ public sealed class MapLineSpawnTests : IAsyncLifetime
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dataDir, true); } catch (IOException) { }
     }
 
@@ -134,6 +133,81 @@ public sealed class MapLineSpawnTests : IAsyncLifetime
         });
     }
 
+    [ClientDataFact]
+    public async Task AKilledPoolMonsterComesBackAtItsOwnPoint()
+    {
+        var monsters = _app.Services.GetRequiredService<MonsterService>();
+        var world = _app.Services.GetRequiredService<World>();
+        var loop = _app.Services.GetRequiredService<GameLoop>();
+        var line = RuntimeMapKey.Public(10640); // Shipwreck Labyrinth Floor 1: one pool group, 123 of 165 points
+        MonsterUnit dead = null!;
+        await OnLoop(async () =>
+        {
+            await monsters.EnsureSpawnedAsync(line);
+            dead = world.AllUnits().OfType<MonsterUnit>().First(m => m.RuntimeMap == line && m.Group.Pool);
+            await monsters.KillAsync(dead);
+        });
+        // The corpse deadline, then the replacement's: each Tick runs what is due by then.
+        for (int step = 1; step <= 2; step++)
+        {
+            var at = loop.Now + TimeSpan.FromMinutes(step * 10);
+            await OnLoop(() => { monsters.Tick(new GameTime(at, TimeSpan.Zero)); return Task.CompletedTask; });
+            await Until(async () => await loop.InvokeAsync(() => Task.FromResult(!monsters.HasPendingWork(line) || step == 1 &&
+                !world.AllUnits().Contains(dead))));
+        }
+        await OnLoop(() =>
+        {
+            Assert.Contains(world.AllUnits().OfType<MonsterUnit>(), m => m.RuntimeMap == line && m != dead && m.Home.Id == dead.Home.Id
+                && m.Template.NpcId == dead.Template.NpcId);
+            return Task.CompletedTask;
+        });
+    }
+
+    [ClientDataFact]
+    public void AMonsterDoesNotShootThroughAWall()
+    {
+        var nav = _app.Services.GetRequiredService<WorldData>().Map(10550)?.Nav; // Pyramid Floor 1
+        Assert.NotNull(nav);
+        // Two standable cells 4-8 m apart: one pair with open floor between, one with a wall the shortest route goes round.
+        (bool Open, bool Walled) found = (false, false);
+        for (int x = 0; x < nav.Width && !(found.Open && found.Walled); x += 3)
+            for (int z = 0; z < nav.Height && !(found.Open && found.Walled); z += 3)
+            {
+                if (nav.WalkHeight(x + 0.5f, z + 0.5f, 0) is not { } y) continue;
+                foreach (var (ox, oz) in new[] { (6, 0), (0, 6), (5, 4) })
+                {
+                    float tx = x + 0.5f + ox, tz = z + 0.5f + oz;
+                    if (nav.WalkHeight(tx, tz, y) is not { } ty || MathF.Abs(ty - y) > 1) continue;
+                    bool line = MonsterService.LineOfFire(nav, x + 0.5f, y, z + 0.5f, tx, tz);
+                    if (line) found.Open = true;
+                    else if (nav.FindPath(x + 0.5f, y, z + 0.5f, tx, tz) is { Count: > 0 }) found.Walled = true;
+                }
+            }
+        Assert.True(found.Open, "no open pair");
+        Assert.True(found.Walled, "no walled pair");
+    }
+
+    /// <summary>A player at the edge of a wall may stand in a cell the grid marks blocked (NavGrid.NearestWalkable): a monster
+    /// with an open line to the walkable cell beside it still hits it, so the edge is no shelter.</summary>
+    [ClientDataFact]
+    public void AWallsEdgeCellIsNoShelter()
+    {
+        var nav = _app.Services.GetRequiredService<WorldData>().Map(10550)?.Nav; // Pyramid Floor 1
+        Assert.NotNull(nav);
+        int edges = 0;
+        for (int x = 0; x + 7 < nav.Width && edges < 20; x += 2)
+            for (int z = 0; z < nav.Height && edges < 20; z += 2)
+            {
+                if (nav.WalkHeight(x + 0.5f, z + 0.5f, 0) is not { } y || nav.WalkHeight(x + 6.5f, z + 0.5f, y) is not { } by
+                    || MathF.Abs(by - y) > 1 || nav.WalkHeight(x + 7.5f, z + 0.5f, y) != null) continue;
+                if (!MonsterService.LineOfFire(nav, x + 0.5f, y, z + 0.5f, x + 6.5f, z + 0.5f)) continue;
+                // 0.3 m into the blocked cell beyond the open line's end.
+                Assert.True(MonsterService.LineOfFire(nav, x + 0.5f, y, z + 0.5f, x + 7.3f, z + 0.5f), $"{x},{z}");
+                edges++;
+            }
+        Assert.True(edges > 0, "no wall edge");
+    }
+
     private static async Task Until(Func<Task<bool>> condition)
     {
         var end = DateTime.UtcNow + TimeSpan.FromSeconds(10);
@@ -146,11 +220,4 @@ public sealed class MapLineSpawnTests : IAsyncLifetime
     }
 
     private Task OnLoop(Func<Task> work) => _app.Services.GetRequiredService<GameLoop>().InvokeAsync(work);
-
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "data", "config"))) dir = dir.Parent;
-        return dir?.FullName ?? throw new DirectoryNotFoundException("data/config");
-    }
 }

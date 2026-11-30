@@ -46,19 +46,75 @@ Open TCP `5380`, `20000` and `33100`, and the voice port if you turn voice on wi
 - **Pets walking beside their owner** (off by default, as in the client): `Ro3Emu__PetWorldFollower=true` shows the pet
   of the active setup plan in the field next to its owner. The client draws a deployed pet only while its guardian skill
   plays; the walking pet is the emulator's own (inferred).
+- **Night look** (not the original game, off by default): `Ro3Emu__NightCycle=true` makes each player's client draw a
+  dark layer over towns and fields by the player's own PC clock (dusk 17-19, night 19-05, dawn 05-06), never in
+  dungeons, raids or story scenes. GMs can try it with `!day`, `!dusk`, `!night`, `!dawn` and `!time`
+  ([night look](../systems/night-cycle.md)).
+- **Overhead guild names and emblems on all maps** (off by default, as in the client): `Ro3Emu__GuildOverheadAllMaps=true`
+  lifts the client's 3-map limit so overhead guild names and emblems appear on every map instead of only the three
+  configured maps.
+- **Faster recovery while meditating** (not the original game, off by default): `Ro3Emu__MeditationRecoveryPercent=300`
+  makes a player meditating out of combat (the Meditate emote) recover 300% of its normal HP and SP per 5 s tick. The
+  client gives meditation no recovery of its own; accepted values are 100 (the original) to 1000.
+- **Bag sync while farming** (server tuning, on by default): a kill that only adds to currencies and existing stacks,
+  and the Pass EXP it brings, sends its bag update (5009) once the player has not killed for 2 s, at the latest 15 s after
+  the first held kill, instead of once per kill: the client re-runs its bag listeners on every 5009, which stalled each
+  kill for about 100 ms. Gear drops and every other bag change still sync at once. `Ro3Emu__KillBagSyncMs` (0 to 10000,
+  `0` one update per kill) and `Ro3Emu__KillBagSyncMaxMs` (0 to 60000) change the two times.
+- **A bonus of its own for each pet faction** (not the original game, off by default): the client gives all four
+  factions the same bonus (PublicParamConfig `PetCampDestinyAttribute`, max HP +15%) for 3 deployed fight pets of one
+  faction. `Ro3Emu:PetCampAttributes` sets a faction's own bonus by its PetBaseConfig `_iCamp`, as AttributeConfig id to
+  value in 1/10000 (0 to 10000), the way that row holds them, e.g. `Ro3Emu__PetCampAttributes__2__1011=1500`. A faction
+  left out keeps the client's row. The login sends the lists to the client hook (needs the patched client of this
+  release), so the pet panels show the bonus the server applies.
 - **Backups:** the database is backed up to `data/backups/` at start and every 6 hours (newest 20 kept). All but the
   newest two are gzip-compressed (`.db.gz`, about a quarter of the size); `Ro3Emu.Server --restore-backup` takes either
   kind. `Ro3Emu__Backup__Keep`, `Ro3Emu__Backup__IntervalHours` and `Ro3Emu__Backup__Uncompressed` (or `Backup` under
-  `Ro3Emu` in `appsettings.json`) change the three numbers; `Uncompressed` equal to `Keep` compresses nothing.
+  `Ro3Emu` in `appsettings.json`) change the three numbers; `Uncompressed` equal to `Keep` compresses nothing, and `0`
+  compresses every scheduled copy right after its check (a copy made for an update or from the panel stays plain).
+  `Ro3Emu__Backup__AtHour` (0-23, local time; default `-1`) makes the scheduled copy once a day at that hour instead.
   A backup leaves 1 GB free for the live database (`Ro3Emu__Backup__ReserveMegabytes`): when the disk is short it removes
-  the oldest copies (never the newest two), or skips the backup and logs it as critical. From 4 GB
-  (`Ro3Emu__Backup__BigDatabaseMegabytes`, 0 turns this off) a restart makes no copy while the newest is younger than the
-  interval, and scheduled copies are integrity checked once a day (`Ro3Emu__Backup__BigDatabaseCheckHours`).
+  the oldest copies (never the newest two), or skips the backup and logs it as critical. `Ro3Emu__Backup__MaxTotalMegabytes`
+  (default `0`, unlimited) caps the total size of completed backups in `data/backups/` by pruning the oldest copies past
+  the newest two. From 4 GB (`Ro3Emu__Backup__BigDatabaseMegabytes`, 0 turns this off) a restart makes no copy while the
+  newest is younger than the interval, and scheduled copies are integrity checked once a day
+  (`Ro3Emu__Backup__BigDatabaseCheckHours`).
+- **Startup integrity check:** on startup `AccountStore` runs `PRAGMA quick_check(5)` before opening the writer
+  (`Ro3Emu__StartupIntegrityCheck`, default `true`). Set `Ro3Emu__StartupFullIntegrityCheck=true` (default `false`) to
+  run a full `PRAGMA integrity_check(5)` instead.
+- **Writer cache:** the database writer keeps a 256 MB SQLite page cache (`Ro3Emu__WriterCacheMegabytes`). On a realm of
+  several GB a smaller one misses on the receipt, ledger and item indexes, and every miss is a disk read inside a write
+  that other saves wait behind. `/ro3emu/metrics` shows where the writer spends its time (`database.routedAccess.writerByLabel`).
+- **Loop profile in the log:** every 10 minutes (`Ro3Emu__LoopProfileLogMinutes`, `0` off) the server logs where the game
+  loop spent that interval: busy share, tick p50/p99, overruns, CPU, gen2 GC and memory, then the tickers, messages and
+  work items (await continuations and posted work, by the method they run) that took the most loop time, and the loop's
+  waits on the database. Attach a few of these lines to a performance report: they show what grew with uptime or players.
 - **Database size:** every reward, purchase and activity writes a receipt so a lost or repeated request is never paid
-  twice. Receipts older than 2 days are trimmed to their hashes every hour, in small batches
-  (`Ro3Emu__ReceiptRetention__Days`, `__BatchSize`, `__IntervalMinutes`; `Days` 0 keeps them whole). The space freed
-  is reused, so the file stops growing; to shrink it on disk, stop the server and run `VACUUM` on `data/ro3emu.db`
-  once (`sqlite3 data/ro3emu.db "VACUUM"`).
+  twice. A retry comes within seconds, so receipts older than a day are trimmed to their hashes every hour, in small
+  batches that run only while no game save is waiting (`Ro3Emu__ReceiptRetention__Days`, 1, `__BatchSize`, `__IntervalMinutes`; `Days` 0 keeps them whole).
+  `Ro3Emu__ReceiptRetention__LedgerDays` (3) rolls `economy_entry` rows older than that into `economy_daily_aggregate` and,
+  per character or other owner, into `economy_owner_daily_aggregate`, then prunes the raw legs: the panel's economy totals,
+  a character's totals and the suspicion window keep counting them, and only the row-level detail (counterparty, exact
+  time) stops at that age. `Ro3Emu__ReceiptRetention__MailDays` (2) extracts compact replay keys into
+  `mail_delivery_replay` before compacting older `mail/*` receipt payloads. `Ro3Emu__ReceiptRetention__ExpireDays` (3)
+  then deletes old single-use receipts whole (monster kills, quest awards of closed days, gathering): none can come back,
+  and the ledger audit counts the deleted ones. `0` turns each of these off. The
+  `retention` block of `/ro3emu/metrics/persistence` shows how far behind compaction and pruning are and how much of the
+  file is free, and the log warns when either falls more than a day behind its window. The space
+  freed is reused. A realm created by this version returns it to the disk as retention goes (SQLite's incremental
+  auto-vacuum, a few MB per hourly run). An older file keeps its size until it is shrunk once: stop the server and run
+  `Ro3Emu.Server --vacuum` (with the same config arguments as the server). It writes a compact copy in incremental mode,
+  checks it and swaps it in like `--restore-backup`, keeping the previous file in `data/restore-saved/`; it needs about
+  twice the used part of the file free. A database that grew with monster kills before the child results were trimmed
+  too (#473) is cleaned the same way after the update: the first runs trim the old receipts in the background, then
+  `--vacuum` gives the space back. A clean stop also lets the next start skip its integrity check
+  (`Ro3Emu__StartupIntegrityCheckAfterCleanShutdown=true` checks every time); after a crash or a restore it always runs.
+- **Stopping with players online**: a stop (Ctrl+C, `systemctl stop`, the panel, `POST /ro3emu/shutdown`) logs every
+  online character out and saves it before the process exits. Logouts run at roughly 80 a second, so a full realm
+  takes a while; the log reports how many are left every 5 seconds. `Ro3Emu__ShutdownDrainSeconds` (120, from 5 to
+  3600) bounds the whole wait; a stop that runs out of time exits without the clean-shutdown marker, and the
+  characters still logging out keep only their last periodic save. A service manager must allow that bound plus 30
+  seconds: the unit `./server.sh --service` writes sets `TimeoutStopSec=180`; raise it with the setting.
 - **Test realm switches** (not the original game, off by default): `Ro3Emu__Testing__AlwaysOpen=true` opens every
   To-Do activity at any hour of any weekday (Survivor Battle, Dragon Coffin Island, Ilmata, the bonfire, Festival
   Invitation, Wedding Crashers, Hunting Challenge, Mock Battle, the Commendation Vault...), each repeating back to back
@@ -69,6 +125,9 @@ Open TCP `5380`, `20000` and `33100`, and the voice port if you turn voice on wi
   on|off`, `!testing reset`, `!testing` to show them; that change lasts until the next start. The Guild League and the
   Territory Wars keep their calendars (`!league`, `!siege open`, `!twpoint`). Details:
   [activities](../systems/activities.md#test-realm-switches-ro3emutesting).
+  `Ro3Emu__Testing__WriterCommitDelayMs=<ms>` is for load tests only: every database commit waits that long, as on a
+  slow disk. Leave it at 0 on a realm people play on. `Ro3Emu__Testing__VerifyStatsCache=true` is for the test suite:
+  it rebuilds every reused stat sheet to check it, which costs a full build per use.
 - **One session per account:** a second login takes over from the first. The client runs one instance per PC;
   `Ro3Emu.BotCli` can stand in for extra players when you test alone.
 
@@ -92,6 +151,7 @@ not. Each is an option and off by default, so a plain `host` or `server.sh` inst
 | `Ro3Emu:ChatFlood:PrivateLines` | `10` | lines per window on whispers, party, guild and friend-group chat, counted apart |
 | `Ro3Emu:ChatFlood:DuplicateSeconds` | `30` | a line with the same text (case and spaces aside) to the same channel or player within this time is dropped; `0` turns it off |
 | `Ro3Emu:ChatFlood:MuteSeconds` | `60` | going past a budget mutes the account for this long, on every channel, across relogs |
+| `Ro3Emu:ChatCooldowns` | empty (the client's) | the seconds the client waits between two lines on a channel, by ChatChannelConfig `_iID`: `1` world (client 10 s), `2` guild (5 s), `3` party (3 s), `4` nearby (15 s), `5` whisper (0), `6` build (15 s), `7` tree hollow (10 s), `8` recruit (0), `10` tavern (5 s), `11` ritual (5 s); 0 to 3600, e.g. `Ro3Emu__ChatCooldowns__2=0` and `Ro3Emu__ChatCooldowns__3=0`. Sent on login to the client hook (needs the patched client of this release); `AntiCheat:ChatLines` and `ChatFlood` still limit the lines |
 | `Ro3Emu:Panel:SignUpsPerAddressPerDay` | `0` (no limit) | accounts the panel's sign-up creates for one client address (an IPv6 one by its /64) in any 24 hours |
 | `Ro3Emu:Panel:SignUpsPerHour` | `0` (no limit) | accounts the sign-up creates in any hour from all addresses together, a brake on a sign-up flood from many addresses |
 

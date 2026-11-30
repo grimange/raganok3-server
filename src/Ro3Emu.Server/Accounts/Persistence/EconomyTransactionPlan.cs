@@ -7,14 +7,14 @@ using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Server.Accounts.Persistence;
 
-/// <summary>One E01 NPC purchase: existing typed children plus semantic receipt and exact role asset legs.</summary>
+/// <summary>One NPC economy transaction: existing typed children plus semantic receipt and exact role asset legs.</summary>
 internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation mutation,
     bool failAcknowledgementForTest = false, bool owned = false) : DbPlan
 {
     private int pendingAcknowledgementFault = failAcknowledgementForTest ? 1 : 0;
     private bool isReplay;
-    // E04 owned rewards retain their generic writer acknowledgement after economic replay validation.
-    // E01 resolves through EconomyReceiptResolveReadPlan; semantic E05d has its own envelope plan.
+    // Owned reward envelopes retain their generic writer acknowledgement after economic replay validation.
+    // NPC economy plans resolve through EconomyReceiptResolveReadPlan; semantic envelopes have their own plan.
     internal override bool OwnsOperationReceipt => !owned;
     internal override bool IsReplay => isReplay;
     internal override string? OperationId => owned ? mutation.OperationId : null;
@@ -219,7 +219,9 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
         };
         string[] columns = [.. sourceColumns, "daily", "library", "task_followup", "mounts", "activity_runtime",
             .. mutation.CommandKind == "cd13e/grant" ? new[] { "job_exp_catchup" } : []];
-        bool award = mutation.CommandKind is "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award" or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award" or "cd13e/daily-stage" or
+        bool award = mutation.CommandKind is "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award"
+            or "cd13e/monsterhunt-award" or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award"
+            or "cd13e/firstheart-award" or "cd13e/daily-stage" or
             "cd13e/journey-victory" or "cd13e/grant" or "cd13e/gm-grant";
         if (child.Parts.Count < 2 || child.Parts[0] is not ItemDeltaWritePlan ||
             (award ? child.Parts[1] is not RoleAwardStatePlan : child.Parts[1] is not RoleProgressWritePlan) ||
@@ -280,7 +282,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             ? true // The ordered typed grammar below validates the optional kill/card/AFK children.
             : actualColumns.SequenceEqual(requiredColumns.Concat(cardColumns));
         string[] allowedColumns = mutation.CommandKind == "monster-kill"
-            ? ["library", "task_followup", "tower", "tasks", "wild_afk", "area_concur"]
+            ? ["library", "task_followup", "tower", "tasks", "wild_afk", "area_concur", "life_restrict"]
             : mutation.CommandKind is "gather-yield" or "dungeon-reward"
                 ? [.. requiredColumns, "library", "task_followup"] : requiredColumns;
         var activation = extra.OfType<DungeonObligationActivatePlan>().SingleOrDefault();
@@ -293,9 +295,12 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 index++;
                 if (index >= ordinaryExtra.Length || ordinaryExtra[index++] is not TowerFirstPassWritePlan) return false;
             }
-            if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "wild_afk" }) index++;
+            bool fieldKill = index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "wild_afk" };
+            if (fieldKill) index++;
             // Monster Hunt kill counters (MonsterHuntService), staged after the AFK child.
             if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "area_concur" }) index++;
+            // A Lost Note spends a daily gathering restriction in the same field-kill receipt.
+            if (fieldKill && index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "life_restrict" }) index++;
             if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "library" })
             {
                 index++;
@@ -385,7 +390,9 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                     {
                         "gather-yield" => EconomyReason.LifeCost,
                         "world-revive" or "cd13e/tower-milestone" => EconomyReason.ItemUse,
-                        "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award" or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award" or "cd13e/daily-stage" or
+                        "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award"
+                            or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award"
+                            or "cd13e/daily-stage" or
                             "cd13e/journey-victory" => EconomyReason.OwnedAwardCost,
                         "cd13e/daily-reset" => EconomyReason.DailyReset,
                         _ => EconomyReason.NpcShopPayment
@@ -551,6 +558,9 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
 
     internal static object?[] DecodeChildReceipts(byte[] payload)
     {
+        // ReceiptRetention dropped them: the operation committed before the retention window and is not answered again.
+        if (ReceiptBlobs.IsCompacted(payload))
+            throw new EconomyOperationConflictException("The operation committed before the receipt retention window; its results are no longer kept.");
         using var stream = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(stream, Encoding.UTF8);
         int count = reader.ReadInt32();
@@ -581,7 +591,9 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 throw new InvalidDataException("Daily reset typed child result is invalid.");
             return;
         }
-        bool ownedAward = commandKind is "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award" or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award" or "cd13e/daily-stage" or
+        bool ownedAward = commandKind is "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award"
+            or "cd13e/monsterhunt-award" or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award"
+            or "cd13e/firstheart-award" or "cd13e/daily-stage" or
             "cd13e/journey-victory" or "cd13e/grant" or "cd13e/gm-grant";
         bool hasTaskProgress = commandKind == "monster-kill" && values.Length > 2 && values[^1] is long[];
         if (hasTaskProgress && values[^1] is long[] credited &&
@@ -715,15 +727,9 @@ internal static class EconomyRoleAssetRead
                 long bind = row.GetInt64(9), expiry = row.GetInt64(10), locked = row.GetInt64(11);
                 if (guid <= 0 || entry <= 0 || stack <= 0 || pack < 0 || sort < 0 || bind < 0 || expiry < 0 || locked is not (0 or 1))
                     throw new InvalidDataException("Invalid item row in purchase scope.");
-                string Extra(int column)
-                {
-                    if (row.IsDBNull(column)) return "{}";
-                    using var json = JsonDocument.Parse(row.GetString(column));
-                    if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid item metadata.");
-                    return Canon(json.RootElement);
-                }
-                string fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                    $"Attrs={Extra(6)}|StringAttrs={Extra(8)}|Enchantments={Extra(7)}|BindType={bind}|BindExpire={expiry}|IsLocked={locked}")));
+                string? Text(int column) => row.IsDBNull(column) ? null : row.GetString(column);
+                var raw = new ItemFingerprints.Key(Text(6), Text(8), Text(7), bind, expiry, locked);
+                string fingerprint = DbWriter.FingerprintsOnThread is { } known ? known.Get(raw, Fingerprint) : Fingerprint(raw);
                 Add(new(EconomyAssetKind.Item, entry), new(owner, EconomyCompartment.Inventory,
                     $"item/{guid}/pack-{pack}/grid-{grid}/sort-{sort}", guid.ToString(CultureInfo.InvariantCulture)), stack, fingerprint);
             }
@@ -736,6 +742,23 @@ internal static class EconomyRoleAssetRead
         {
             var holding = new EconomyHolding(asset, location, quantity, fingerprint);
             if (!result.TryAdd((asset, location), holding)) throw new InvalidDataException("Duplicate purchase holding.");
+        }
+    }
+
+    /// <summary>An item row's fingerprint: its canonical metadata, bind and lock state, hashed. A pure function of the row's
+    /// stored text, so the writer memoizes it (<see cref="ItemFingerprints"/>): a kill reads the role's whole bag before and
+    /// after its write, and all but a few rows are the same text both times and on the role's next kill.</summary>
+    internal static string Fingerprint(ItemFingerprints.Key raw)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"Attrs={Extra(raw.Attrs)}|StringAttrs={Extra(raw.StringAttrs)}|Enchantments={Extra(raw.Enchantments)}|BindType={raw.Bind}|BindExpire={raw.Expiry}|IsLocked={raw.Locked}")));
+
+        static string Extra(string? text)
+        {
+            if (text is null) return "{}";
+            using var json = JsonDocument.Parse(text);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid item metadata.");
+            return Canon(json.RootElement);
         }
     }
 
