@@ -17,22 +17,28 @@ internal sealed class MvapPanelSource(MvapController actor) : IPanelAutonomousPl
         if (after is not { } cursor) return new(snapshot.Status, tag);
         bool reset = epoch != snapshot.Status.Epoch || cursor > snapshot.Status.Latest;
         if (reset) cursor = 0;
+        return new(Page(snapshot, cursor, reset), tag);
+    }
+
+    internal static MvapPage Page(MvapSnapshot snapshot, long cursor, bool reset = false)
+    {
         var events = new List<MvapEvent>(25);
-        bool gap = reset;
+        bool gap = reset, oversizeMaterial = false;
         long next = cursor;
         foreach (var entry in snapshot.Events.Where(e => e.Sequence > cursor).Take(25))
         {
             gap |= entry.Sequence != next + 1;
             next = entry.Sequence;
             if (JsonSerializer.SerializeToUtf8Bytes(entry, Wire).Length <= EventBytes) events.Add(entry);
-            else gap = true;
+            else
+            {
+                gap = true;
+                oversizeMaterial |= entry.Material;
+            }
         }
-        return new(new
-        {
-            snapshot.Status,
-            Events = events,
-            Gap = gap || next == cursor && snapshot.Status.Latest > cursor,
-            Next = next == cursor ? snapshot.Status.Latest : next,
-        }, tag);
+        return new(snapshot.Status, events, gap || next == cursor && snapshot.Status.Latest > cursor,
+            next == cursor ? snapshot.Status.Latest : next, oversizeMaterial);
     }
 }
+
+internal sealed record MvapPage(MvapStatus Status, List<MvapEvent> Events, bool Gap, long Next, bool OversizeMaterial);

@@ -117,6 +117,7 @@ function autonomousPlayerCard() {
   const content = h('div', { role: 'status', 'aria-live': 'polite' });
   const history = h('ol');
   const refresh = h('button', { type: 'button', class: 'btn secondary sm' }, 'Open trace');
+  let gapShown = false;
   let cursor = 0, epoch = '', role = 0, timer = 0, opened = false, generation = 0;
   async function poll(view) {
     if (!opened || view !== generation || !content.isConnected) return;
@@ -130,24 +131,38 @@ function autonomousPlayerCard() {
       role = state.role;
       const stale = Date.now() - Date.parse(state.updated) > 10000;
       content.replaceChildren(facts([
+        ['Enrolled role', role ? String(role) : 'None'],
         ['State', state.state + (stale ? ' (last observed)' : '')],
         ['Scene', state.scene],
         ['Receiving client', state.receiverEligible ? 'Eligible' : 'Unavailable'],
         ['Visible to receiving client', state.viewerShowsActor ? 'Yes' : 'No'],
         ['Memories', String(state.memoryCount)],
         ['Pending settlement', state.pending ? 'Yes' : 'No'],
+        ['Material events lost', String(state.materialDropped)],
       ]),
       h('details', null, h('summary', null, 'Role memory and recovered outcomes'),
-        h('pre', { class: 'break' }, JSON.stringify({ memory: state.memory, results: state.recoverableResults }, null, 2))));
+        h('pre', { class: 'break' }, JSON.stringify({ memory: state.memory, results: state.recoverableResults }, null, 2))),
+      h('details', null, h('summary', null, 'Lifecycle command audit'),
+        h('pre', { class: 'break' }, JSON.stringify(state.operatorAudit, null, 2))));
       if (page.events) {
-        if (page.gap) history.prepend(h('li', null, 'Some earlier events are unavailable.'));
+        if (epoch !== state.epoch) {
+          history.replaceChildren();
+          gapShown = false;
+        }
+        if ((page.gap || page.oversizeMaterial) && !gapShown) {
+          history.prepend(h('li', { 'data-material': 'true' }, 'Some earlier events are unavailable.'));
+          gapShown = true;
+        }
         for (const event of page.events) {
           const detail = h('details', null,
             h('summary', null, `${event.sequence} · ${event.kind} · ${event.reason}`),
             h('pre', { class: 'break' }, JSON.stringify(event, null, 2)));
-          history.prepend(h('li', null, detail));
+          history.prepend(h('li', { 'data-material': String(event.material) }, detail));
         }
-        while (history.children.length > 64) history.lastElementChild.remove();
+        while (history.children.length > 256) {
+          const routine = history.querySelectorAll('[data-material="false"]');
+          (routine[routine.length - 1] || history.lastElementChild).remove();
+        }
         cursor = page.next;
       }
       epoch = state.epoch;

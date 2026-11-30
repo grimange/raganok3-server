@@ -72,11 +72,16 @@ public static class OpsEndpoints
     }
 
     /// <summary>The endpoint answers only a local tool with the operator token (<see cref="Operator"/>); else 404.</summary>
-    public static TBuilder RequireOperator<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
+    public static TBuilder RequireOperator<TBuilder>(this TBuilder builder, Action<HttpContext>? denied = null)
+        where TBuilder : IEndpointConventionBuilder =>
         builder.AddEndpointFilter(async (context, next) =>
-            Operator(context.HttpContext, context.HttpContext.RequestServices.GetRequiredService<OperatorToken>())
-                ? await next(context)
-                : Results.NotFound());
+        {
+            var http = context.HttpContext;
+            if (Operator(http, http.RequestServices.GetRequiredService<OperatorToken>()))
+                return await next(context);
+            denied?.Invoke(http);
+            return Results.NotFound();
+        });
 
     /// <summary>
     /// A local tool of the operator: the peer is loopback, the Host names this machine (no DNS rebinding), no proxy

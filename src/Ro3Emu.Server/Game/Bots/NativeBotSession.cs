@@ -16,11 +16,16 @@ internal static class NativeBotSession
         });
 
     internal static async Task<bool> EnterAsync(GameLoop loop, GameMessageHandler messages,
-        GameSession session, string account, long roleId, Func<bool> expectedScene, CancellationToken stop)
+        GameSession session, string account, long roleId, Func<bool> expectedScene, CancellationToken stop, Func<bool>? beforeSelect = null)
     {
         var select = new AccountLoginSelectRoleReq { Account = account, AreaId = 1, Id = roleId };
-        await loop.InvokeAsync(() => messages.HandleAsync(session, MsgId.LoginRoleSelect, select.ToByteArray()));
-        if (!await WaitAsync(loop, () => session.Role?.Id == roleId && session.SceneLoading && session.Handoff != null, stop))
+        if (!await loop.InvokeAsync(async () =>
+        {
+            if (beforeSelect != null && !beforeSelect()) return false;
+            await messages.HandleAsync(session, MsgId.LoginRoleSelect, select.ToByteArray());
+            return true;
+        })) return false;
+        if (!await WaitAsync(loop, () => session.Role?.Id == roleId && session.SceneLoading && session.Handoff != null, beforeSelect, stop))
             return false;
         if (!await loop.InvokeAsync(async () =>
         {
@@ -30,7 +35,7 @@ internal static class NativeBotSession
             await messages.HandleAsync(session, MsgId.SceneLoaded, loaded.ToByteArray());
             return true;
         })) return false;
-        return await WaitAsync(loop, () => session.Role?.Id == roleId && !session.SceneLoading && session.Handoff == null, stop);
+        return await WaitAsync(loop, () => session.Role?.Id == roleId && !session.SceneLoading && session.Handoff == null, beforeSelect, stop);
     }
 
     internal static Task DiscardAsync(GameLoop loop, SessionRegistry sessions, RoleSessionService roles, GameSession session) =>
@@ -42,12 +47,13 @@ internal static class NativeBotSession
         finally { sessions.Unregister(session); }
     }
 
-    private static async Task<bool> WaitAsync(GameLoop loop, Func<bool> done, CancellationToken stop)
+    private static async Task<bool> WaitAsync(GameLoop loop, Func<bool> done, Func<bool>? continueWhile, CancellationToken stop)
     {
         long started = Stopwatch.GetTimestamp();
         while (!stop.IsCancellationRequested && Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(15))
         {
-            if (await loop.InvokeAsync(() => Task.FromResult(done()))) return true;
+            var (allowed, finished) = await loop.InvokeAsync(() => Task.FromResult((continueWhile?.Invoke() != false, done())));
+            if (!allowed || finished) return allowed;
             await Task.Delay(TimeSpan.FromMilliseconds(50), stop);
         }
         return false;

@@ -26,12 +26,13 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     private readonly LatestWorker<Frame, Planned> _worker = new(Decide);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly MvapTrace _trace = new();
+    private readonly MvapMeasurements _measurements = new();
     private readonly HashSet<Cue> _crossings = [];
     private GameSession? _actor, _receiver;
     private AttachmentLease? _lease, _receiverLease;
     private MapWorld? _map;
-    private RoleJournal? _journal;
-    private RoleState? _state;
+    private MvapCheckpoint? _checkpoint;
+    private RoleState? State => _checkpoint?.State;
     private Frame? _frame;
     private WalkReq? _walk;
     private Intent? _ownerIntent;
@@ -39,19 +40,41 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     private Arm? _arm;
     private bool _walkApplied, _entered, _busy, _open, _quarantine, _attaching, _detachPosted, _dwellBroken;
     private long _actorScene, _observerScene, _actorWorld, _observerWorld;
-    private long _activation, _sequence, _facts, _role;
+    private long _activation, _sequence, _facts, _role, _commandFence;
     private Guid _attachment;
     private TimeSpan _next, _lastScan, _drainStarted, _nextPublish;
     private string _mode = "paused";
 
     internal MvapSnapshot? Snapshot => _trace.Read();
+    internal MvapRequests Requests { get; } = new(loop.Time);
     private DateTimeOffset Utc => loop.Time.GetUtcNow();
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            if (!await RealmMatchesAsync()) throw new IOException("Autonomous player realm mismatch.");
+            var list = await roles.ForAccountAsync(config.Account).WaitAsync(cancellationToken);
+            if (list.Count > 0)
+            {
+                if (list is not [var existing] || !MatchesBinding(existing))
+                    throw new IOException("Invalid autonomous player role binding.");
+                var journal = NewJournal(existing.Id);
+                var state = await journal.LoadAsync(cancellationToken);
+                _checkpoint = new(journal, state, loop.Time, _measurements);
+                Volatile.Write(ref _role, existing.Id);
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            LogFault(log, error, "paused binding recovery");
+            _quarantine = true;
+            _mode = "quarantined";
+        }
         await loop.InvokeAsync(() =>
         {
-            Publish();
+            if (_role > 0) Event("recovery", "binding_restored_paused");
+            else Publish();
             return Task.CompletedTask;
         });
         loop.Add(this);
@@ -82,60 +105,49 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         }
     }
 
-    internal async Task<(int Code, long Role, string State)> CommandAsync(string command, long id)
+    internal bool IsExactStop(string command, long id) =>
+        command is "pause" or "deactivate" && Volatile.Read(ref _role) == id;
+
+    internal bool ContinuesSelection(GameSession actor) =>
+        _attaching && _mode == "attaching" && ReferenceEquals(actor, _actor) && ObserverCurrent();
+
+    internal async Task<MvapCommandResult> CommandAsync(string command, long id)
     {
-        if (command is not ("enroll" or "activate" or "pause" or "deactivate") ||
-            (command == "enroll" ? id != 0 : id <= 0)) return (400, 0, "invalid_command");
-        if (!_commands.Wait(0)) return (409, 0, "command_busy");
         try
         {
-            if (_shutdown.IsCancellationRequested) return (503, 0, "stopping");
+            if (_shutdown.IsCancellationRequested) return new(503, 0, "stopping");
             if (command is "pause" or "deactivate")
                 return await loop.InvokeAsync(() =>
                 {
-                    if (_role != id) return Task.FromResult((404, 0L, "unknown_role"));
+                    if (_role != id) return Task.FromResult(new MvapCommandResult(404, 0, "unknown_role"));
                     Fence(command);
-                    return Task.FromResult((200, _role, _mode));
+                    return Task.FromResult(new MvapCommandResult(200, _role, _mode));
                 });
-            if (!await loop.InvokeAsync(() => Task.FromResult(FindReceiver() != null &&
-                _actor == null && !_busy && !_quarantine && !maintenance.Refuses(config.Account))))
-                return (409, 0, "receiver_or_lifecycle_unavailable");
-            if (!string.Equals(config.RealmId, await accounts.ReadAsync<string>(new Accounts.Persistence.RewardSourceReadPlan()),
-                StringComparison.Ordinal)) return (409, 0, "realm_mismatch");
-
-            var list = await roles.ForAccountAsync(config.Account);
-            if (command == "enroll")
+            if (command == "activate" && Volatile.Read(ref _role) != id) return new(404, 0, "unknown_role");
+            if (!_commands.Wait(0)) return new(409, 0, "command_busy");
+            try
             {
-                if (list.Count != 0) return (409, 0, "already_enrolled_use_exact_role");
-                if (!await accounts.EnsureBotAccountAsync(config.Account)) return (409, 0, "account_unavailable");
-                var screen = new GameSession(new BotChannel(), null!, loop.Time);
-                try
-                {
-                    await NativeBotSession.SignInAsync(loop, sessions, screen, config.Account);
-                    var request = new AccountLoginCreateRoleReq { RoleName = config.RoleName, AreaId = 1, Sex = 1 };
-                    await loop.InvokeAsync(() => messages.HandleAsync(screen, MsgId.LoginRoleCreate, request.ToByteArray()));
-                }
-                finally { await NativeBotSession.DiscardAsync(loop, sessions, roleSessions, screen); }
-                list = await roles.ForAccountAsync(config.Account);
-                if (list is not [var created] || !ValidRole(created) || created.Level != 1)
-                    return (409, 0, "ordinary_creation_unproven");
-                var journal = NewJournal(created.Id);
-                var state = await journal.InitializeAsync(_shutdown.Token);
-                await loop.InvokeAsync(() =>
-                {
-                    _role = created.Id;
-                    _journal = journal;
-                    _state = state;
-                    Event("lifecycle", "ordinary_novice_created");
-                    return Task.CompletedTask;
-                });
-                return (201, created.Id, "enrolled_detached");
+                var (available, fence) = await loop.InvokeAsync(() => Task.FromResult((
+                    FindReceiver() != null && _actor == null && !_busy && !_quarantine && !maintenance.Refuses(config.Account),
+                    _commandFence)));
+                if (!available) return new(409, 0, "receiver_or_lifecycle_unavailable");
+                if (!await RealmMatchesAsync()) return new(409, 0, "realm_mismatch");
+
+                var list = await roles.ForAccountAsync(config.Account);
+                if (command == "enroll") return await EnrollAsync(list);
+                if (list is not [var existing] || existing.Id != id || !MatchesBinding(existing))
+                    return new(404, 0, "unknown_role");
+                if (existing.Career != 1000 || existing.SceneEntry != MvapOptions.SouthGate)
+                    return new(409, id, "role_outside_scope");
+                return await AttachAsync(existing, fence);
             }
-            if (list is not [var existing] || existing.Id != id || !ValidRole(existing))
-                return (404, 0, "unknown_role");
-            return await AttachAsync(existing);
+            finally { _commands.Release(); }
         }
-        catch (Exception error) when (error is not OperationCanceledException)
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            return new(503, 0, "stopping");
+        }
+        catch (Exception error)
         {
             LogFault(log, error, "operator command");
             await loop.InvokeAsync(() =>
@@ -143,41 +155,67 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
                 Quarantine("command_failed");
                 return Task.CompletedTask;
             });
-            return (409, 0, "quarantined");
+            return new(409, 0, "quarantined");
         }
-        finally { _commands.Release(); }
     }
 
-    private bool ValidRole(Role role) => role.Account == config.Account && role.Name == config.RoleName &&
-        role.Area == 1 && role.Career == 1000 && role.SceneEntry == MvapOptions.SouthGate && role.Id != config.ObserverRole;
+    private async Task<bool> RealmMatchesAsync() =>
+        string.Equals(config.RealmId, await accounts.ReadAsync<string>(new RewardSourceReadPlan()), StringComparison.Ordinal);
+
+    private async Task<MvapCommandResult> EnrollAsync(List<Role> list)
+    {
+        if (list.Count != 0) return new(409, 0, "already_enrolled_use_exact_role");
+        if (!await accounts.EnsureBotAccountAsync(config.Account)) return new(409, 0, "account_unavailable");
+        var screen = new GameSession(new BotChannel(), null!, loop.Time);
+        try
+        {
+            await NativeBotSession.SignInAsync(loop, sessions, screen, config.Account);
+            var request = new AccountLoginCreateRoleReq { RoleName = config.RoleName, AreaId = 1, Sex = 1 };
+            await loop.InvokeAsync(() => messages.HandleAsync(screen, MsgId.LoginRoleCreate, request.ToByteArray()));
+        }
+        finally { await NativeBotSession.DiscardAsync(loop, sessions, roleSessions, screen); }
+        list = await roles.ForAccountAsync(config.Account);
+        if (list is not [var created] || !MatchesBinding(created) || created is not { Level: 1, Career: 1000, SceneEntry: MvapOptions.SouthGate })
+            return new(409, 0, "ordinary_creation_unproven");
+        var journal = NewJournal(created.Id);
+        var state = await journal.InitializeAsync(_shutdown.Token);
+        await loop.InvokeAsync(() =>
+        {
+            _checkpoint = new(journal, state, loop.Time, _measurements);
+            Volatile.Write(ref _role, created.Id);
+            Event("lifecycle", "ordinary_novice_created");
+            return Task.CompletedTask;
+        });
+        return new(201, created.Id, "enrolled_detached");
+    }
+
+    private bool MatchesBinding(Role role) => role.Account == config.Account && role.Name == config.RoleName &&
+        role.Area == 1 && role.Id != config.ObserverRole;
 
     private RoleJournal NewJournal(long id) => new(options.Value.DataDir, new(config.RealmId, config.Account, id));
 
-    private async Task<(int Code, long Role, string State)> AttachAsync(Role role)
+    private async Task<MvapCommandResult> AttachAsync(Role role, long fence)
     {
-        var journal = NewJournal(role.Id);
-        var state = await journal.LoadAsync(_shutdown.Token);
-        if (state.Pending is { } pending)
+        await _checkpoint!.ValidateDurableAsync(_shutdown.Token);
+        if (State is { Pending: { } pending } state)
         {
             var proof = await ReadProofAsync(state.Binding, pending);
-            state = await journal.SaveAsync(state.Finish(proof), _shutdown.Token);
-            await loop.InvokeAsync(() =>
+            await loop.InvokeAsync(async () =>
             {
-                _role = role.Id;
-                _state = state;
+                await _checkpoint!.SaveCriticalAsync(State!.Finish(proof), CancellationToken.None);
                 Event("recovery", proof.Outcome.ToString(), result: proof, intent: pending.IntentId);
                 if (proof.Outcome == Outcome.Unknown) Quarantine("unresolved_previous_intent");
-                return Task.CompletedTask;
             });
-            if (state.Pending != null) return (409, role.Id, "quarantined");
+            if (proof.Outcome == Outcome.Unknown) return new(409, role.Id, "quarantined");
         }
         var map = await Task.Run(() => data.Map(MvapOptions.SouthGate), _shutdown.Token);
         if (map?.Nav == null || Region(map, Cue.StarterArea) == null || Region(map, Cue.PlotRegion) == null)
-            return (409, role.Id, "catalogue_unqualified");
+            return new(409, role.Id, "catalogue_unqualified");
         var actor = new GameSession(new BotChannel(), null!, loop.Time) { ViewLimit = 0, Mvap = this };
         var planned = await loop.InvokeAsync(() =>
         {
-            if (FindReceiver() is not { } observer || _actor != null || _quarantine || maintenance.Refuses(config.Account))
+            if (fence != _commandFence || FindReceiver() is not { } observer ||
+                _actor != null || _quarantine || maintenance.Refuses(config.Account))
                 return Task.FromResult(false);
             _map = map;
             _actor = actor;
@@ -185,25 +223,23 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
             _receiverLease = observer.Attachment;
             _observerScene = observer.SceneGeneration;
             _observerWorld = observer.WorldMembershipGeneration;
-            _role = role.Id;
-            _journal = journal;
-            _state = state;
             _attaching = true;
             _mode = "attaching";
             Event("lifecycle", "native_select_start");
             return Task.FromResult(true);
         });
-        if (!planned) return (409, role.Id, "receiver_or_lifecycle_unavailable");
+        if (!planned) return new(409, role.Id, "receiver_or_lifecycle_unavailable");
         bool ready = false;
         try
         {
+            bool MayAttach() => fence == _commandFence && ObserverCurrent();
             await NativeBotSession.SignInAsync(loop, sessions, actor, config.Account);
             if (!await NativeBotSession.EnterAsync(loop, messages, actor, config.Account, role.Id,
-                () => _attaching && ObserverCurrent() && Scope(actor) == Scope(_receiver!), _shutdown.Token))
-                return (409, role.Id, "native_attach_refused");
+                () => MayAttach() && Scope(actor) == Scope(_receiver!), _shutdown.Token, MayAttach))
+                return new(409, role.Id, "native_attach_refused");
             ready = await loop.InvokeAsync(() =>
             {
-                if (!_attaching || !ObserverCurrent() || !Loaded(actor) || Scope(actor) != Scope(_receiver!))
+                if (!MayAttach() || !Loaded(actor) || Scope(actor) != Scope(_receiver!))
                     return Task.FromResult(false);
                 _lease = actor.Attachment;
                 _actorScene = actor.SceneGeneration;
@@ -216,7 +252,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
                 Event("lifecycle", "native_attachment_ready");
                 return Task.FromResult(true);
             });
-            return ready ? (200, role.Id, "active_observed") : (409, role.Id, "native_attach_refused");
+            return ready ? new(200, role.Id, "active_observed") : new(409, role.Id, "native_attach_refused");
         }
         finally
         {
@@ -224,8 +260,8 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
             {
                 await loop.InvokeAsync(() =>
                 {
-                    _attaching = false;
                     Fence("attach_failed");
+                    _attaching = false;
                     return Task.CompletedTask;
                 });
             }
@@ -256,7 +292,12 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     {
         Publish();
         if (_actor is not { } actor) return;
-        if (_attaching) return;
+        if (_attaching)
+        {
+            if (!_open && _mode == "draining" && time.Now - _drainStarted > DrainLimit)
+                Quarantine("attach_drain_timeout");
+            return;
+        }
         if (_open && (!Ready(actor) || _worker.Completion.IsCompleted)) Fence("owner_or_receiver_lost");
         if (!_open)
         {
@@ -285,6 +326,12 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
             HandlePlan(actor, action);
             return;
         }
+        if (_arm == null && _checkpoint is { Due: true })
+        {
+            _busy = true;
+            if (TryPost(FlushMemoryAsync)) return;
+            _busy = false;
+        }
         if (_arm != null || time.Now < _next) return;
         _next = time.Now + Cadence;
         var started = Stopwatch.GetTimestamp();
@@ -294,13 +341,14 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         _admission.Publish(frame.Observation.Key);
         _worker.Publish(frame);
         double projection = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        _measurements.ProjectionAndGuards.Record(projection);
         if (projection > 1) _trace.Add(Utc, "timing", "projection_over_1ms", elapsedMs: projection);
         if (projection > 2) Fence("projection_budget");
     }
 
     private Frame? Capture(GameSession actor, TimeSpan now)
     {
-        if (_map is not { Nav: { } nav } map || _state is not { } state) return null;
+        if (_map is not { Nav: { } nav } map || State is not { } state) return null;
         var key = new Opportunity(_attachment, _activation, actor.SceneGeneration, Scope(actor), ++_sequence, _facts, now, now + IntentLife);
         var position = MvapNavigation.Current(actor);
         bool done = actor.Tasks?.CompleteTaskNum.GetValueOrDefault(MvapOptions.PlotTask) == 1;
@@ -322,7 +370,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         }
         return new(new(key, Quantize(position), true, actor.WorldState.Walking, _arm != null, done, []),
             position, nav, cues.ToImmutable(), config.Motives, _commitment, state.Memory, Utc,
-            MathF.Min(3.5f, (float)SceneService.WalkSpeed(actor) * 0.75f));
+            MathF.Min(3.5f, (float)SceneService.WalkSpeed(actor) * 0.75f), _measurements);
     }
 
     private static void AddOffers(ImmutableArray<Offer>.Builder offers, Opportunity key, Cue cue, int subject,
@@ -349,13 +397,16 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         var legs = frame.Offers.Select(offer => offer.Belief.AtDestination ? null :
             MvapNavigation.Leg(frame.Nav, frame.Position, offer.Destination, offer.Belief.Approach, frame.Step, start, stop))
             .ToImmutableArray();
+        frame.Measurements.Navigation.RecordSince(start);
         var observation = frame.Observation with
         {
             Beliefs = [.. frame.Offers.Select((o, index) => o.Belief with { Walkable = legs[index] != null })],
         };
         var elapsed = Stopwatch.GetElapsedTime(start);
+        long policyStart = Stopwatch.GetTimestamp();
         var choice = UtilityPolicy.Decide(observation, frame.Profile, frame.Commitment, frame.Memory,
             frame.Observation.Key.Captured + elapsed, frame.Utc);
+        frame.Measurements.Policy.RecordSince(policyStart);
         return new(observation, choice, choice.Intent is { } intent ? legs[(int)intent.Handle - 1] : null,
             Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
@@ -363,12 +414,16 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     private void HandlePlan(GameSession actor, Planned plan)
     {
         _commitment = plan.Choice.Commitment;
-        _trace.Add(Utc, "decision", plan.Choice.Reason.ToString(), plan.Observation, plan.Choice, elapsedMs: plan.ElapsedMs);
+        _trace.AddDecision(Utc, plan.Observation, plan.Choice, plan.ElapsedMs);
         Publish();
         if (plan.ElapsedMs > 100) { Fence("worker_budget"); return; }
         if (plan.Choice.Intent is not { } intent) return;
         var refusal = Check(actor, intent);
-        if (refusal != Refusal.None) { Event("refusal", refusal.ToString()); return; }
+        if (refusal != Refusal.None)
+        {
+            Event("refusal", refusal.ToString(), opportunity: intent.Key.Sequence);
+            return;
+        }
         var belief = plan.Observation.Beliefs[(int)intent.Handle - 1];
         _busy = true;
         if (!TryPost(() => DispatchAsync(actor, intent, belief, plan.Leg)))
@@ -378,8 +433,13 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         }
     }
 
-    private Refusal Check(GameSession actor, Intent intent) =>
-        _admission.Check(intent, loop.Now, Scope(actor), actor.SceneGeneration, _facts, Ready(actor));
+    private Refusal Check(GameSession actor, Intent intent)
+    {
+        long start = Stopwatch.GetTimestamp();
+        var result = _admission.Check(intent, loop.Now, Scope(actor), actor.SceneGeneration, _facts, Ready(actor));
+        _measurements.ProjectionAndGuards.RecordSince(start);
+        return result;
+    }
 
     private async Task DispatchAsync(GameSession actor, Intent intent, Belief belief, MapPoint? leg)
     {
@@ -387,7 +447,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         {
             if (Check(actor, intent) is not Refusal.None)
             {
-                Event("refusal", "queued_scope_changed");
+                Event("refusal", "queued_scope_changed", opportunity: intent.Key.Sequence);
                 return;
             }
             _ownerIntent = intent;
@@ -401,19 +461,20 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
                 };
                 _walkApplied = false;
                 await messages.HandleAsync(actor, MsgId.Walk, _walk.ToByteArray());
-                Event(_walkApplied ? "action" : "refusal", _walkApplied ? intent.Kind.ToString() : "walk_not_applied");
+                Event(_walkApplied ? "action" : "refusal", _walkApplied ? intent.Kind.ToString() : "walk_not_applied",
+                    opportunity: intent.Key.Sequence);
                 if (!_walkApplied && Ready(actor) && intent.Kind == IntentKind.Walk)
-                    await RememberAsync(belief, ApproachResult.Refused);
+                    Remember(belief, ApproachResult.Refused);
                 return;
             }
             if (intent.Kind == IntentKind.VisitLandmark)
             {
                 if (Check(actor, intent) != Refusal.None || actor.WorldState.Walking || !belief.AtDestination) return;
                 _admission.Consume(intent);
-                await RememberAsync(belief, ApproachResult.Visited);
+                Remember(belief, ApproachResult.Visited);
                 return;
             }
-            if (!QuestCurrent(actor, belief.Cue) || _state?.Pending != null) return;
+            if (!QuestCurrent(actor, belief.Cue) || State?.Pending != null) return;
             if (actor.Owner is not { } owner || !owner.Revisions.TryGetValue("tasks", out var taskRevision) ||
                 !owner.Revisions.TryGetValue(RevisionStore.Progress, out var progressRevision))
             {
@@ -422,7 +483,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
             }
             var pending = new PendingQuest(Guid.NewGuid(), intent.Key, Source(actor, belief.Cue),
                 taskRevision, progressRevision, owner.LifecycleEpoch);
-            _state = await _journal!.SaveAsync(_state! with { Pending = pending }, _shutdown.Token);
+            await _checkpoint!.SaveCriticalAsync(State! with { Pending = pending }, _shutdown.Token);
             _entered = false;
             if (Check(actor, intent) != Refusal.None || !QuestCurrent(actor, belief.Cue))
             {
@@ -474,7 +535,11 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         void RecordCrossing(Cue cue)
         {
             if (_map != null && Region(_map, cue) is { } region && !Inner(region, previous) && Inner(region, actor.Position))
+            {
                 _crossings.Add(cue);
+                Event("action", cue == Cue.StarterArea ? "starter_crossing" : "plot_crossing",
+                    opportunity: _ownerIntent?.Key.Sequence, material: true);
+            }
         }
     }
 
@@ -489,7 +554,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
 
     internal bool EnterQuest(GameSession actor, Cue cue)
     {
-        if (_entered || _state?.Pending is not { } pending || pending.Source != Source(actor, cue) ||
+        if (_entered || State?.Pending is not { } pending || pending.Source != Source(actor, cue) ||
             !QuestCurrent(actor, cue)) return false;
         if (cue == Cue.StarterArea)
         {
@@ -505,7 +570,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         return true;
     }
 
-    internal Guid? Lineage(long task, string source) => _entered && _state?.Pending is { } pending &&
+    internal Guid? Lineage(long task, string source) => _entered && State?.Pending is { } pending &&
         pending.Source.Task == task && source == pending.Source.Key(_role) ? pending.IntentId : null;
 
     internal void ScanPlot(GameSession actor, TimeSpan required, Action queue)
@@ -548,7 +613,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
 
     private bool DwellValid(GameSession actor, Arm arm) => !_dwellBroken && arm.Opportunity.Attachment == _attachment &&
         arm.Opportunity.Activation == _activation && arm.Opportunity.SceneGeneration == actor.SceneGeneration &&
-        _state?.Pending == arm.Pending && QuestCurrent(actor, Cue.PlotRegion);
+        State?.Pending == arm.Pending && QuestCurrent(actor, Cue.PlotRegion);
 
     private bool QuestCurrent(GameSession actor, Cue cue) => Ready(actor) && !actor.WorldState.Walking &&
         _crossings.Contains(cue) && _map is { } map && Region(map, cue) is { } region && Inner(region, actor.Position) &&
@@ -558,25 +623,38 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         new(cue == Cue.StarterArea ? MvapOptions.RootTask : MvapOptions.PlotTask, 1,
             actor.Activities.Daily?.DailyEpoch ?? 0, actor.Activities.Daily?.WeeklyEpoch ?? 0);
 
-    private async Task RememberAsync(Belief belief, ApproachResult result)
+    private void Remember(Belief belief, ApproachResult result)
     {
         var now = Utc;
         var memory = new Experience(belief.Cue, belief.Subject, belief.Approach, result, Guid.NewGuid(), now,
             now.AddHours(result == ApproachResult.Refused ? 1 : 24));
-        _state = await _journal!.SaveAsync(_state!.Record(memory, now), CancellationToken.None);
+        bool meaningful = !State!.Memory.Any(m => m.Cue == memory.Cue && m.Subject == memory.Subject &&
+            m.Approach == memory.Approach && m.Result == result && m.ExpiresAt > now);
+        _checkpoint!.Remember(memory, now);
         _facts++;
-        _trace.Add(now, "memory", result.ToString(), memory: memory);
+        _trace.Add(now, "memory", result.ToString(), memory: memory, material: meaningful);
         Publish();
+    }
+
+    private async Task FlushMemoryAsync()
+    {
+        try { await _checkpoint!.FlushAsync(); }
+        catch (Exception error)
+        {
+            LogFault(log, error, "experience checkpoint");
+            Quarantine("experience_checkpoint_failed");
+        }
+        finally { _busy = false; }
     }
 
     private async Task ReconcileAsync(PendingQuest pending, Belief belief)
     {
-        var proof = await ReadProofAsync(_state!.Binding, pending);
-        _state = await _journal!.SaveAsync(_state.Finish(proof), CancellationToken.None);
+        var proof = await ReadProofAsync(State!.Binding, pending);
+        await _checkpoint!.SaveCriticalAsync(State.Finish(proof), CancellationToken.None);
         _facts++;
         Event("settlement", proof.Outcome.ToString(), result: proof, intent: pending.IntentId);
         if (proof.Outcome == Outcome.Unknown) Quarantine("missing_exact_receipt");
-        else if (proof.Outcome == Outcome.Committed) await RememberAsync(belief, ApproachResult.Verified);
+        else if (proof.Outcome == Outcome.Committed) Remember(belief, ApproachResult.Verified);
     }
 
     private async Task<QuestResult> ReadProofAsync(RoleBinding binding, PendingQuest pending)
@@ -597,9 +675,9 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     {
         try
         {
-            if (_state?.Pending is not { } pending || _entered) return;
+            if (State?.Pending is not { } pending || _entered) return;
             var proof = new QuestResult(pending.IntentId, pending.Source, Outcome.ProvenUnchanged, 0, 0);
-            _state = await _journal!.SaveAsync(_state.Finish(proof), CancellationToken.None);
+            await _checkpoint!.SaveCriticalAsync(State.Finish(proof), CancellationToken.None);
             _facts++;
             Event("settlement", reason, result: proof, intent: pending.IntentId);
         }
@@ -613,10 +691,10 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
 
     private void Fence(string reason)
     {
-        if (_open || _attaching) _drainStarted = loop.Now;
+        if (_open || _attaching && _mode == "attaching") _drainStarted = loop.Now;
+        _commandFence++;
         _admission.Fence();
         _open = false;
-        _attaching = false;
         _frame = null;
         _commitment = null;
         _crossings.Clear();
@@ -647,6 +725,7 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
         try
         {
             if (_actor is { } actor) await NativeBotSession.DiscardAsync(loop, sessions, roleSessions, actor);
+            if (!_quarantine && _checkpoint != null) await _checkpoint.FlushAsync(detaching: true);
         }
         catch (Exception error)
         {
@@ -677,9 +756,10 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
 
     private static Place Quantize(MapPoint p) => new((int)MathF.Round(p.X * 10), (int)MathF.Round(p.Y * 10), (int)MathF.Round(p.Z * 10));
 
-    private void Event(string kind, string reason, QuestResult? result = null, Guid? intent = null)
+    private void Event(string kind, string reason, QuestResult? result = null, Guid? intent = null,
+        long? opportunity = null, bool? material = null)
     {
-        _trace.Add(Utc, kind, reason, result: result, intent: intent);
+        _trace.Add(Utc, kind, reason, result: result, intent: intent, opportunity: opportunity, material: material);
         Publish();
     }
 
@@ -687,8 +767,10 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
     {
         if (loop.Now < _nextPublish) return;
         _nextPublish = loop.Now + Cadence;
+        long started = Stopwatch.GetTimestamp();
         _trace.Publish(Utc, _mode, _role, ObserverCurrent(),
-            _receiver != null && _actor != null && _receiver.Visible.Contains(_actor), _activation, _state);
+            _receiver != null && _actor != null && _receiver.Visible.Contains(_actor), _activation, State, Requests.Audit(), _measurements.Read());
+        _measurements.ProjectionAndGuards.RecordSince(started);
     }
 
     private static readonly Action<ILogger, string, Exception?> Fault =
@@ -698,7 +780,8 @@ internal sealed class MvapController(MvapOptions config, IOptions<ServerOptions>
 
     private sealed record Offer(Belief Belief, MapPoint Destination);
     private sealed record Frame(Observation Observation, MapPoint Position, NavGrid Nav, ImmutableArray<Offer> Offers,
-        Profile Profile, Commitment? Commitment, ImmutableArray<Experience> Memory, DateTimeOffset Utc, float Step);
+        Profile Profile, Commitment? Commitment, ImmutableArray<Experience> Memory, DateTimeOffset Utc, float Step,
+        MvapMeasurements Measurements);
     private sealed record Planned(Observation Observation, Choice Choice, MapPoint? Leg, double ElapsedMs);
     private sealed record Arm(TimeSpan Since, Opportunity Opportunity, PendingQuest Pending, Belief Belief, bool Queued, TimeSpan Required);
 }

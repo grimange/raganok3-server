@@ -139,7 +139,14 @@ public sealed partial class RoleSessionService(
 
     internal Func<string, GameSession, Task>? SelectionPhaseForTest { get; set; }
 
-    private bool SelectionAvailable(GameSession session) => sessions.IsWinner(session) && !session.Channel.PeerClosed;
+    private bool SelectionAvailable(GameSession session)
+    {
+        if (!sessions.IsWinner(session) || session.Channel.PeerClosed) return false;
+#if MVAP
+        if (OperatingSystem.IsLinux() && session.Mvap is { } mvap) return mvap.ContinuesSelection(session);
+#endif
+        return true;
+    }
 
     private void EnsureSelection(GameSession session, Ownership.AttachmentLease lease)
     {
