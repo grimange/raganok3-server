@@ -4,6 +4,8 @@ The server has a website built in: a player portal and an admin area, in the lau
 server process on a port of its own, and every change it makes goes through the running server: a ban disconnects
 the player at once, and the panel never writes the database behind the server's back.
 
+For a Linux LAN deployment restricted to approved device addresses, see the [HTTPS panel deployment](../../deploy/lan-panel/README.md).
+
 | Who | Pages |
 |---|---|
 | everyone | Home (status, version, players online, uptime, accounts and characters; latest news, who's online, top 5 by level) · Who's online · Rankings · News · Items · Monsters · Maps · Guilds and the territory map · Market · every character's public profile |

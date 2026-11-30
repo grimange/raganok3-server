@@ -1,0 +1,5 @@
+[Service]
+Environment=Ro3Emu__Panel__BindAddress=127.0.0.1
+Environment=Ro3Emu__Panel__Port=5381
+Environment=Ro3Emu__Panel__TrustedProxies__0=127.0.0.1
+Environment=Ro3Emu__Panel__PublicUrl=https://@PANEL_IP@:5381
