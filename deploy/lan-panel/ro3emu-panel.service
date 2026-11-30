@@ -1,0 +1,20 @@
+[Unit]
+Description=RO3Emu LAN panel HTTPS proxy
+After=ro3emu.service
+PartOf=ro3emu.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStartPre=/usr/sbin/nginx -t -p %h/ro3emu/panel-lan/ -c nginx.conf
+ExecStart=/usr/sbin/nginx -p %h/ro3emu/panel-lan/ -c nginx.conf -g "daemon off;"
+ExecReload=/usr/sbin/nginx -t -p %h/ro3emu/panel-lan/ -c nginx.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGQUIT
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=ro3emu.service
