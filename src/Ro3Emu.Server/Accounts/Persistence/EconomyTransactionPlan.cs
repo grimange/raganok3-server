@@ -730,7 +730,7 @@ internal static class EconomyRoleAssetRead
                 string? Text(int column) => row.IsDBNull(column) ? null : row.GetString(column);
                 var raw = new ItemFingerprints.Key(Text(6), Text(8), Text(7), bind, expiry, locked);
                 string fingerprint = DbWriter.FingerprintsOnThread is { } known ? known.Get(raw, Fingerprint) : Fingerprint(raw);
-                Add(new(EconomyAssetKind.Item, entry), new(owner, EconomyCompartment.Inventory,
+                Add(new(EconomyAssetKind.Item, entry), new(owner, ItemStore.Compartment(pack),
                     $"item/{guid}/pack-{pack}/grid-{grid}/sort-{sort}", guid.ToString(CultureInfo.InvariantCulture)), stack, fingerprint);
             }
         }

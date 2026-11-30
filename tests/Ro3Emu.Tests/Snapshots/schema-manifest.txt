@@ -1,4 +1,4 @@
-user_version=8
+user_version=9
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -499,6 +499,7 @@ table role
   col trade_info BLOB nn=0 pk=0 def=
   col training BLOB nn=0 pk=0 def=
   col wardrobe BLOB nn=0 pk=0 def=
+  col warehouse BLOB nn=0 pk=0 def=
   col wild_afk BLOB nn=0 pk=0 def=
   col world_state BLOB nn=0 pk=0 def=
 table role_lifecycle

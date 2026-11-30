@@ -72,6 +72,8 @@ internal static partial class CoreComposition
         services.AddSingleton<WorldData>();
         services.AddSingleton<SceneService>();
         services.AddSingleton<Game.Messaging.INpcInteractionHandler>(sp => sp.GetRequiredService<SceneService>());
+        services.AddSingleton<KafraWarehouseService>();
+        services.AddSingleton<Game.Messaging.INpcInteractionHandler>(sp => sp.GetRequiredService<KafraWarehouseService>());
         services.AddSingleton<WorldEffectsService>();
         services.AddSingleton<WorldCoreService>();
         services.AddSingleton<WorldCommonService>();

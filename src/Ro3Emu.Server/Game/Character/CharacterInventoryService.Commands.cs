@@ -21,7 +21,7 @@ public sealed partial class CharacterInventoryService
         }
     }
 
-    private static DBEquipInfo? PrunedEquipmentPlans(GameSession session, IReadOnlyList<InvItem> items)
+    internal static DBEquipInfo? PrunedEquipmentPlans(GameSession session, IReadOnlyList<InvItem> items)
     {
         var owned = items.Select(i => i.Guid).ToHashSet();
         var next = session.Profile.EquipmentPlans.Clone();

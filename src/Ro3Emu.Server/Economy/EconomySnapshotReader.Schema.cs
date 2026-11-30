@@ -42,7 +42,7 @@ public static partial class EconomySnapshotReader
             + "library card_plans shop trade_info stalls_info mailbox auction guild_info guild_challenge pet_books daily "
             + "new_activities activity_runtime timed_activity timed_battle training lottery tower wild_afk dungeons "
             + "territory_wars territory_escort lifejob life_restrict life_runtime season_talent season_page season_page_meta "
-            + "season_refine equip_levels equip_plans auto_decompose bag_state stat_plans world_state emblems pets mounts wardrobe "
+            + "season_refine equip_levels equip_plans auto_decompose warehouse bag_state stat_plans world_state emblems pets mounts wardrobe "
             + "totems totem_refine_epoch genre career_special heroic_spirit paragon title area_concur growth_class first_heart "
             + "personal personal_upvote popularity social_outfit emoji_info gifts barroom deleted_time gm_state job_exp_catchup "
             + "offline_buffs",

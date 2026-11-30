@@ -6,6 +6,7 @@ namespace Ro3Emu.Server.Game;
 /// <summary>Core role routes: bag, stats, skills, combat cast, NPC interaction, emotes, achievements, and guides.</summary>
 public sealed class CharacterMessages(
     CharacterService character,
+    KafraWarehouseService warehouse,
     SkillService skills,
     CombatService combat,
     TaskService tasks,
@@ -44,6 +45,7 @@ public sealed class CharacterMessages(
         // An item whose use action changes a guild or Adventure Group record reserves it in its own item-use scope.
         routes.Map<ItemUseReq>(CharacterService.ItemUse, "character", RouteAdmission.Role, character.UseItemAsync,
             economicWhen: (session, _, body) => character.ItemUseWidens(session, body));
+        routes.Map<KafraWarehouseReq>(KafraWarehouseService.KafraWarehouse, "warehouse", RouteAdmission.Role, warehouse.HandleAsync);
         routes.Map<ArrangeItemReq>(CharacterService.PackItems, "character", RouteAdmission.Role, character.SortAsync);
         routes.Map<PlayerTransformJobReq>(CharacterService.PlayerTransformJob, "character", RouteAdmission.Role, character.TransformJobAsync);
     }

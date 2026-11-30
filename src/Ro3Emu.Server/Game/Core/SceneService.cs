@@ -433,6 +433,15 @@ public sealed partial class SceneService(
         }
     }
 
+    internal int WarehouseAccess(GameSession s, long uid)
+    {
+        var npc = worldData.Npc(uid);
+        return s.Role == null || s.Progress == null || npc == null || npc.Kind != WorldNpcKind.Kafra
+            || npc.SceneEntry != s.SceneEntry ? ErrorCodes.NpcMissing
+            : s.SceneLoading ? ErrorCodes.SwitchingScenes : s.Dead ? ErrorCodes.TeleportDead
+            : !Near(s, npc) ? ErrorCodes.NpcTooFar : 0;
+    }
+
     private static bool Near(GameSession s, WorldNpc npc)
     {
         float dx = s.Position.X - npc.X, dz = s.Position.Z - npc.Z;
