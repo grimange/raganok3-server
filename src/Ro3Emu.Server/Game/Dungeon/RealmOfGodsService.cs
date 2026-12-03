@@ -30,7 +30,7 @@ namespace Ro3Emu.Server.Game;
 /// LC_SceneCom_CustomInteractBtn) ends the preparation phase.</item>
 /// </list>
 /// </summary>
-public sealed partial class RaidTrialsService
+public sealed partial class RealmOfGodsService
 {
     public const uint HallOfFame = 82583, MarkBlessings = 82588, ClaimHonor = 82589, ModuleButton = 30125;
     internal const string ServerInfoKey = "multi_dungeon_server";
@@ -149,7 +149,7 @@ public sealed partial class RaidTrialsService
         return (info, level);
     }
 
-    private static IEnumerable<int> BlessingBuffs(Attempt a) => a.Blessing is { } row
+    internal static IEnumerable<int> BlessingBuffs(Attempt a) => a.Blessing is { } row
         && row.TryGetProperty("_kBuffID", out var ids) && ids.ValueKind == JsonValueKind.Array
         ? ids.EnumerateArray().Select(v => (int)(GameData.Number(v) ?? 0)).Where(id => id > 0) : [];
 
@@ -296,7 +296,8 @@ public sealed partial class RaidTrialsService
     {
         if (!StartBattleScenes.Contains(a.Plan.SceneEntry) || a.Plan.Multi == null || !a.Started) return null;
         var v = new DungeonVar { VarId = FunctionButtonVar };
-        if (a.Preparing) v.Vi64.Add(StartBattleButton); // an empty list removes the button (UpdateFunctionBtn)
+        // An empty list removes the button (UpdateFunctionBtn); a run settled in its preparation (given up) has none.
+        if (a.Preparing && !a.Settled) v.Vi64.Add(StartBattleButton);
         return v;
     }
 

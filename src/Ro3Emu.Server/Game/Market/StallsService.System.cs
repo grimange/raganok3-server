@@ -125,11 +125,15 @@ public sealed partial class StallsService
         var changed = new List<StallRow>();
         var restore = new List<StallRow>();
         var pins = new List<StallRow>();
+        var verified = new List<string>();
+        long week = 0;
         int code = await _market.RunMaintenanceAsync(tx =>
         {
             changed.Clear();
             restore.Clear();
             pins.Clear();
+            verified.Clear();
+            week = WeekStart(); // per attempt: a retried capture may run in the next week
             foreach (var row in tx.All<StallRow>(Kind).Where(r => r.Owner > 0 && !r.Ended))
             {
                 bool timeout = row.Timeout <= Now;
@@ -145,13 +149,21 @@ public sealed partial class StallsService
                 {
                     // Restore the numbered line before exposing the durable offline stall after restart.
                     pins.Add(row);
-                    var meta = Metadata(tx, row.Owner);
-                    if (row.TaxRate != meta.CurTax.Key)
+                    bool taxChanged = false;
+                    // A sale updates the stall's tax tier and the owner's saved weekly sales together, so the two only
+                    // differ after a week change, a restart or a new stall. Read the saved data once per stall and
+                    // week; it was one database read on the game loop per open stall every second.
+                    if (_taxChecks.Due(row.Key, week))
                     {
-                        row.TaxRate = meta.CurTax.Key;
-                        Save(tx, row, meta); changed.Add(row);
+                        var meta = Metadata(tx, row.Owner, week);
+                        if (row.TaxRate != meta.CurTax.Key)
+                        {
+                            row.TaxRate = meta.CurTax.Key;
+                            Save(tx, row, meta); changed.Add(row); taxChanged = true;
+                        }
+                        verified.Add(row.Key);
                     }
-                    else if (_activeLines.Contains(Ro3Emu.Server.Maps.RuntimeMapKey.Public(row.Scene, row.LineNumber))
+                    if (!taxChanged && _activeLines.Contains(Ro3Emu.Server.Maps.RuntimeMapKey.Public(row.Scene, row.LineNumber))
                         && !_actors.ContainsKey((row.Key, row.LineNumber))) restore.Add(row);
                 }
             }
@@ -162,6 +174,9 @@ public sealed partial class StallsService
             return 0;
         });
         if (code != 0) return;
+        // Only after the transaction committed: a rolled back run must check again.
+        foreach (string key in verified) _taxChecks.Done(key, week);
+        if (_taxChecks.Count > pins.Count) _taxChecks.Retain(pins.Select(r => r.Key));
         foreach (var row in pins)
         {
             if (!_lines.RestorePinnedLine(row.Scene, row.LineNumber))

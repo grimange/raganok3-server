@@ -72,9 +72,12 @@ guide (TenChallengeHandbookIDConfig), the mechanic's NPCs and buffs, and the sce
 placement has its reason in the json (`why`, `evidence`, `guessed`).
 
 - A raid boss with a script gets a 0.5 s trial tick when the fight begins. Its trials take turns: one starts
-  `start.firstMs` after the boss engages and then every `start.everyMs`, and once at each `start.hp` threshold (percent
+  `start.firstMs` after the boss engages and then `start.everyMs` after each of its windows ends, and once at each `start.hp` threshold (percent
   of the boss's HP; a big hit fires the passed thresholds once). No trial starts within 6 s of the previous one's end.
   A boss that leaves combat ends its trial without a verdict and restarts its clock.
+  While a moving hazard is out (a sweep, a hunter, a turning beam, a walker, a charge) the tick is 0.1 s. The client
+  reports a running player's place only about every 0.9 s (31082), so every trial judges a walking player where the
+  last report carried on along its direction at the walk speed would put them, for at most 1.5 s (inferred).
 - A trial sends its tips (1022; a CombatCountdownTip's `${1}` is sent as the window's seconds, which the client counts
   down, `UI_Sys_GVE_MarqueeWidgetCtrl`), may hold the boss and play a show skill for its window, deals out colours
   (note buffs, one per player, so every colour in play is someone's), marks random players (a trap or a target), and
@@ -84,12 +87,42 @@ placement has its reason in the json (`why`, `evidence`, `guessed`).
   their 32700 interaction or take the player to the next object of their kind; a `linked` object is judged and its
   interaction still takes the player to the other one. A `sweep` lane object walks its lane's length over the window
   (a 31081 walk; a bullet unit follows the movement sync, `LC_Movement_BulletPathAgent`), and a player its body (a
-  square of the lane's width, inferred) reaches on the way takes the failure hit at once, once a trial.
+  square of the lane's width, inferred) reaches on the way takes the failure hit at once, once a trial. A monster with
+  `approachMs` walks to the boss in that time and never fights; one within the trial's radius of the boss is gone and
+  costs the players the failure share at once (all arrivals of a trial together at most the outcome's cap). A boss
+  marked `invulnerable` takes no damage while the trial runs; when that trial starts at an HP threshold, the hit that
+  crosses it lands and leaves the boss invulnerable and alive at once (`MonsterUnit.Wound`, on every damage path, over
+  time too), and that trial starts before any other, gap or not. A `chase` object (a bullet unit) walks toward its
+  player (dealt out in turn, another when theirs is down or gone) every `everyMs` at `speed` m/s, aiming within `wander`
+  metres of them, and a player one reaches is caught at once, once a trial; viewers are sent the rest of its walk.
+  A `shuffle` makes two of the spec's objects trade places, `swaps` times every `everyMs` from `startMs`, on the
+  skill's displacement effect (31112); `chosenGfx` lights the chosen object so it can be followed. A `fuse` gives `count`
+  of the objects a buff, the `glow` and the `early` circle and sets them
+  off at `atMs`, the others carrying the `late` circle go off when the window closes; each blast judges the trial's
+  radius around it.
+  A `spin` object (a prop) draws its `warnEffects`, after `warnMs` plays its `beamEffect` and turns `degrees` over the
+  rest of the window (31085 ContinueTurningChangeNtf, also in its entity for late viewers); a player one of its `beams`
+  (`length` x `width`) sweeps across is caught at once, once a trial. A monster object's `show` is played on it when it
+  appears. A sweeping object's `knock` pushes every player it passes over `metres` along its facing on the displacement
+  `effect` (31112, the effect's own move time), again only `againMs` after the last push ends. A `burst` object (a prop,
+  or NPC 0: a point nobody sees) draws `lanes` `warnEffect` rectangles out of itself `warnMs` before `atMs`; at `atMs` it
+  is gone and a flyer `npc` stands on each lane, judged as sweeping it (`length` x `width`) in `ms`; the objects burst `gapMs` apart in the order placed. A sweeping object's `waves` (`count`, `everyMs`, `crossMs`) draws its places again every `everyMs`, each wave sweeping across in `crossMs` and gone after. A sweep catches a player its body passed over (relative to the player) since the last
+  tick, so a fast flyer cannot skip a player.
+  A trial's `pull` draws every player farther than `stopMetres` from the boss to that distance in front of it `atMs`
+  into the window, on the displacement `effect`. Its `link` ties the marked players in pairs as drawn (an odd one stays
+  free) with the `line` effect (custom data 64 Battle_TwoTargetLine, keyed by the first player); a pair farther apart
+  than `metres` is drawn together, each to `gap` from their midpoint on `effect`, the line shown as `stretched` (under a
+  new key: the client redraws a line only for a new key) for `stretchedMs`, and again only `againMs` after the pull.
 - Rules judged when the window closes: per player `stand` (inside an object, of your colour), `avoid` (outside every
   object's circle or lane), `shelter` (behind an object as seen from the boss), `guard` (a marked player with a carrier
   beside), `spread` (a marked player with nobody beside); for the party `occupy` (every object at once), `collect`
   (walk into every object; each one taken can reward its taker), `kill` (every object, or the chosen one), `carry`
-  (touch the object, then hit the boss with it), `lure` (the boss stands in an object's area when the window closes).
+  (touch the object, then hit the boss with it), `lure` (the boss stands in an object's area when the window closes),
+  `charge` (every marked player's lane is drawn at once; charge i starts i x `charge.gapMs` in, its show and lane
+  played again from the second on, takes its aim at `charge.aimMs` and runs at `charge.atMs`; the warning rectangle and
+  the displacement effect are sent by the server, 31119 and 31112; an object whose body lies on the lane's line stops
+  him 1.5 m in front of it, else he stops 1.5 m short of the player, and whoever is in the lane up to where the ground
+  let him go takes the failure hit at once, each charge on its own).
   Boss `breakers` are skills whose landing area destroys the objects in it; `casts` are skills the boss casts at a
   random player during the window; a cast with a `beam` (length, width) is only the skill's show aimed at that player,
   and the objects on its line from the boss are destroyed (no hit, the boss keeps fighting).
@@ -164,14 +197,18 @@ placement has its reason in the json (`why`, `evidence`, `guessed`).
   trapped inside a Bell! Hurry and smash the Bell!'; skill 4380501 'Traps one player inside a Bell, then attacks the
   Bell'): 25 s in and every 60 s one random player is marked (4382301) and the Bell Cage 4380002 stands on them; 4 hits
   per player break it within 12 s, else the marked player takes 60% as 4380501. **Hidden Bell** (tip 5007; guide
-  1050801; skill 4380601): 45 s in and every 60 s three Riddle Bells 4380004 stand at points 21-23 beside her, one shows
-  Charged Bell 4380001 for 4 s; breaking that one (3 hits per player) within 15 s solves it, else everyone takes 40%.
-  **Moonlight** (tip 5006; guide 1050802 Cat and Mouse): 65 s in and every 60 s a Spotlight Projectile 4380006 lands
-  under every player; whoever is still within 3 m after 4 s takes 35% as Spotlight Game 4380701 and Blind 4381901 (3 s).
-  **Charged bells** (tip 5008; guide 1050803 Nowhere to Hide): 85 s in and every 60 s the Four-Corner Bells 4380008
-  stand at points 24-27; within 6 m of one after 6 s: 40% as 4380801. Inferred: all timing, hits and damage; the bells
-  do not visibly shuffle (remember the glowing one), the spotlights do not wander, and the second (uncharged) blast of
-  Nowhere to Hide is left out.
+  1050801; skill 4380601): 45 s in and every 60 s three Riddle Bells 4380004 stand at points 21-23 beside her, the
+  charged one glowing (4380649, 10.2 s), then five times every 1.5 s two of them trade places in view on the shuffle's
+  displacement 4380616 (500 ms); breaking the charged one (3 hits per player) within 15 s solves it, else everyone takes
+  40%. **Moonlight** (tip 5006; guide 1050802 Cat and Mouse): 65 s in and every 60 s she holds her Spotlight Game
+  4380701 for 20 s (the darkness is left to its show) while two sets of Spotlight Projectiles 4380006 (two per player
+  each, three to seven) set out from points 21-27 and hunt their players, walking every 2 s toward a random spot within
+  6 m of them at 4 m/s (_iSpeed 400), handed to another player when theirs is down or gone; one that reaches a player (3 m)
+  costs 35% as 4380701 and Blind 4381901 (3 s), once a trial. **Charged bells** (tip 5008; guide 1050803 Nowhere to
+  Hide): 85 s in and every 60 s the Four-Corner Bells 4380008 stand at points 24-27, two of them charged (4380001, the
+  start glow 4380876 and the 6 s circle 4380878), the others with the 12 s circle 4380877; the charged ones go off after 6 s, the others after
+  12 s, and within 6 m of a bell when it goes off costs 40% as 4380801, each time. Inferred: all timing, counts, speeds
+  and damage (the footage shows the darkness with wandering spotlights and the two waves of bells).
 - Golden Thief Bug (five-player raid, sewers 3120401; easy 4300001, normal 4300000): **Sandstorm** (tips 4802 'A
   sandstorm is coming! Use the wormholes to avoid it!' and 4801; guide 1050101 Wormhole, 1050102 Sandstorm): 30 s in and
   every 60 s he burrows (4301801) for 10 s while two storms 4300004 come in from random edge points of the editor's
@@ -184,22 +221,29 @@ placement has its reason in the json (`why`, `evidence`, `guessed`).
   everyone takes 40% as 4305301. Inferred: lanes and their width, the storms' even speed and body, timing, damage,
   the lure rule itself. Earthquake (guide 1050103; 4305601, easy 4307001/4307101) stays in his own rotation.
 - Mistress (five-player raid, Mjolnir 3120301; easy 4330001, normal 4330000): **Hornet Formation** (tip 4314409 'A swarm
-  of Bee Infantry is approaching'; guide 1050401): 25 s in and every 75 s four Marching Hornets 4330006 from the north
-  edge points 22-27 and four from the west edge points 48-53, each a 60 x 5 m lane; in a lane after 8 s: 40% as Swarming
-  Bees 4331301. **Hornet Advance** (tip 4314409; guide 1050402): 50 s in and every 75 s five of the six offset west rows
-  61-66 march (60 x 10 m), one gap left; in a lane after 8 s: 30% as 4331601. **Hornet Charge** (tip 4314410 'Bee Cavalry
-  will target players and charge'; guide 1050403): 70 s in and every 75 s two random players get a warning zone 4330004
-  (6 m) under them; anyone in a zone after 5 s takes 45% as 4331501. **Angry** (tip 4314411 'Infantry and cavalry will
-  appear together'): at 50% HP she holds (4332101) while four north lanes and the two zones come together; 50% to those
-  caught after 8 s. Inferred: all lanes, widths, timing and damage; no knockback, no eight-way charge.
+  of Bee Infantry is approaching'; guide 1050401): 25 s in and every 83 s, for 20 s in three waves 6 s apart, four Marching Hornets 4330006 from the north
+  edge points 22-27 and four from the west edge points 48-53 each charge across the field in 8 s (10 m wide rows, as
+  the advancing ones); one that reaches a player: 40% as Swarming Bees 4331301. **Hornet Advance** (tip 4314409; guide 1050402 'knocking back any
+  players they touch'): 50 s in and every 83 s, for 20 s in three waves 6 s apart, five of the six offset west rows 61-66 advance across the field in 8 s
+  (10 m wide), one gap left; the first touch costs 30% as 4331601, and every touch pushes the player 5 m ahead of the row
+  on the knockback 4339915 (31112, 100 ms). **Hornet Charge** (tip 4314410 'Bee Cavalry will target players and charge';
+  guide 1050403 'damage in eight directions'): 70 s in and every 81.5 s two random players get a 6 m ring 4339951 where
+  they stand; 2 s before the 5 s mark eight 35 x 4 m lanes 4339952 are drawn out of that place, 45 degrees apart; at 5 s
+  a Charge Projectile 4330005 (its model is the 35 m charge) runs down each lane, judged over 1.2 s; one that reaches a
+  player: 45% as 4331501; the second player's star bursts 6 s after the first. **Angry**
+  (tip 4314411 'Infantry and cavalry will appear together'): at 50% HP she holds (4332101) while four north hornets
+  charge across in 8 s and the two zones burst 6 s apart; 50% to those caught. Inferred: all lanes, widths, timing, damage and the push's length.
 - Maya (five-player raid, Ant Hell 3120501; easy 4340005, normal 4340000): **Quicksand** (tip 5201 'Quicksand will strike
   in ${1} seconds! Hide behind a stone pillar', 10 s; guide 1050502): 35 s in and every 70 s Maya holds (New Ultimate
-  4342601) while one stone pillar 4340006 per player (two to four) rises at the diagonal points 32-35, 14 m out; a player
-  not in a pillar's shadow (2 m either side, 6 m deep, as seen from Maya) takes 50%. **Petrify Mist** (guide 1050503;
-  4342301): 55 s in and every 70 s a mist circle 4340015 lands under every player; still within 4 m after 4 s: 30% and
-  Petrify 4340301 (3 s). **Sandstorm meteors** (tips 5202 and 5203, 8 s): at 40% HP the same shelter with the pillars at
-  the row points 36, 37, 40, 41 (4343401). Inferred: timing, shadow size, damage; the pull to the centre and Silk Spit's
-  link (guide 1050501) are not reproduced: the link's pull is a server-side movement the client data does not describe.
+  4342601) while one stone pillar 4340006 per player (two to four) rises at the diagonal points 32-35, 14 m out; 1 s in
+  every player is drawn to 5 m from her (guide 'Maya first pulls players back to the center'; the displacement 4340810 of
+  her older quicksand show 43408); a player not in a pillar's shadow (2 m either side, 6 m deep, as seen from Maya) when
+  it ends takes 50%. **Petrify Mist** (guide 1050503; 4342301): 55 s in and every 70 s a mist circle 4340015 lands under
+  every player; still within 4 m after 4 s: 30% and Petrify 4340301 (3 s). **Silk Spit** (guide 1050501; 4340601): 70 s in
+  and every 80 s four random players (Player Link 4340201, only those tied) are tied in pairs for 20 s by the silk line 4349903; a pair
+  more than 8 m apart is drawn together on 4340810, its line red (4349904) for 0.4 s. **Sandstorm meteors** (tips 5202
+  and 5203, 8 s): at 40% HP the same pull and shelter with the pillars at the row points 36, 37, 40, 41 (4343401).
+  Inferred: timing, shadow size, damage, how close the pull stops, the link's distance and where a pair is drawn to.
 - Osiris (five-player raid, Pyramid 3120601; easy 4360004, normal 4360000): **Dark Pulse** (tip 5003 'Dark Pulse will be
   unleashed in ${1} seconds! Use Dark Pulse to destroy the Horongs!', 20 s; guide 1050601/1050602): 25 s in and every 60 s
   one Horong 4360006 per player (two to four) stands at random points of 58-63/65-73; every 4 s Osiris aims a Dark Pulse
@@ -210,27 +254,36 @@ placement has its reason in the json (`why`, `evidence`, `guessed`).
   4361701. Inferred: the beam's size, that it neither hurts nor bounces, timing and damage; the walls do not rotate.
 - Pharaoh (five-player raid, Sphinx 3120701; easy 4370000, normal 4370001): **Coffin Trap** (tips 4370001 'Your teammate
   ${1} is trapped in a coffin!' with the player's name, and 4370004; guide 1050702): 25 s in and every 60 s a random
-  player is wrapped in the Shroud 4370501 and Pharaoh's Coffin 4370002 stands on them; 4 hits per player break it within
-  12 s, else the trapped player takes 60% as 4372101. **Divine Light Purification** (tips 4370002 'hide behind the
+  player is wrapped in the Shroud 4370501 (immobilized) and Pharaoh's Coffin 4370002 stands on them playing its sinking
+  show (4377501, show 43722: 10 s Perf3); 4 hits per player break it within 10 s, else the trapped player takes 60% as
+  4372101. **Divine Light Purification** (tips 4370002 'hide behind the
   Pyramid!' and 4314408; guide 1050703): 45 s in and every 60 s he holds charging (4371101) for 8 s while the pyramids
   4370003 stand at the four corner points 66-69 (each with an air wall in the editor); a player outside every pyramid's
   shadow (2 m either side, 6 m deep) takes 55%. **Marked** (tip 4370005 'Move Away from the marked player!'): 65 s in and
   every 60 s two random players get the AOE Marker 4374901; after 6 s a marked player with anyone within 6 m, and those
-  beside them, take 40% as Grasp of the Dead 4370401. **Death Ray** (guide 1050701): 85 s in and every 60 s two pyramids
-  4370004 (with Pyramid Laser 4375101) stand at random inner corner points 22-25 facing the centre, each firing a 45 x
-  6 m lane; in a lane after 6 s: 50% as 4375101. Inferred: all timing, sizes and damage; the coffin does not sink and the
-  ray does not sweep.
+  beside them, take 40% as Grasp of the Dead 4370401. **Death Ray** (guide 1050701): 85 s in and every 60 s the Eye of
+  the Pyramid 4370004 stands at the centre (point 30), draws its 70 x 3 m lane warning 4375109 for 2.5 s, then fires its
+  two-armed laser 4375102 (7 s) and turns half a circle over those 7 s (31085, a `spin` object); a player a beam sweeps
+  across takes 50% as 4375101, once a trial. Inferred: all timing, sizes and damage (the footage, Normal, shows one
+  two-armed line turning about 180 degrees in 6-7 s; the four-armed 4375103 is left out).
 - Baphomet (five-player raid, Labyrinth 3120901; easy 4390000, normal 4390001): **Demonic Pillar** (tip 4314472 'Full-screen
   attack! Quick, get behind a stone pillar!'; guide 1050902): 30 s in and every 70 s he holds (4393301) for 8 s while the
   six stone pillars 4390004 stand at the hexagon 29-34, 20 m out (the editor's six air walls are their bodies); a player
   outside every pillar's shadow (2 m either side, 6 m deep) takes 50%. **Pillar blast** (tip 4314475 'The stone pillar is
   about to explode! Move Away!'): 44 s in and every 70 s the pillars stand again; within 5 m of one after 5 s: 30% as
-  4392501. **Summon Evil** (tip 4314474 'Stop the illusions from approaching Baphomet!'; guide 1050903): 60 s in and every
-  70 s one illusion 4390003 per player (two to six) appears on the outer hexagon 36-41; 6 hits per player kill one; each
-  left after 20 s costs everyone 15% (at most 45%) as 4392801. **Scythe Dance** (tip 4314476; guide 1050901): at 60% and
-  30% HP he holds sweeping (4391601) while a hell ring 4390002 lands under every player; still within 3 m after 5 s: 35%.
-  Inferred: timing, sizes and damage; the illusions stand where they appear and never strike (an object's `still`),
-  and the charge at a player (4314473) is not reproduced.
+  4392501. **Charge** (tip 4314473 'Baphomet will Charge toward a player! Quickly, hide behind a Stone Pillar!'): 55 s
+  in and every 70 s, with the pillars standing, the lane of Baphomet_Rush1 4391901 (EffectData 4391921, a 100 x 6 m
+  rectangle that keeps facing its target for 3.5 s) is drawn to a random player and he runs it at 4 s on its
+  displacement 4391920; a pillar on the lane stops him, anyone in it up to there takes 60%. At 30% HP the **Triple
+  Charge** draws three lanes at once and runs them 5 s apart. **Summon Evil** (tip 4314474 'Stop the illusions from
+  approaching Baphomet!'; guide 1050903): once, at 20% HP (the crossing hit leaves him invulnerable at once), he takes no
+  damage while one illusion 4390003 per player (two to six) walks from the outer hexagon 36-41 to him over 35 s; 6 hits
+  per player kill one; each that gets within 3 m of him costs everyone 15% as 4392801, and he can be hurt again once
+  none is left (after 45 s, 15% for each still walking; arrivals and those left together at most 45%). **Scythe Dance** (tip 4314476; guide 1050901): at 60% and 30% HP he
+  holds sweeping (4391601) while a hell ring 4390002 lands under every player; still within 3 m after 5 s: 35%.
+  Inferred: timing, sizes and damage (the live footage shows the lanes, the 20% hold of his HP and the copies walking
+  to him); the illusions never strike. Each illusion is joined to him by 4399902 while it lives, sent as his custom
+  data 64 Battle_TwoTargetLine (an object's `tether`), the client's way to draw a line between two units.
 
 Policies below remain **(inferred)** except for explicitly identified client contracts; they do not establish
 original-server encounter parity:

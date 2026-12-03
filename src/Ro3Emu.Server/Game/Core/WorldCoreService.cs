@@ -19,6 +19,10 @@ public sealed class WorldSessionState
     /// unit for the player yet, so its own attribute changes wait (GameSession.HoldsOwn).</summary>
     public bool SelfPending { get; set; }
 
+    /// <summary>The scene generation whose 30005 may come once more: a reconnect during its handoff can leave the client
+    /// loading it twice (ReconnectService, SceneService.SceneLoadedAsync, #812). 0 when none.</summary>
+    public long ReloadGeneration { get; set; }
+
     public WorldRoleState Saved { get; set; } = new();
     public bool MiniMap { get; set; }
     public ulong NameBoardLimit { get; set; }
@@ -51,6 +55,12 @@ public sealed class WorldSessionState
     public float WalkDir { get; set; }
     /// <summary>The last accepted walk was a move, not a stop: the client is somewhere along it now.</summary>
     public bool Walking { get; set; }
+    /// <summary>Where the last accepted walk report put the player and how fast it said they went (m/s: the speed
+    /// attribute times its speed rate, as GameAoiSink sends it on): a walk is carried on from there only
+    /// (RaidTrialsService.Where).</summary>
+    public float WalkFromX { get; set; }
+    public float WalkFromZ { get; set; }
+    public float WalkSpeedMps { get; set; }
     /// <summary>EntityBase.teamId on this player's unit: its party (TeamService.SyncUnitTeamAsync), 0 when solo.</summary>
     public long UnitTeamId { get; set; }
     /// <summary>Position before the latest WALK, to tell walks from jumps.</summary>

@@ -75,6 +75,16 @@ public sealed partial class SkillCastingService
         return allowed != 0;
     }
 
+    /// <summary>
+    /// A buff change rebuilds the parameters only when it changed the skill modifiers: for a buff-only change the 31132
+    /// parameters and the effective rows follow from those modifiers alone, and most buffs (and every renewal of one) carry
+    /// none. The temporary slots are still reconciled, as a bar edit (31153) relies on the next refresh for them.
+    /// </summary>
+    private Task RefreshSkillParametersOnBuffsAsync(GameSession session) =>
+        session.Role != null && session.Progress != null
+            && ReferenceEquals(SkillParameterRules.Active(session, _data), session.Combat.SkillProtocol.RefreshedModifiers)
+            ? RefreshTemporarySlotsAsync(session) : RefreshSkillParametersAsync(session);
+
     /// <summary>Reconcile actual buff/energy-derived parameters and wheel replacements after login/skill/buff changes.</summary>
     public async Task RefreshSkillParametersAsync(GameSession session)
     {
@@ -82,6 +92,7 @@ public sealed partial class SkillCastingService
         var passives = PassiveModifiers(session);
         if (!passives.SequenceEqual(session.PassiveSkillModifiers)) session.PassiveSkillModifiers = passives;
         var mods = SkillParameterRules.Active(session, _data);
+        session.Combat.SkillProtocol.RefreshedModifiers = mods;
         var update = new SkillBeAffectedParamExNotify { IsAll = true, Uuid = session.Role.Id };
         // Scope 0 names its group; a scope-1 tag selector reaches every learned skill whose row carries its tags.
         var groups = new SortedSet<int>(mods.Where(m => m.Scope == 0).Select(m => m.Group));
@@ -108,7 +119,7 @@ public sealed partial class SkillCastingService
                     var value = new BeAffectedValueEx();
                     if (type is 29 or 30)
                     {
-                        if (row.TryGetProperty(field, out var array) && array.ValueKind == JsonValueKind.Array)
+                        if (row.TryGetField(field, out var array) && array.ValueKind == JsonValueKind.Array)
                             foreach (var v in array.EnumerateArray()) value.AffectValueList.Add((long)(GameData.Number(v) ?? 0));
                     }
                     else value.AffectValue = GameData.Int(row, field);
@@ -553,10 +564,21 @@ public sealed partial class SkillCastingService
         if (source.Role == null || (entry.DamageSourceId != source.Role.Id
             && !OwnsActiveSkillSource(source, entry.DamageSourceId)) || entry.SkillId == 0 && entry.BuffId == 0) return;
         var notification = new DamageStatisticsNotify { Damages = { entry } };
-        foreach (var viewer in _world.Viewers(source).Prepend(source).Distinct())
-            if (viewer.Role != null && !viewer.Combat.SkillProtocol.TrainingPaused)
-                await viewer.SendGameAsync(DamageStatistics, notification);
+        var viewers = _world.Viewers(source);
+        if (viewers.Count == 0)
+        {
+            if (ShowsDamageStatistics(source)) await source.SendGameAsync(DamageStatistics, notification);
+            return;
+        }
+        // Every hit and DoT tick reaches the whole AOI: serialized once, not once per viewer.
+        var prepared = new PreparedMessage(DamageStatistics, notification);
+        if (ShowsDamageStatistics(source)) await source.SendPreparedAsync(prepared);
+        foreach (var viewer in viewers)
+            if (!ReferenceEquals(viewer, source) && ShowsDamageStatistics(viewer)) await viewer.SendPreparedAsync(prepared);
     }
+
+    private static bool ShowsDamageStatistics(GameSession viewer) =>
+        viewer.Role != null && !viewer.Combat.SkillProtocol.TrainingPaused;
 
     /// <summary>31133 toggles whether 31129 reaches this viewer; numeric 2 is Lua Resume/proto CancelPause.</summary>
     public async Task TrainingOperationAsync(GameSession session, BattleTrainingGroundOpReq request)

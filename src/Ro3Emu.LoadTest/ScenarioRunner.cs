@@ -51,8 +51,10 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         try
         {
             if (options.ServerLocal) server = await LocalServer.StartAsync(options.RepositoryRoot,
-                Path.GetDirectoryName(options.OutputPrefix)!, options.DiskDelayMs, ct);
+                Path.GetDirectoryName(options.OutputPrefix)!, options.DiskDelayMs, options.Pass, ct);
             report.DiskDelayMs = options.DiskDelayMs;
+            (report.Pass, report.AgeItems, report.Prefix, report.DenseMap) = (options.Pass, options.AgeItems, options.Prefix, options.DenseMap);
+            (report.AllFarmers, report.PartySize, report.Kits) = (options.AllFarmers, options.PartySize, options.Kits);
             var url = server?.Url ?? options.ServerUrl!;
             report.ServerUrl = url;
             report.ServerDataDir = server?.DataDir;
@@ -64,7 +66,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             if (token != null) _http.DefaultRequestHeaders.Add(Ro3Emu.Server.Http.OperatorToken.Header, token);
             _pem = options.PemPath != null ? await File.ReadAllTextAsync(options.PemPath, ct) :
                 await _http.GetStringAsync("/ro3emu/metrics/public-key", ct);
-            _prefix = "lt" + Guid.NewGuid().ToString("N")[..9];
+            _prefix = options.Prefix ?? "lt" + Guid.NewGuid().ToString("N")[..9];
             var gameOptions = Options.Create(new ServerOptions { GameDataDir = Path.Combine(options.RepositoryRoot, "data") });
             var data = new GameData(gameOptions, NullLogger<GameData>.Instance);
             _world = new WorldData(gameOptions, data, NullLogger<WorldData>.Instance);
@@ -79,7 +81,11 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             if (options.Scenario == "S8") await PreparePartiesAsync(ct);
             if (options.Scenario == "S9") await PrepareAutoBattleAsync(ct);
             if (options.Scenario == "S10") await PrepareProductionAsync(ct);
-            if (server != null) { await ResetLocalMetricsAsync(ct); report.MetricsResetBeforeScenario = true; }
+            if (options.Scenario == "S10" && options.PartySize > 1)
+                await PreparePartiesAsync(ProductionOrder().Where((_, i) => ProductionFarmer(i)), options.PartySize, ct);
+            // A remote server with the operator token is reset too, so max/peak values do not carry over from setup or an
+            // earlier run on the same instance.
+            if (server != null || options.OperatorTokenPath != null) { await ResetLocalMetricsAsync(ct); report.MetricsResetBeforeScenario = true; }
             report.ServerBefore = await SnapshotAsync(ct);
             foreach (var actor in _actors) actor.BeginMeasurement();
             _measureOffers = true;

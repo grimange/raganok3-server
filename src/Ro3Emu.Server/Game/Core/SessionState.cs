@@ -12,6 +12,8 @@ public sealed class SessionCombatState
     /// <summary>Buff-owned portions of 2701/2702/2711; 2701 also contains CombatService's fighting bit.</summary>
     public ulong BuffStatusBits { get; set; }
     public ulong ForbiddenBits { get; set; }
+    /// <summary>Until when a Lock skill (_bMovement 0) holds its caster in place: Walk is sent in 2702 meanwhile.</summary>
+    public long CastWalkLockUntilMs { get; set; }
     public ulong StaggerBits { get; set; }
     public HashSet<int> ForbiddenOrdinals { get; } = [];
     /// <summary>Transient configured energy meters; BuffService sends each change as 31334.</summary>
@@ -133,7 +135,7 @@ public sealed class SessionActivityState(TimeProvider clock)
         }
     }
     /// <summary>When this login's cutscene began; 0 when one was only restored from the saved state.</summary>
-    public long CutSceneSinceMs { get; private set; }
+    public long CutSceneSinceMs { get; internal set; }
     /// <summary>Achievements / Trophy (AUTO_SYNC 5019); AchievementService.</summary>
     public Romsg.DBRoleAchievementInfo? Achievements { get; set; }
     public AchievementService.RuntimeState? AchievementRuntime { get; set; }

@@ -109,6 +109,7 @@ public sealed partial class CombatService : IGameTicker
     {
         public Dictionary<int, int> TemporarySlotRows { get; } = [];
         public string ParameterSignature { get; set; } = "";
+        internal IReadOnlyList<SkillParameterRules.Modifier>? RefreshedModifiers { get; set; } // what the last 31132 refresh was built from
         /// <summary>Current mode per skill group (0 = default, 1+ = alternate mode).</summary>
         public Dictionary<int, int> GroupModes { get; } = [];
         public bool TrainingPaused { get; set; }
@@ -917,7 +918,7 @@ public sealed partial class CombatService : IGameTicker
     }
 
     private static double? FirstNumber(JsonElement row, string field) =>
-        row.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.Array && v.GetArrayLength() > 0 ? GameData.Number(v[0]) : null;
+        row.TryGetField(field, out var v) && v.ValueKind == JsonValueKind.Array && v.GetArrayLength() > 0 ? GameData.Number(v[0]) : null;
 
     private static readonly string[] ElementColumns = ["_iNone", "_iWind", "_iEarth", "_iFire", "_iWater", "_iPoison", "_iHoly", "_iShadow", "_iGhost", "_iUndead"];
 

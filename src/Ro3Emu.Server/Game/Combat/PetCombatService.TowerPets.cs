@@ -211,7 +211,7 @@ public sealed partial class PetCombatService
                     if (fire is { } extra) damage += Damage(attacker, defender, extra).Damage;
                     foreach (var adjust in MonsterDamageAdjusters.Handlers) damage = adjust(monster, damage, false);
                     long previousHp = monster.Hp;
-                    monster.Hp = Math.Max(0, monster.Hp - damage);
+                    damage = monster.Wound(damage);
                     if (monster.Hp == 0) killed.Add(monster); // reserve before awaited callbacks
                     await SettleMonsterHitAsync(owner, monster, previousHp, damage);
                     hit.Dsts.Add(new DamageInfo
@@ -227,7 +227,7 @@ public sealed partial class PetCombatService
                 {
                     if (a.Settled || owner.Dead) return;
                     if (monster.Hp == 0 && !monster.DeathDurable) continue; // another cast's uncommitted death
-                    await _world.ToUnitViewersAsync(monster, AoiAttrChange, MonsterService.Hp(monster));
+                    if (monster.Hp > 0) await _world.ToUnitViewersAsync(monster, AoiAttrChange, MonsterService.Hp(monster)); // HP 0: KillAsync
                     if (monster.Hp > 0)
                     {
                         _monsters.Engage(monster, pet);
@@ -236,8 +236,9 @@ public sealed partial class PetCombatService
                     }
                     if (!killed.Contains(monster)) continue; // a concurrent player/pet owns that lethal resolution
                     await _monsters.KillAsync(monster);
-                    foreach (var other in _sessions.All().Where(o => o.Attack?.Target == monster))
+                    foreach (var other in _sessions.AttackersOf(monster))
                     {
+                        if (!ReferenceEquals(other.Attack?.Target, monster)) continue; // retargeted while an earlier send waited
                         other.Attack = null;
                         await other.SendGameAsync(SkillEnd, new SkillEndNotify
                         {

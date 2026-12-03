@@ -7,7 +7,8 @@ using Ro3Emu.Server.Maps;
 namespace Ro3Emu.Server.Game;
 
 /// <summary>A buff on a player: BuffConfig id, its attribute changes, when it ends (absolute server ms).
-/// <paramref name="UntilSpent"/>: a buff with no time of its own that ends when it is spent (<see cref="BuffService.AddUntilSpentAsync"/>);
+/// <paramref name="UntilSpent"/>: a buff with no time of its own that ends when it is spent (<see cref="BuffService.AddUntilSpentAsync"/>)
+/// or when the state that holds it ends (<see cref="BuffService.AddWhileHeldAsync"/>);
 /// its <paramref name="ExpireMs"/> is only the server's bound.</summary>
 public sealed record ActiveBuff(long Guid, int ConfigId, long ExpireMs, int DurationMs, IReadOnlyList<(long Attr, double Value)> Changes, long SourceId,
     int PileCount = 1, bool IsPassive = false, bool IsTotemOwned = false, int StateOrdinal = 0, bool ShowIcon = true,
@@ -69,7 +70,7 @@ public sealed partial class BuffService : IGameTicker
     // BuffConfig._iBuffID of the control groups; StateFor names the SpecialStatusConfig row each one shows.
     internal const int StunGroup = 9016, KnockBackGroup = 9017, KnockUpGroup = 9018, FreezeGroup = 9020, PetrifyGroup = 9021,
         SleepGroup = 9022, SilenceGroup = 9023, RootGroup = 9024, BlindGroup = 9025, SuperArmorGroup = 9031,
-        ControlImmunityGroup = 9032, DebuffImmunityGroup = 9033;
+        ControlImmunityGroup = 9032, DebuffImmunityGroup = 9033, SuffocationGroup = 147216, ShroudGroup = 43705;
 
     /// <summary>Lua_GameDefine.enum_BuffStackType.NotStackAndCover: a new one covers the old.</summary>
     private const int NotStackAndCover = 4;
@@ -87,6 +88,8 @@ public sealed partial class BuffService : IGameTicker
         PetrifyGroup => 12, // Petrify
         RootGroup => 21, // Root (Immobilize)
         KnockUpGroup => 3, // Knock-Up -> FlyHit
+        SuffocationGroup => 18, // Isti Suffocation (14721601, "Cannot move or use skills", _iDisperse 0: must not break on hit)
+        ShroudGroup => 21, // Pharaoh Shroud (4370501, "entangled in the Pharaoh's burial shroud", _iDisperse 0): 定身 (inferred pairing)
         9034 => 25,
         49090 => 66, // Blessing of Light (4909001): SpecialStatusConfig 66 光明庇护, _kForbidden [10] (inferred pairing)
         _ => guardianOwned ? GuardianStateFor(buffGroup) : 0,
@@ -229,7 +232,7 @@ public sealed partial class BuffService : IGameTicker
         p.Buffs.Add(buff);
         TrackPeriodic(p, null, buff);
         TrackHalo(p, buff);
-        _log.LogInformation("{Name} gets buff {Buff} x{Pile} for {Ms} ms", p.Role.Name, configId, pile, durationMs);
+        if (_log.IsEnabled(LogLevel.Debug)) _log.LogDebug("{Name} gets buff {Buff} x{Pile} for {Ms} ms", p.Role.Name, configId, pile, durationMs);
         var info = Wire(buff);
         await ToPlayerAndViewersAsync(p, BuffUpdate, new BuffUpdateNotify { UnitId = p.Role.Id, Buffs = { info } });
         await ToPlayerAndViewersAsync(p, AoiAttrChange, new AOIAttrChange
@@ -419,6 +422,15 @@ public sealed partial class BuffService : IGameTicker
     internal Task AddUntilSpentAsync(GameSession p, int configId, long sourceId, int? piles = null) =>
         AddCoreAsync(p, configId, UntilSpentBoundMs, sourceId, piles, new BuffAddOptions { UntilSpent = true });
 
+    /// <summary>
+    /// A buff that stands while a state lasts and is removed by its owner when the state ends (a ridden mount's bind buffs and
+    /// the riding passives' rows, <see cref="RidingEffects"/>). Like an until-spent buff it reaches the client with no time, and the
+    /// mode it selects shows no countdown: the wolf's bind buff 1331001 selects Warg Strike's mode 1, whose slot counted a day down
+    /// from the server's bound. <paramref name="boundMs"/> is only the server's bound.
+    /// </summary>
+    internal Task AddWhileHeldAsync(GameSession p, int configId, int boundMs, long sourceId) =>
+        AddCoreAsync(p, configId, boundMs, sourceId, null, new BuffAddOptions { UntilSpent = true });
+
     /// <summary>How many piles of a buff group a monster holds.</summary>
     internal int UnitPiles(WorldUnit unit, int buffGroup) => _unitBuffs.TryGetValue(unit.Uid, out var list)
         ? list.Where(b => b.ExpireMs > _loop.NowMs && b.ConfigId / 100 == buffGroup).Sum(b => b.PileCount) : 0;
@@ -508,6 +520,35 @@ public sealed partial class BuffService : IGameTicker
         entity.ObjStagger = new AoiObjStaggerInfo { StaggerMask = p.Combat.StaggerBits };
     }
 
+    /// <summary>
+    /// Holds the caster in place until <paramref name="untilMs"/> (0 releases it), then lets go on its own unless a later
+    /// cast moved the hold on. The release clears the hold itself rather than trusting the clock: the timer runs on the
+    /// loop's monotonic time and the hold is compared with wall-clock NowMs, so an early tick must not leave it set.
+    /// </summary>
+    internal async Task HoldWalkForCastAsync(GameSession p, long untilMs)
+    {
+        p.Combat.CastWalkLockUntilMs = untilMs;
+        await RefreshControlAsync(p);
+        long left = untilMs - _loop.NowMs;
+        if (left <= 0) return;
+        _loop.ScheduleRuntimeFor(p, TimeSpan.FromMilliseconds(left), async () =>
+        {
+            if (p.Combat.CastWalkLockUntilMs != untilMs) return;
+            p.Combat.CastWalkLockUntilMs = 0;
+            await RefreshControlAsync(p);
+        });
+    }
+
+    /// <summary>Death, a scene change or a role switch ends a Lock skill's hold with the caster's skills; a loading scene
+    /// is refreshed on arrival.</summary>
+    internal Task EndCastHoldAsync(GameSession p)
+    {
+        if (p.Combat.CastWalkLockUntilMs == 0) return Task.CompletedTask;
+        if (!p.SceneLoading) return HoldWalkForCastAsync(p, 0);
+        p.Combat.CastWalkLockUntilMs = 0;
+        return Task.CompletedTask;
+    }
+
     public bool HasForbidden(GameSession p, int ordinal) => p.Combat.ForbiddenOrdinals.Contains(ordinal)
         || (p.Combat.ImmuneDeathOffer != null && ordinal == ForbiddenState.Damage)
         || (p.Combat.ImmuneRecoveryUntilMs > _loop.NowMs
@@ -553,6 +594,10 @@ public sealed partial class BuffService : IGameTicker
             status |= 1UL << 24; // Invincible(25) while the 31134 choice is pending (inferred).
             forbidden |= ForbiddenMask(9);
         }
+        // A Lock skill's hold: the client stops its own walk only on 2702's Walk bit (LC_Unit_Player.IsSkillBlockMove reads
+        // StatusForbidden; LC_Movement_Base.CheckMovementEnable). Sent, not added to ForbiddenOrdinals: the server's own
+        // walk checks keep their rules (inferred).
+        if (p.Combat.CastWalkLockUntilMs > _loop.NowMs) forbidden |= ForbiddenMask(3);
         if (p.Combat.ImmuneRecoveryUntilMs > _loop.NowMs)
         {
             status |= (1UL << 24) | (1UL << 8) | (1UL << 9); // Invincible/CanNotMove/CanNotSkill.

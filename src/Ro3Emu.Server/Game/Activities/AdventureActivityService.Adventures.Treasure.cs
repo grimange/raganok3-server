@@ -16,6 +16,12 @@ public sealed class AdventureTreasureCursor
     public long PendingMonsterUid { get; set; }
     public long PendingMonsterAward { get; set; }
     public int PendingMonsterId { get; set; }
+    /// <summary>The map and place the pending monster was dug up at: a monster lost to a restart comes back only there. 0
+    /// for a fight from before these fields, which comes back on a field or a cave, at its arrival point.</summary>
+    public long PendingMonsterScene { get; set; }
+    public float PendingMonsterX { get; set; }
+    public float PendingMonsterY { get; set; }
+    public float PendingMonsterZ { get; set; }
     /// <summary>The map is spent when the hunt is dug, not when it is read; false for a hunt started before that, whose
     /// map was spent on use.</summary>
     public bool MapOnDig { get; set; }
@@ -209,6 +215,10 @@ public sealed partial class AdventureActivityService
                 PendingMonsterUid = monster?.Uid ?? 0,
                 PendingMonsterAward = awardGroup,
                 PendingMonsterId = monsterId,
+                PendingMonsterScene = monster != null ? session.SceneEntry : 0,
+                PendingMonsterX = monster != null ? target.Position.X : 0,
+                PendingMonsterY = monster != null ? target.Position.Y : 0,
+                PendingMonsterZ = monster != null ? target.Position.Z : 0,
             };
             if (monster != null && assistGroup > 0) TrackTreasureHelpers(monster.Uid);
             AwardGrant[] counted = TreasureCounterItem(session) is var counter and > 0 ? [.. grants, new(counter, 1)] : grants;
@@ -274,9 +284,10 @@ public sealed partial class AdventureActivityService
 
     private async Task OnTreasureMonsterKilledAsync(GameSession killer, MonsterUnit dead)
     {
+        if (!dead.TreasureDig) return; // a field kill: no dig spawned it, so no session can be waiting for it
         // Any participant may land the final blow; the owner of this one-off spawn receives the configured award.
-        var owner = _sessions.All().FirstOrDefault(s => s.Activities.ActivityRuntime.AdventureTreasure.PendingMonsterUid == dead.Uid);
-        if (owner == null) { _treasureHelpers.TryRemove(dead.Uid, out _); return; }
+        var owner = _sessions.ByRole(dead.TreasureOwner);
+        if (owner?.Activities.ActivityRuntime.AdventureTreasure.PendingMonsterUid != dead.Uid) { _treasureHelpers.TryRemove(dead.Uid, out _); return; }
         var role = owner.Role;
         var attachment = owner.Attachment;
         long assist = 0;
@@ -288,9 +299,13 @@ public sealed partial class AdventureActivityService
             if (scope == null) await owner.ActivityGate.WaitAsync();
             try
             {
-                if (!ReferenceEquals(owner.Role, role) || !ReferenceEquals(owner.Attachment, attachment)) return;
                 var cursor = owner.Activities.ActivityRuntime.AdventureTreasure;
-                if (cursor.PendingMonsterUid != dead.Uid || cursor.PendingMonsterAward <= 0) return;
+                if (!ReferenceEquals(owner.Role, role) || !ReferenceEquals(owner.Attachment, attachment)
+                    || cursor.PendingMonsterUid != dead.Uid || cursor.PendingMonsterAward <= 0)
+                {
+                    _treasureHelpers.TryRemove(dead.Uid, out _);
+                    return;
+                }
                 var runtime = CloneRuntime(owner);
                 runtime.AdventureTreasure = new AdventureTreasureCursor { GroupId = cursor.GroupId };
                 // MailConfig 11603 (boss) / 1095 (elite): "Dig Rewards", claimed from the attachment.
@@ -310,6 +325,7 @@ public sealed partial class AdventureActivityService
         }
         // The finder's award commits first, under its own gate; helpers settle afterwards, one gate at a time.
         if (assist > 0 && role != null) await AwardTreasureHelpersAsync(role.Id, dead.Uid, assist);
+        else _treasureHelpers.TryRemove(dead.Uid, out _); // no award, so nobody settles the helpers of this dead monster
     }
 
     /// <summary>The TreasureHuntMonsterRewardConfig row a pending fight came from, found by its kill award.</summary>
@@ -322,7 +338,7 @@ public sealed partial class AdventureActivityService
 
     private Task OnTreasureMonsterDamagedAsync(GameSession player, MonsterUnit monster, long damage)
     {
-        if (damage > 0 && player.Role is { } role && _treasureHelpers.TryGetValue(monster.Uid, out var helpers))
+        if (monster.TreasureDig && damage > 0 && player.Role is { } role && _treasureHelpers.TryGetValue(monster.Uid, out var helpers))
             helpers.TryAdd(role.Id, 0);
         return Task.CompletedTask;
     }
@@ -417,9 +433,12 @@ public sealed partial class AdventureActivityService
         {
             cursor = session.Activities.ActivityRuntime.AdventureTreasure;
             if (cursor.PendingMonsterAward == 0 || cursor.PendingMonsterId <= 0
-                || _scene.HasTreasureMonster(cursor.PendingMonsterUid)) return;
-            // A world restart loses transient monsters; the durable fight cursor recreates the encounter.
-            var at = _scene.BornPoint(session.SceneEntry);
+                || _scene.HasTreasureMonster(session, cursor.PendingMonsterUid) || !TreasureMonsterReturnsHere(session, cursor)) return;
+            // A world restart loses transient monsters; the durable fight cursor recreates the encounter where it was dug
+            // up, never in a town (a dug-up Drake stood at Prontera's arrival point after a restart, #782).
+            var at = cursor.PendingMonsterScene != 0
+                ? new MapPoint(cursor.PendingMonsterX, cursor.PendingMonsterY, cursor.PendingMonsterZ, 0)
+                : _scene.BornPoint(session.SceneEntry);
             if (at == null) return;
             var monster = await _scene.SpawnTreasureMonsterAsync(session, cursor.PendingMonsterId, at.Value);
             if (monster == null) return;
@@ -428,8 +447,19 @@ public sealed partial class AdventureActivityService
             var runtime = CloneRuntime(session);
             runtime.AdventureTreasure.PendingMonsterUid = monster.Uid;
             int result = await CommitAdventureAsync(session, session.Activities.NewActivities!.Clone(), runtime: runtime);
-            if (result != 0) await _scene.RemoveTreasureMonsterAsync(monster);
+            if (result != 0)
+            {
+                _treasureHelpers.TryRemove(monster.Uid, out _);
+                await _scene.RemoveTreasureMonsterAsync(monster);
+            }
         }
         finally { session.ActivityGate.Release(); }
     }
+
+    /// <summary>A lost treasure monster comes back on the open-world map it was dug up on; an older fight with no map, on a
+    /// field or a cave (MapConfig _iSceneType, enum_SceneType OutSide 1, Cave 6), never in a town.</summary>
+    private bool TreasureMonsterReturnsHere(GameSession session, AdventureTreasureCursor cursor) =>
+        session.InstanceId == 0 && (cursor.PendingMonsterScene != 0
+            ? cursor.PendingMonsterScene == session.SceneEntry
+            : Data.Config.MapConfig.Get(_data, session.SceneEntry)?.SceneType is 1 or 6);
 }

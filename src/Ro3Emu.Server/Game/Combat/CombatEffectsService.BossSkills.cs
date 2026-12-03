@@ -237,14 +237,19 @@ public sealed partial class CombatEffectsService
         float dx = to.X - boss.X, dz = to.Z - boss.Z, length = MathF.Sqrt(dx * dx + dz * dz);
         float go = Math.Min(skill.Reach, length - ChargeStopShort);
         if (go < 0.5f) return;
-        var start = boss.Pos;
-        var end = WalkableEnd(boss.SceneEntry, start, dx / length * go, dz / length * go);
+        await DashBossAsync(boss, skill.Id, skill.ChargeEffect, skill.ChargeMs, dx / length * go, dz / length * go);
+    }
+
+    /// <summary>The boss moves by (dx, dz) as far as the ground lets it, on a skill's displacement effect (31112, MoveType 1).</summary>
+    internal async Task DashBossAsync(MonsterUnit boss, int skillId, int effectId, int ms, float dx, float dz)
+    {
+        var (start, end) = (boss.Pos, WalkableEnd(boss.SceneEntry, boss.Pos, dx, dz));
         boss.Moving = false;
-        boss.X = end.X; boss.Y = end.Y; boss.Z = end.Z;
+        (boss.X, boss.Y, boss.Z, boss.Face) = (end.X, end.Y, end.Z, MonsterService.Angle(start.X, start.Z, end.X, end.Z));
         await _world.ToUnitViewersAsync(boss, SkillMove, new SkillStartMoveNotify
         {
-            EntityID = (ulong)boss.Uid, StartPos = start, EndPos = end, SkillConfigId = skill.Id, EffectId = skill.ChargeEffect,
-            MoveType = 1, StartTimestampMs = Now, Face = MonsterService.Angle(start.X, start.Z, end.X, end.Z), MoveTimeMs = skill.ChargeMs,
+            EntityID = (ulong)boss.Uid, StartPos = start, EndPos = end, SkillConfigId = skillId, EffectId = effectId,
+            MoveType = 1, StartTimestampMs = Now, Face = boss.Face, MoveTimeMs = ms,
         });
         await _world.MoveUnitAsync(boss, new MovementChangeNtf { Uid = boss.Uid, MovementInfo = boss.CurrentMovement(Now) });
     }
@@ -321,6 +326,15 @@ public sealed partial class CombatEffectsService
         });
         return session;
     }
+
+    /// <summary>Sends a WarningRange effect (31119) at <paramref name="at"/> turned to <paramref name="angle"/> (Mirko's
+    /// replay decals 14780108-14780608 and Isti's per-player 5 m red circle 14722402).</summary>
+    internal Task PlayWarningRangeAsync(MonsterUnit boss, Vec3 at, float angle, int effectId, int skillId, long targetId = 0) =>
+        _world.ToUnitViewersAsync(boss, SkillEffect, new SkillEffectDisplayNotify
+        {
+            SourceId = boss.Uid, MasterId = boss.Uid, TargetId = targetId, EffectId = effectId,
+            EffectType = DisplayWarningRange, TargetPos = at.Clone(), Angle = ((angle % 360) + 360) % 360, SkillId = skillId,
+        });
 
     /// <summary>Ends a performance early (31103 Interrupted, its warnings cleared): the trial was solved.</summary>
     internal Task InterruptBossShowAsync(MonsterUnit boss, long session) => session <= 0 || boss.Dead ? Task.CompletedTask

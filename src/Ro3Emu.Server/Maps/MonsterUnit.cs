@@ -62,6 +62,8 @@ public class MonsterUnit : WorldUnit
     /// <summary>The players who have engaged it since it last left combat, with their hatred: the one source of truth
     /// for whom it fights next when it loses its target (MonsterService.Hatred).</summary>
     public Dictionary<Game.GameSession, ThreatRecord> ThreatTable { get; } = [];
+    /// <summary>The sessions whose auto-attack (GameSession.Attack) targets it, kept by that property's setter.</summary>
+    internal HashSet<Game.GameSession> Attackers { get; } = [];
     /// <summary>Its kind's stats; GmSetEntityAttr swaps in a changed copy for this one unit.</summary>
     public required MonsterTemplate Template { get; set; }
     /// <summary>Instance-specific final outgoing damage rate; 10000 leaves field and dungeon monsters unchanged.</summary>
@@ -116,10 +118,36 @@ public class MonsterUnit : WorldUnit
     public Queue<(float X, float Z)>? Detour { get; set; }
     public (float X, float Z) DetourGoal { get; set; }
     public bool Returning { get; set; }
+    /// <summary>A treasure dig spawned it (SceneService.SpawnTreasureMonsterAsync): only its death looks for a waiting owner.</summary>
+    public bool TreasureDig => TreasureOwner != 0;
+    /// <summary>The role whose dig spawned it; 0: no dig did. Uids restart with the process, so a saved pending uid can belong
+    /// to another player's dug monster: the fight is the owner's, not whoever has the uid.</summary>
+    public long TreasureOwner { get; init; }
     /// <summary>Back home it keeps its damage instead of healing to full (the siege castle, TerritoryWarsService.SiegeObjects).</summary>
     public bool KeepsDamage { get; set; }
     /// <summary>It never takes a target, so it neither locks nor chases anybody (the siege castle's AIConfig _iCanInBattle 0).</summary>
     public bool StaysOutOfBattle { get; set; }
+    /// <summary>It takes no damage from any source (a raid boss during a protected phase, RaidTrialsService).</summary>
+    public bool Invulnerable { get; set; }
+    /// <summary>HP at or below which a hit leaves it at once <see cref="Invulnerable"/> and alive (a raid boss's protected
+    /// phase about to start, so no burst or damage over time kills it first); 0: none.</summary>
+    public long GuardHp { get; set; }
+
+    /// <summary>Takes <paramref name="damage"/> from its HP, as every damage path does: none while invulnerable, and a hit
+    /// that crosses <see cref="GuardHp"/> lands but leaves it alive and invulnerable. Returns the damage to show.</summary>
+    public long Wound(long damage)
+    {
+        if (Invulnerable || damage <= 0) return 0;
+        long after = Math.Max(0, Hp - damage);
+        if (GuardHp > 0 && after <= GuardHp)
+        {
+            Invulnerable = true;
+            after = Math.Max(1, after);
+            damage = Hp - after;
+        }
+        Hp = after;
+        return damage;
+    }
     public long LastCombatMs { get; set; }
     /// <summary>Boss special-skill scheduler state, created when the boss first engages (MonsterService.BossSkills).</summary>
     public BossSkillRuntime? BossSkills { get; set; }

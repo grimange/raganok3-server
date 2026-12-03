@@ -53,7 +53,7 @@ public sealed partial class PetCombatService
             && !player.SceneLoading && player.SceneGeneration == generation && player.WorldScene == target.WorldScene;
         var (damage, result) = Damage(CompanionFighter(companion.Template), MonsterFighter(target), row);
         long previousHp = target.Hp;
-        target.Hp = Math.Max(0, target.Hp - damage);
+        damage = target.Wound(damage);
         bool lethal = target.Hp == 0; // reserved before the awaited settlement, as a player's hit does
         await SettleMonsterHitAsync(player, target, previousHp, damage);
         var hit = new SkillHitInfo
@@ -65,7 +65,7 @@ public sealed partial class PetCombatService
         };
         foreach (var viewer in target.Viewers.Union(companion.Viewers).ToArray()) await viewer.SendGameAsync(SkillHit, hit);
         if (target.Hp == 0 && !target.DeathDurable) return; // another cast's uncommitted death
-        await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target));
+        if (target.Hp > 0) await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target)); // HP 0: KillAsync
         if (target.Hp > 0)
         {
             _monsters.Engage(target, companion);
@@ -82,8 +82,9 @@ public sealed partial class PetCombatService
         try
         {
             await _monsters.KillAsync(target);
-            foreach (var other in _sessions.All().Where(o => o.Attack?.Target == target))
+            foreach (var other in _sessions.AttackersOf(target))
             {
+                if (!ReferenceEquals(other.Attack?.Target, target)) continue; // retargeted while an earlier send waited
                 other.Attack = null;
                 await other.SendGameAsync(SkillEnd, new SkillEndNotify
                 {

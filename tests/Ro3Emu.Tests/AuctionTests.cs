@@ -362,6 +362,117 @@ public sealed partial class AuctionTests : AuctionTestsHost
     }
 
     [Fact]
+    public async Task APartyLotEndsWhenTheMembersStillInsidePassAndTheOthersLeftWithoutBidding()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await using var carol = await InWorld("Carol");
+        var row = Seed(AuctionType.Dungeon, alice, bob, carol);
+        await Service<GameLoop>().InvokeAsync(() =>
+        {
+            Session(alice).InstanceId = row.RunId;
+            Session(bob).InstanceId = row.RunId;
+            return Task.CompletedTask;
+        });
+
+        await alice.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(alice, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        Assert.Equal(AuctionState.Bidding, Service<AuctionStore>().Get(row.Id)!.State);
+
+        await bob.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(bob, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        await Next(alice, AuctionService.DungeonDone, DungeonAuctionDoneNtf.Parser);
+        var settled = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(AuctionState.Settled, settled.State);
+        Assert.Contains(settled.Winner, row.Eligible);
+    }
+
+    /// <summary>A reservation in the countdown is paid, so the member who made it and left has not passed.</summary>
+    [Fact]
+    public async Task APartyLotWithAPaidReservationFromAMemberWhoLeftDoesNotEndWhenInsideMembersPass()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await Gm(bob, "!zeny 5000");
+        var row = Seed(AuctionType.Dungeon, alice, bob);
+        long now = clock.GetUtcNow().ToUnixTimeSeconds();
+        row.State = AuctionState.Public;
+        row.Start = now + 30;
+        row.End = now + 150;
+        SaveRows(row);
+        Assert.Equal(0, (await Bid(bob, row.Id, 900, BiddingType.Auto)).Result);
+        await Service<GameLoop>().InvokeAsync(() =>
+        {
+            Session(alice).InstanceId = row.RunId; // Bob is outside
+            return Task.CompletedTask;
+        });
+        await alice.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(alice, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        var passed = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(AuctionState.Public, passed.State);
+        Assert.Equal(now + 150, passed.End);
+
+        // Bob is gone when the lot opens: his reservation pauses, and Alice has passed, so the lot is over.
+        var sessions = Service<SessionRegistry>();
+        var bobSession = Session(bob);
+        var unregistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sessions.UnregisteredForTest = current => { if (ReferenceEquals(current, bobSession)) unregistered.TrySetResult(); };
+        try
+        {
+            await bob.DisposeAsync();
+            await unregistered.Task.WaitAsync(TimeSpan.FromSeconds(10)); // the server has seen him go
+        }
+        finally { sessions.UnregisteredForTest = null; }
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await Service<AuctionService>().ProcessPrebuysAsync(); // pauses the reservation, so the lot ends
+        await Service<AuctionService>().ProcessPrebuysAsync(); // and refunds it, with nothing left to bid on
+        Assert.Empty(Service<AuctionStore>().Prebuys());
+        var refund = Assert.Single(Mailbox(bob).Letters, m => m.TemplateId == 1040 && m.Attachments.Sum(a => (long)a.Count) == 900);
+        // LC_DAL_Mail._decodeCancelAuction reads one integer: the ItemConfig id of the lot.
+        var refunded = Assert.Single(LanguageData.Parser.ParseFrom(refund.ContentParams!).Param);
+        Assert.Equal((LanguageParamType.Int, (long)row.Entry), (refunded.Tp, refunded.IntParam));
+        Assert.True(Service<AuctionStore>().Get(row.Id)!.End <= clock.GetUtcNow().ToUnixTimeSeconds());
+    }
+
+    /// <summary>Quit is a party auction's message: it refunds no bid on another auction, even beside a waiting reservation.</summary>
+    [Fact]
+    public async Task QuitRefusesALotOfAnotherAuction()
+    {
+        await using var alice = await InWorld("Alice");
+        await Gm(alice, "!zeny 5000");
+        var row = Seed(AuctionType.Guild, alice);
+        await alice.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(ErrorCodes.Parameter, (await Next(alice, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        Assert.Empty(Service<AuctionStore>().Get(row.Id)!.GiveUp);
+    }
+
+    [Fact]
+    public async Task APartyLotWithABidFromAMemberWhoLeftDoesNotEndWhenInsideMembersPass()
+    {
+        await using var alice = await InWorld("Alice");
+        await using var bob = await InWorld("Bob");
+        await using var carol = await InWorld("Carol");
+        await Gm(carol, "!zeny 5000");
+        var row = Seed(AuctionType.Dungeon, alice, bob, carol);
+        Assert.Equal(0, (await Bid(carol, row.Id, row.Price, BiddingType.Manual)).Result);
+        await Service<GameLoop>().InvokeAsync(() =>
+        {
+            Session(alice).InstanceId = row.RunId;
+            Session(bob).InstanceId = row.RunId;
+            return Task.CompletedTask;
+        });
+
+        foreach (var bot in new[] { alice, bob })
+        {
+            await bot.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+            Assert.Equal(0, (await Next(bot, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        }
+        var current = Service<AuctionStore>().Get(row.Id)!;
+        Assert.Equal(AuctionState.Bidding, current.State);
+        Assert.True(current.End > clock.GetUtcNow().ToUnixTimeSeconds());
+    }
+
+    [Fact]
     public async Task FailedReadyMarkerRetriesOnlyAfterCompletedProducerHandoff()
     {
         await using var alice = await InWorld("Alice");
@@ -434,6 +545,89 @@ public sealed partial class AuctionTests : AuctionTestsHost
         Assert.Equal((long)alice.Self!.Uuid, Service<AuctionStore>().Get(other.Id)!.Owner);
         Assert.Single(Mailbox(alice).Letters, m => m.DeliveryKey.StartsWith("prebuy:", StringComparison.Ordinal)
             && m.DeliveryKey.EndsWith(":cancel", StringComparison.Ordinal));
+    }
+
+    /// <summary>#833: the only party member abandons a lot in its countdown. The lot opens and ends at once instead of ending
+    /// before its start, its settlement removes it on the client (82013 isFix), and a later 82005 gets no empty party list.</summary>
+    [Fact]
+    public async Task AbandoningALotInItsCountdownEndsItAndSendsNoEmptyPartyList()
+    {
+        await using var alice = await InWorld("Alice");
+        var row = Seed(AuctionType.Dungeon, alice);
+        long now = clock.GetUtcNow().ToUnixTimeSeconds();
+        row.State = AuctionState.Public;
+        row.Start = now + 30;
+        row.End = now + 150;
+        SaveRows(row);
+        await alice.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = row.Id });
+        Assert.Equal(0, (await Next(alice, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        var passed = Service<AuctionStore>().Get(row.Id)!;
+        Assert.True(passed.Start <= passed.End && passed.End <= clock.GetUtcNow().ToUnixTimeSeconds());
+        Assert.NotEqual(AuctionState.Public, passed.State);
+
+        await Service<AuctionService>().SettleAsync(row.Id);
+        Assert.Equal(AuctionState.Settled, Service<AuctionStore>().Get(row.Id)!.State);
+        Assert.Equal(row.Id, (await Next(alice, AuctionService.DungeonChanged, DungeonAuctionItemChangeNotify.Parser, n => n.IsFix)).AuctionId);
+        int mark = alice.Inbox.Snapshot().Count;
+        await alice.SendGameAsync(AuctionService.Self, new QuerySelfAuctionReq { AuctionType = AuctionType.Dungeon });
+        await alice.SendGameAsync(AuctionService.Self, new QuerySelfAuctionReq { AuctionType = AuctionType.World });
+        Assert.Equal(AuctionType.World, (await Next(alice, AuctionService.Self, QuerySelfAuctionRes.Parser)).AuctionType);
+        Assert.Single(alice.Inbox.Snapshot().Skip(mark), e => e.IsGame(AuctionService.Self));
+    }
+
+    /// <summary>A restart pauses a countdown reservation; the lot opens with it still waiting and its role leads by a manual bid.
+    /// Quitting refunds both the reservation and the lead, so the role that quit is not the winner; after the lot's end the quit
+    /// is refused and both wait for settlement.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuittingALotLedBesideAPausedReservationRefundsBoth(bool afterEnd)
+    {
+        long id, role;
+        long start;
+        await using (var alice = await InWorld("Alice"))
+        {
+            await Gm(alice, "!zeny 10000");
+            role = (long)alice.Self!.Uuid;
+            start = Currency(alice);
+            var row = Seed(AuctionType.Dungeon, alice);
+            row.State = AuctionState.Public;
+            row.Start = clock.GetUtcNow().ToUnixTimeSeconds() + 30;
+            row.End = row.Start + 120;
+            SaveRows(row);
+            id = row.Id;
+            Assert.Equal(0, (await Bid(alice, id, 800, BiddingType.Auto)).Result);
+        }
+        await app.StopAsync();
+        await app.DisposeAsync();
+        await StartHostAsync();
+        await using var again = await InWorld("Alice", create: false);
+        Assert.True(Assert.Single(Service<AuctionStore>().Prebuys()).Paused);
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await Service<AuctionService>().ProcessPrebuysAsync();
+        var opened = Service<AuctionStore>().Get(id)!;
+        Assert.Equal(AuctionState.Bidding, opened.State);
+        Assert.Equal(0, (await Bid(again, id, opened.Price, BiddingType.Manual)).Result);
+        Assert.Equal(role, Service<AuctionStore>().Get(id)!.Owner);
+        if (afterEnd)
+        {
+            clock.Advance(TimeSpan.FromSeconds(121));
+            await again.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = id });
+            Assert.Equal(ErrorCodes.NotForSale, (await Next(again, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+            // The sweep may refund the reservation as unused meanwhile; the quit itself refunds nothing.
+            Assert.DoesNotContain(Mailbox(again).Letters, m => m.DeliveryKey.EndsWith(":cancel", StringComparison.Ordinal));
+            if (Service<AuctionStore>().Get(id) is { } ended) Assert.Equal(role, ended.Owner);
+            return;
+        }
+
+        await again.SendGameAsync(AuctionService.Quit, new QuitAuctionReq { AuctionId = id });
+        Assert.Equal(0, (await Next(again, AuctionService.Quit, QuitAuctionRes.Parser)).Result);
+        var quit = Service<AuctionStore>().Get(id)!;
+        Assert.Equal(0, quit.Owner);
+        Assert.Equal(0, quit.Reserve);
+        Assert.Empty(Service<AuctionStore>().Prebuys());
+        long mailed = Mailbox(again).Letters.Where(m => m.TemplateId == 1040).SelectMany(m => m.Attachments).Sum(a => (long)a.Count);
+        Assert.Equal(start, Currency(again) + mailed);
     }
 
     [Fact]

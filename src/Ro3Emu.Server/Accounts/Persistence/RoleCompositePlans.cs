@@ -18,6 +18,9 @@ internal sealed class RoleDailyResetPlan : DbPlan
     internal override string Label => "role/daily-reset";
     internal override IReadOnlyList<long> RolePins => [_id];
     internal override IReadOnlyList<RoleRevisionKey> RoleWrites => [RevisionStore.Role(_id, "daily"), RevisionStore.Role(_id, "tasks"), RevisionStore.Role(_id, RevisionStore.Progress)];
+    // The reset's quests and daily rows are written as given: a quest refresh right after the reset then finds the
+    // quests it only re-derived unchanged instead of writing them again on the loop.
+    internal override IReadOnlyList<(long Role, string Column, byte[] Value)> WrittenBlobs => [(_id, "daily", _daily), (_id, "tasks", _tasks)];
     internal override object Execute(SqliteConnection db, SqliteTransaction tx)
     {
         using var cmd = DbSql.Command(db, tx, "UPDATE role SET daily=$daily,tasks=$tasks,currency=$currency WHERE id=$id");
@@ -111,6 +114,14 @@ internal sealed class RoleAwardStatePlan : DbPlan
             .. (_tasks is null ? (RoleRevisionKey[])[] : [RevisionStore.Role(_id, "tasks")]),
             .. (_runtime is null ? (RoleRevisionKey[])[] : [RevisionStore.Role(_id, "task_runtime")]),
             .. (_daily is null ? (RoleRevisionKey[])[] : [RevisionStore.Role(_id, "daily")]),
+        ];
+    // A delivery's quests and runtime are written as given: the save that follows it then finds them unchanged
+    // instead of writing the same bytes again on the loop (two such waits per auto-delivered quest).
+    internal override IReadOnlyList<(long Role, string Column, byte[] Value)> WrittenBlobs =>
+        [
+            .. (_tasks is null ? ((long, string, byte[])[])[] : [(_id, "tasks", _tasks)]),
+            .. (_runtime is null ? ((long, string, byte[])[])[] : [(_id, "task_runtime", _runtime)]),
+            .. (_daily is null ? ((long, string, byte[])[])[] : [(_id, "daily", _daily)]),
         ];
     internal override object Execute(SqliteConnection db, SqliteTransaction tx)
     {

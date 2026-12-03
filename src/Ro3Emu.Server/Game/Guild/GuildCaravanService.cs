@@ -415,7 +415,7 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
     /// <summary>Settle yesterday's connected and offline orders at 05:00, once per persisted role.</summary>
     public async Task ReconcileAllAsync()
     {
-        var roleIds = _accounts.ReadSync<List<long>>(new CaravanRoleIdsReadPlan());
+        var roleIds = await _accounts.ReadAsync<List<long>>(new CaravanStaleRoleIdsReadPlan(Day));
         int read = 0, sinceRest = 0;
         foreach (long roleId in roleIds)
         {
@@ -423,10 +423,11 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
             // through between roles and rests between batches of rollovers, outside any guild gate.
             if (++read % SweepReadsPerYield == 0) await Task.Yield();
             if (sinceRest == SweepRolloversPerRest) { sinceRest = 0; await Task.Delay(SweepRest); }
-            var snapshot = Read(roleId);
-            if (snapshot == null || snapshot.Day == Day) continue;
             try
             {
+                // A row that cannot be read fails here, for this role only.
+                var snapshot = Read(roleId);
+                if (snapshot == null || snapshot.Day == Day) continue;
                 // A failed admission skips this role only; the next sweep retries it.
                 using var operation = await EnterWithGuildGateAsync("guild-caravan/rollover", snapshot.GuildId, roleId);
                 var current = Read(roleId);
@@ -717,10 +718,8 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
         Copy(next, state);
         var notify = new GetRewardNotify { TargetUid = s.Role!.Id };
         foreach (var grant in plan.Grants.Where(g => g.Entry is not (100 or 101)))
-        {
             notify.Rewards.Add(new ItemBaseInfo { ItemEntry = grant.Entry, Stack = grant.Count });
-            notify.RewardType.Add(1);
-        }
+        if (notify.Rewards.Count > 0) notify.RewardType.Add(1);
         if (!deferResourceRefresh && !guildBooked && (funds > 0 || contribute > 0))
             await _guildService.RefreshCaravanResourcesAsync(guildId);
         return notify;
@@ -855,9 +854,11 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
             {
                 var own = await EnsureAsync(s, guild);
                 resp.DayVersion = Version(guild.Id, own.Day); resp.HelpOtherCount = own.HelpOtherCount;
-                foreach (var member in _guilds.Get(guild.Id)?.Members.Values.AsEnumerable()
-                    ?? [])
-                    if (Read(member.RoleId) is { } other && other.GuildId == guild.Id && other.Day == own.Day)
+                var members = _guilds.Get(guild.Id)?.Members.Values.ToList() ?? [];
+                var states = await _accounts.ReadAsync<Dictionary<long, State>>(
+                    new CaravanMembersReadPlan<State>(members.Select(member => member.RoleId)));
+                foreach (var member in members)
+                    if (states.GetValueOrDefault(member.RoleId) is { } other && other.GuildId == guild.Id && other.Day == own.Day)
                         foreach (var sku in other.Skus.Where(x => x.Status == 2))
                             resp.Skus.Add(new GuildCatShopItemHelpSku
                             { PlayerID = member.RoleId, PlayerName = member.Name, Data = Proto(sku) });

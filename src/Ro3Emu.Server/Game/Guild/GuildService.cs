@@ -574,25 +574,27 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
         var list = store.List().Where(g => g.Status == (int)GuildStatus.Normal)
             .Where(g => req.SearchName.Length == 0 || g.Name.Contains(req.SearchName, StringComparison.OrdinalIgnoreCase))
             .Where(g => !req.IsCanJoin || g.Members.Count < MaxMembers(g)).Where(g => g.Id > req.LastGuildShortId).ToList();
-        // The bridge omits empty repeated messages; the success DAL ipairs(guilds) cannot parse an empty list.
-        // (inferred) A no-match refusal is safer than reporting a false success with an absent list.
         var resp = new GuildRecommendListResp
         {
-            Result = list.Count == 0 ? ErrorCodes.GuildMissing : 0,
+            Result = EmptyListResult(list.Count, req.SearchName),
             SearchName = req.SearchName, TotalGuildCount = list.Count
         };
         resp.Guilds.AddRange(list.Take(Math.Clamp(req.Count, 1, 100)).Select(g => Snapshot(g, s.Role?.Id ?? 0)));
         return s.SendGameAsync(Recommend, resp);
     }
 
+    /// <summary>A browsed empty list (the Join and Response tabs ask as they open) succeeds empty, like AuctionService's self
+    /// list, instead of 464 "This guild no longer exists"; a search with no match keeps 464 (inferred).</summary>
+    private static int EmptyListResult(int count, string searchName) =>
+        count > 0 || searchName.Length == 0 ? 0 : ErrorCodes.GuildMissing;
+
     private Task HelperListCoreAsync(GameSession s, GuildCreateHelperListReq req)
     {
         var guilds = store.List().Where(g => g.Status == (int)GuildStatus.PreCreate && g.HelperDeadlineMs > NowMs()
             && (req.SearchName.Length == 0 || g.Name.Contains(req.SearchName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        // Empty repeated fields decode as nil in this bridge; the DAL calls ipairs without a guard.
         var rsp = new GuildCreateHelperListResp
         {
-            Result = guilds.Length == 0 ? ErrorCodes.GuildMissing : 0,
+            Result = EmptyListResult(guilds.Length, req.SearchName),
             SearchName = req.SearchName
         };
         rsp.Data.AddRange(guilds.Select(g => new GuildCreateHelperListResp.Types.GuildHelperInfo
@@ -1231,17 +1233,28 @@ public sealed partial class GuildService(GameData data, GuildStore store, RoleSt
 
     /// <summary>Persisted end times finish on login, heartbeat or next guild operation; restart does not lose progress.</summary>
     private long? _lastReconcileMs;
+    private bool _reconciling;
+    private const long ReconcileEveryMs = 5000;
 
-    /// <summary>The heartbeat trigger of <see cref="ReconcileAsync"/>, at most once per second realm-wide: every
-    /// player's ping ran the full scan of every guild (100 scans a second at 500 players).</summary>
+    /// <summary>The heartbeat trigger of <see cref="ReconcileAsync"/>, detached and at most every 5 seconds realm-wide:
+    /// every player's ping used to run the full scan of every guild (100 scans a second at 500 players).</summary>
     public Task ReconcileOnHeartbeatAsync()
     {
+        if (_reconciling || loop.Phase != GameLoopPhase.Accepting) return Task.CompletedTask;
         long nowMs = NowMs();
         // Null until the first heartbeat: the long.MinValue it used to start from overflowed nowMs - last into a
         // negative number, so the throttle skipped every heartbeat and finished buildings waited for a guild operation.
-        if (_lastReconcileMs is { } last && nowMs - last is >= 0 and < 1000) return Task.CompletedTask;
+        if (_lastReconcileMs is { } last && nowMs - last is >= 0 and < ReconcileEveryMs) return Task.CompletedTask;
         _lastReconcileMs = nowMs;
-        return ReconcileAsync();
+        // Detached: the maintenance reserves every guild and every member's role at once, so the heartbeat that
+        // triggered it waited for all of them; every 5 s is soon enough for applications, helpers and buildings.
+        loop.TrackRuntimeDetached("guild reconcile", async () =>
+        {
+            _reconciling = true;
+            try { await ReconcileAsync(); }
+            finally { _reconciling = false; }
+        });
+        return Task.CompletedTask;
     }
 
     /// <summary>Realm-wide guild maintenance: expired applications/helpers, finished buildings.</summary>

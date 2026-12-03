@@ -18,6 +18,8 @@ public readonly partial record struct SkillConfig(JsonElement Row)
     [ConfigField("_iBasicType")] public partial long BasicType { get; }
     [ConfigField("_iCD")] public partial long Cd { get; }
     [ConfigField("_iCdModeGroup")] public partial long CdModeGroup { get; }
+    /// <summary>enum_ChantMoveEffectType: 0 Lock, 1 UnLock, 2 WalkUnLock (may the caster walk while chanting).</summary>
+    [ConfigField("_iChantMoveEffect")] public partial long ChantMoveEffect { get; }
     [ConfigField("_iChantFix")] public partial long ChantFix { get; }
     [ConfigField("_iChantVar")] public partial long ChantVar { get; }
     [ConfigField("_iDescription")] public partial JsonElement? Description { get; }
@@ -148,7 +150,7 @@ public readonly partial record struct SkillConfig(JsonElement Row)
 
     /// <summary>This row dealing exactly this damage to each target (CombatService.MonsterHitDamage's fixed hit: no ratio,
     /// defense, element, crit or damage attribute), everything else kept.</summary>
-    public bool IsFixedHit => Row.TryGetProperty("_ro3GuardianFixedHit", out _);
+    public bool IsFixedHit => Row.TryGetField("_ro3GuardianFixedHit", out _);
 
     public JsonElement AsFixedHit(long damage)
     {

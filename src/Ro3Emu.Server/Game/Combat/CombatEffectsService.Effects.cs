@@ -128,15 +128,6 @@ public sealed partial class CombatEffectsService
         && new SkillConfig(row).DescData is [_, var metres, ..]
         && float.TryParse(metres, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float radius) ? radius : null;
 
-    /// <summary>Flowing Shadow: "a ${2}-meter-wide, ${3}-meter-long rectangular" strip from where the dash began. Its _kRange is [100,0,0,0].</summary>
-    private static bool InDashStrip(JsonElement row, ActiveSkillCast action, Vec3 point)
-    {
-        var (forward, side) = FacingOffset(point.X - action.Origin.X, point.Z - action.Origin.Z, action.Request.Face);
-        var desc = new SkillConfig(row).DescData;
-        double Metres(int i) => i < desc.Length && double.TryParse(desc[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0;
-        return Math.Abs(side) <= Metres(1) / 2 + .1 && forward >= -.5 && forward <= Metres(2) + .1;
-    }
-
     /// <summary>
     /// A locked row (_iRelease 1) with _iRangeType 2 and _kRange [0] names no area: Shield Boomerang's "the selected ST enemy",
     /// Rain of Spears' "toward the locked target" (122 playable rows of 11 groups). Read as an area it was a 0.1 m circle where
@@ -166,20 +157,24 @@ public sealed partial class CombatEffectsService
             or SkillRelease.DragCircle)) center = action.Origin;
         float height = GameData.Int(row, "_iAreaHeightRange") / 100f;
         // Read once for every candidate below, not by name from the row per candidate.
-        bool dash = Script(row) is "yingliu" or "yingliuS1";
+        DashStrip? dash = radiusOverride == null && Script(row) is "yingliu" or "yingliuS1" ? DashStrip.Of(row) : null; // read once
         var area = PetCombatService.SkillArea.Of(row);
         // A radius override is a plain circle around the given center; otherwise the row's own area.
         bool InShape(MonsterUnit m) => radiusOverride is { } radius
             ? (height <= 0 || MathF.Abs(m.Y - center.Y) <= height) && Distance(center, m.Pos) <= radius + 0.1f
-            : dash ? InDashStrip(row, action, m.Pos)
+            : dash is { } strip ? strip.Contains(action.Origin, action.Request.Face, m.Pos)
             : area.Contains(action.Origin, center, action.Request.Face, m.Pos);
         var map = _world.Map(s.WorldScene);
         // Only the units near the area are tested (a field map holds ~1500 and every area hit tested them all); the
         // bound holds every shape InShape accepts, so the result is the same set in the same order.
-        IEnumerable<WorldUnit> candidates = dash ? map.Units
+        IEnumerable<WorldUnit> candidates = dash is { } bounded
+            ? map.Near(action.Origin.X, action.Origin.Z, bounded.Bound + MapInstance.CellSize)
             : map.Near(center.X, center.Z, (radiusOverride ?? AreaBound(row)) + MapInstance.CellSize);
-        return [.. candidates.OfType<MonsterUnit>().Where(m => m.Hp > 0 && CanHitMonster(s, m) && Relation(row, false, race: m.Template.Race) && InShape(m))
-            .OrderBy(m => Distance(center, m.Pos)).ThenBy(m => m.Uid).Take(max)];
+        if (max <= 0) return []; // Take(max) read no candidate
+        var hits = new AreaHits(race => Relation(row, false, race: race));
+        foreach (var unit in candidates)
+            if (unit is MonsterUnit m && m.Hp > 0 && CanHitMonster(s, m) && hits.Hostile(m.Template.Race) && InShape(m)) hits.Add(Distance(center, m.Pos), m);
+        return hits.Nearest(max);
     }
 
     /// <summary>A radius around the area's center that holds every shape <see cref="SkillAreaContains"/> accepts: the
@@ -383,7 +378,7 @@ public sealed partial class CombatEffectsService
                             attributeMultiplier: GuardianPetRules.BuffMultiplier(ctx.Row), guardianOwned: PetCombatService.IsGuardianEffect(ctx.Row));
                         ctx.Action.StatusLanded?.Add(target.Uid);
                     }
-            if (ctx.CanApplyMoreEffects() && ctx.Row.TryGetProperty(SkillConfig.GuaranteedStatusField, out var guarantee)
+            if (ctx.CanApplyMoreEffects() && ctx.Row.TryGetField(SkillConfig.GuaranteedStatusField, out var guarantee)
                 && ctx.Action.StatusLanded?.Contains(target.Uid) == false
                 && RollHostileBuff(guarantee, s, null, null, target, out int sureId, out int sureDuration))
                 await _buffs.AddSupportAsync(target, sureId, sureDuration, ctx.CastingRole.Id);
@@ -398,10 +393,10 @@ public sealed partial class CombatEffectsService
         var s = ctx.Caster;
         var (amount, result) = MonsterHitDamage(s, attacker, target, ctx.Row, ctx.Script);
         long beforeShield = amount;
-        amount = await _buffs.AbsorbAsync(target, amount);
+        if (!target.Invulnerable) amount = await _buffs.AbsorbAsync(target, amount); // a protected unit keeps its shield too
         long shieldDamage = beforeShield - amount;
         long beforeHp = target.Hp;
-        target.Hp = Math.Max(0, beforeHp - amount);
+        amount = target.Wound(amount);
         long effective = beforeHp - target.Hp;
         PetCombatService.RecordGuardianDamage(ctx.Action, target.Uid, amount);
         ctx.Dealt[target] = amount;
@@ -515,7 +510,7 @@ public sealed partial class CombatEffectsService
         {
             if (!damage) continue;
             if (target.Hp == 0 && !target.DeathDurable) continue; // another cast is still committing that death
-            await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target));
+            if (target.Hp > 0) await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target)); // HP 0: KillAsync
             await FightingAsync(target);
             if (target.Hp > 0 && ctx.CurrentCaster()) _monsters.AddHatred(target, s, ctx.Dealt.GetValueOrDefault(target));
         }
@@ -528,10 +523,11 @@ public sealed partial class CombatEffectsService
         {
             if (includeInterrupts)
             {
-                _log.LogInformation("{Name} killed {Monster} ({Npc})", ctx.CastingRole.Name, target.Uid, target.Template.NpcId);
+                if (_log.IsEnabled(LogLevel.Debug)) _log.LogDebug("{Name} killed {Monster} ({Npc})", ctx.CastingRole.Name, target.Uid, target.Template.NpcId);
                 await _monsters.KillAsync(target);
-                foreach (var other in _sessions.All().Where(o => o.Attack?.Target == target))
+                foreach (var other in _sessions.AttackersOf(target))
                 {
+                    if (!ReferenceEquals(other.Attack?.Target, target)) continue; // retargeted while an earlier send waited
                     other.Attack = null;
                     await other.SendGameAsync(SkillEnd, new SkillEndNotify
                     {
@@ -798,9 +794,9 @@ public sealed partial class CombatEffectsService
 
     /// <summary>An EffectData's displacement (m_kPoint.m_bMovement): its time and move curve's name, or null.</summary>
     private static (int Ms, string Curve)? Movement(JsonElement e) =>
-        e.TryGetProperty("m_kPoint", out var point) && point.TryGetProperty("m_bMovement", out var moves) && moves.ValueKind == JsonValueKind.True
-            ? (point.TryGetProperty("m_iMovementTime", out var ms) && ms.TryGetInt32(out int t) ? t : 0,
-                point.TryGetProperty("m_kMoveCurveName", out var curve) && curve.ValueKind == JsonValueKind.String ? curve.GetString() ?? "" : "")
+        e.TryGetField("m_kPoint", out var point) && point.TryGetField("m_bMovement", out var moves) && moves.ValueKind == JsonValueKind.True
+            ? (point.TryGetField("m_iMovementTime", out var ms) && ms.TryGetInt32(out int t) ? t : 0,
+                point.TryGetField("m_kMoveCurveName", out var curve) && curve.ValueKind == JsonValueKind.String ? curve.GetString() ?? "" : "")
             : null;
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (int Id, int Ms)> _movementEffects = new();
@@ -850,7 +846,7 @@ public sealed partial class CombatEffectsService
 
     private (DisplaceKind Kind, float Distance, int EffectId, int Ms)? Displacement(JsonElement row)
     {
-        if (row.TryGetProperty(SkillConfig.StillHitField, out _)) return null;
+        if (row.TryGetField(SkillConfig.StillHitField, out _)) return null;
         string script = Script(row);
         if (!Displacements.TryGetValue(script, out var rule)) return null;
         var (effect, ms) = MovementEffectOverrides.TryGetValue(script, out int named) ? MovementEffectById(_data, named)
@@ -950,15 +946,15 @@ public sealed partial class CombatEffectsService
     /// <summary>
     /// A knockback or pull of a player along the line from (<paramref name="fromX"/>, <paramref name="fromZ"/>): a push of
     /// <paramref name="go"/> m away, or with a negative value a pull that stops that far in front of the source (31112,
-    /// MoveType 2, on the effect's curve). Shared by boss skills and PvP hits.
+    /// MoveType 2, on the effect's curve), from the player's place or <paramref name="from"/>. Shared by boss skills and PvP hits.
     /// </summary>
-    private async Task KnockPlayerAsync(GameSession p, float fromX, float fromZ, float go, int skillId, int effectId, int ms)
+    internal async Task KnockPlayerAsync(GameSession p, float fromX, float fromZ, float go, int skillId, int effectId, int ms, Vec3? from = null)
     {
         if (p.Dead || p.SceneLoading || p.Role is not { } role || _buffs.ResistsDisplacement(p)) return;
-        float dx = p.Position.X - fromX, dz = p.Position.Z - fromZ, length = MathF.Sqrt(dx * dx + dz * dz);
+        var start = (from ?? p.Position).Clone();
+        float dx = start.X - fromX, dz = start.Z - fromZ, length = MathF.Sqrt(dx * dx + dz * dz);
         if (length < 0.001f || go < 0 && length <= -go) return;
         float distance = go >= 0 ? go : -(length + go);
-        var start = p.Position.Clone();
         var end = WalkableEnd(p.SceneEntry, start, dx / length * distance, dz / length * distance);
         await ToPlayerAndViewersAsync(p, SkillMove, new SkillStartMoveNotify
         {
@@ -994,6 +990,7 @@ public sealed partial class CombatEffectsService
         if (!CurrentCastMap(s, action)) return true;
         var row = action.Row;
         string script = Script(row);
+        if (!AreaHits.MayCreateObject(script)) return false; // most casts: the reads below are for the scripts the switch names
         var logic = Numbers(row, "_kLogicData");
         int npc = 0, duration = 0, interval = 1000, protection = 0, charges = 0, waves = -1, touches = -1, atOnce = 0;
         var described = new SkillConfig(row).DescData;
@@ -1037,7 +1034,7 @@ public sealed partial class CombatEffectsService
         if (npc == 0 || _data.Row("NPCConfig", npc) is not { } npcRow) return false;
         if (trap)
         {
-            var desc = row.TryGetProperty("_kDescData", out var d) && d.ValueKind == JsonValueKind.Array ? d.EnumerateArray().ToArray() : [];
+            var desc = row.TryGetField("_kDescData", out var d) && d.ValueKind == JsonValueKind.Array ? d.EnumerateArray().ToArray() : [];
             duration = desc.Length > 0 && double.TryParse(desc[^1].ToString(), System.Globalization.CultureInfo.InvariantCulture, out double seconds) ? (int)(seconds * 1000) : 20000;
             radius = 3; interval = 100;
         }
@@ -1106,6 +1103,7 @@ public sealed partial class CombatEffectsService
         s.Attack = null;
         if (s.SkillCast is { } cast) cast.Cancelled = true;
         s.SkillCast = null;
+        await _buffs.EndCastHoldAsync(s);
         foreach (var unit in s.Combat.SkillObjects.ToArray()) await RemoveSkillObjectAsync(unit);
     }
 
@@ -1145,7 +1143,7 @@ public sealed partial class CombatEffectsService
         var (amount, result) = Damage(attacker, MonsterFighter(target), row, script is "Heal" or "AcolyteBD11" ? 1 : Math.Max(SonicBlowBranch(s, target, row), DamageBranch(s, target, row)),
             GuardianPetRules.CriticalChance(row) + SkillParameterRules.CritChance(s, _data, row) + (_combat.ResonanceCritChance?.Invoke(s, row) ?? 0),
             GuardianPetRules.CriticalAtHp(row, target.Hp, target.Template.MaxHp));
-        if (row.TryGetProperty("_ro3GuardianFixedHit", out var fixedValue))
+        if (row.TryGetField("_ro3GuardianFixedHit", out var fixedValue))
             return (GuardianPetRules.DirectDamage(row, fixedValue.GetInt64()), DamageHitResult.Normal);
         amount = GuardianPetRules.DirectDamage(row, amount);
         if (amount > 0)

@@ -46,11 +46,13 @@ public sealed partial class TradeService
             else item.Stack -= req.Quantity;
             string sku = NewId();
             long now = NowMs;
-            // (inferred) Top class is public for TradeItemHideTime minimum 1800 s; the config
-            // has a 1800..5400 range but no recovered selection algorithm.
-            long publicity = GameData.Int(row, "_iTradeType") == 1 ? now + HideSeconds() * 1000 : 0;
+            // (inferred) Public for TradeItemHideTime's minimum, 1800 s: the config has a 1800..5400 range but no recovered
+            // selection algorithm. UIWord 21058: "Rare items have a public listing period."
+            bool top = GameData.Int(row, "_iTradeType") == 1;
+            int specialType = SpecialTypeOf(item);
+            long publicity = top || AppraisedEquipment(item.Entry, specialType) ? now + HideSeconds() * 1000 : 0;
             var pp = Data.Config.PublicParams.Of(data);
-            long showHours = publicity > 0 ? pp.TradeListingsTopShowTime ?? 168 : pp.TradeListingsGeneralShowTime ?? 24;
+            long showHours = top ? pp.TradeListingsTopShowTime ?? 168 : pp.TradeListingsGeneralShowTime ?? 24;
             created = new Listing
             {
                 Sku = sku, Spu = Spu(item.Entry), SellerId = owner.RoleId, Entry = item.Entry,
@@ -58,7 +60,7 @@ public sealed partial class TradeService
                 SaleTimeMs = now, PublicUntilMs = publicity,
                 ExpiresAtMs = now + Math.Max(1, showHours) * 3_600_000, // (inferred) config display times are hours.
                 Item = escrow,
-                SpecialType = SpecialTypeOf(item),
+                SpecialType = specialType,
             };
             tx.Put(Listings, sku, created);
             // (inferred) tradeTimes counts successful listed units by entry. No reset period is
@@ -80,6 +82,12 @@ public sealed partial class TradeService
         await s.SendGameAsync(PutOn, response);
     }
 
+    /// <summary>(inferred) TradeTabTypeConfig class 4 (enum_MainTradeSection.Showing) has a tab for appraised equipment, which no
+    /// _iTradeType 1 row could fill: all equipment is pooled stock (2). Its card tabs take quality 4-6, whose rows are already
+    /// class 1, and totems have no tab: a publicity period would hide them from every page.</summary>
+    private bool AppraisedEquipment(int entry, int specialType) =>
+        Data.Config.ItemConfig.Get(data, entry)?.Type == 5 && specialType == (int)ETradeItemSpecialType.Appraisal;
+
     private long HideSeconds()
     {
         // (inferred) The emulator has no authoritative server level progression yet. Use the
@@ -97,6 +105,22 @@ public sealed partial class TradeService
     /// <summary>After a committed purchase (quest target 103002, TaskService.MiscTargets.cs).</summary>
     public SyncHook<GameSession> Bought { get; } = new("TradeService.Bought");
 
+    /// <summary>LC_TradeHelper.IsTopItem beyond TradeConfig class 1: appraised equipment, a Flash card or a rare totem is bought
+    /// by its SKU through 32612 even when its row is pooled stock, and never through the pool; the rest has only the pool.</summary>
+    private bool OneOfAKind(Listing listing) => Data.Config.ItemConfig.Get(data, listing.Entry)?.Type switch
+    {
+        7 => RareTotem(listing.Item),
+        _ => listing.SpecialType is (int)ETradeItemSpecialType.Appraisal or (int)ETradeItemSpecialType.Collection,
+    };
+
+    /// <summary>LC_TotemHelper.IsTotemRare: a PublicParam.TotemIfGem pair [skills, talent skills] the totem reaches.</summary>
+    private bool RareTotem(InvItem item)
+    {
+        int[] skills = [.. TotemService.Skills(item)];
+        int talents = skills.Count(id => Data.Config.TotemSkillConfig.Get(data, id)?.IsTalentSkill == 1);
+        return (Data.Config.PublicParams.Of(data).TotemIfGem ?? []).Any(pair => pair is [var all, var talent] && skills.Length >= all && talents >= talent);
+    }
+
     private async Task Purchase(GameSession s, int entry, string spu, string sku, int quantity, int quote, int total, bool premium)
     {
         uint id = premium ? BuyTop : BuyNormal;
@@ -107,26 +131,31 @@ public sealed partial class TradeService
             if (config == null || !functions.IsOpen(s, Function)) return ErrorCodes.TradeRequest;
             // TradeConfig class 1 is the individually addressed premium route; class 2 is
             // ordinary pooled stock. Keep the opcode from bypassing publicity or queue rules.
-            if (GameData.Int(config.Value, "_iTradeType") != (premium ? 1 : 2)) return ErrorCodes.TradeRequest;
+            long tradeType = GameData.Int(config.Value, "_iTradeType");
+            bool pooled = tradeType == 2;
+            if (!pooled && !(premium && tradeType == 1)) return ErrorCodes.TradeRequest;
             if (quantity > GameData.Int(config.Value, "_iBuyLimit")) return ErrorCodes.TradeQuantity;
             List<Listing> candidates;
             if (premium)
             {
                 if (string.IsNullOrEmpty(sku)) return ErrorCodes.TradeRequest;
                 var single = tx.Get<Listing>(Listings, sku);
+                if (pooled && single != null && !OneOfAKind(single)) return ErrorCodes.TradeRequest; // sold or delisted: TradeBuyFailed
                 candidates = single is { Quantity: > 0 } && single.Entry == entry && single.UnitPrice == quote
                     ? [single] : [];
             }
             else
             {
                 if (string.IsNullOrEmpty(spu)) return ErrorCodes.TradeRequest;
-                candidates = [.. tx.ListingsBySpu(spu, quote).Where(l => l.Entry == entry)];
+                candidates = [.. tx.ListingsBySpu(spu, quote).Where(l => l.Entry == entry && !OneOfAKind(l))];
             }
             if (candidates.Count == 0) return ErrorCodes.TradeBuyFailed;
             if (candidates.All(l => l.SellerId == s.Role!.Id)) return ErrorCodes.TradeOwnListing;
-            if (candidates.Where(l => l.SellerId != s.Role!.Id).All(l => l.PublicUntilMs > NowMs))
+            // Maintenance clears PublicUntilMs when it settles the preorders; a pass takes a limited number of listings, so one past
+            // its time can still owe its preorders, which a direct sale would leave without the listing they are paid from.
+            if (candidates.Where(l => l.SellerId != s.Role!.Id).All(l => l.PublicUntilMs != 0))
                 return ErrorCodes.TradePublicity;
-            var rows = candidates.Where(l => l.SellerId != s.Role!.Id && l.PublicUntilMs <= NowMs)
+            var rows = candidates.Where(l => l.SellerId != s.Role!.Id && l.PublicUntilMs == 0)
                 .OrderBy(l => l.SaleTimeMs).ThenBy(l => l.Sku).ToList();
             if (rows.Sum(l => (long)l.Quantity) < quantity) return ErrorCodes.TradeBuyFailed;
             int currency = rows[0].Currency;
@@ -213,7 +242,8 @@ public sealed partial class TradeService
                 tx.DeliverMail(order.BuyerId, 1065,
                     currency: new Dictionary<int, long> { [order.Currency] = (long)order.Quantity * order.Price },
                     contentParams: [data.ItemName(order.Entry)]);
-                order.Status = (int)PreTradeStatusEnums.NotSelected;
+                // UI_Sys_Trade_OrderListWidgetCtrl shows TradePreTradeOffShelf for Offline and a failed draw for NotSelected.
+                order.Status = (int)PreTradeStatusEnums.Offline;
                 tx.Put(Orders, order.Id, order);
             }
             tx.Delete(Listings, listing.Sku);

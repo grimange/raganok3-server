@@ -234,6 +234,13 @@ public sealed class RoleStore(AccountStore accounts)
     }
     public byte[]? LoadAchievementRuntime(long id) => LoadBlob(id, "achievement_runtime");
     public void SaveAchievementRuntime(long id, byte[] value) => SaveBlob(id, "achievement_runtime", value);
+    /// <summary>The achievement runtime written without the loop waiting on SQLite.</summary>
+    internal async Task SaveAchievementRuntimeAsync(long id, byte[] value)
+    {
+        var builder = NewTransaction();
+        builder.RoleBlob(id, "achievement_runtime", value);
+        await CommitAsync(builder, "achievement/runtime");
+    }
     public byte[]? LoadAdventureGroup(long id) => LoadBlob(id, "adventure_group");
     public void SaveAdventureGroup(long id, byte[] value, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "adventure_group", value, transaction);
 
@@ -379,6 +386,10 @@ public sealed class RoleStore(AccountStore accounts)
     public Dictionary<long, byte[]> LoadTowerFirstPasses(long min, long max)
         => _accounts.ReadSync<Dictionary<long, byte[]>>(new TowerFirstPassReadPlan(min, max));
 
+    /// <summary>The same read off the loop: the 32807 query comes on every scene entry.</summary>
+    public Task<Dictionary<long, byte[]>> LoadTowerFirstPassesAsync(long min, long max)
+        => _accounts.ReadAsync<Dictionary<long, byte[]>>(new TowerFirstPassReadPlan(min, max));
+
     public byte[]? LoadSeasonTalent(long id) => LoadBlob(id, "season_talent");
 
     public byte[]? LoadSeasonPage(long id) => LoadBlob(id, "season_page");
@@ -422,7 +433,15 @@ public sealed class RoleStore(AccountStore accounts)
     public byte[]? LoadGrowthClass(long id) => LoadBlob(id, "growth_class");
     public void SaveGrowthClass(long id, byte[] value, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "growth_class", value, transaction);
     public byte[]? LoadFirstHeart(long id) => LoadBlob(id, "first_heart");
-    public void SaveFirstHeart(long id, byte[] value, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "first_heart", value, transaction);
+    /// <summary>Within a claim's transaction only; a standalone save goes through <see cref="SaveFirstHeartAsync"/>.</summary>
+    public void SaveFirstHeart(long id, byte[] value, RoleItemPlanBuilder transaction) => SaveBlob(id, "first_heart", value, transaction);
+    /// <summary>First Heart's state written without the loop waiting on it; <paramref name="publish"/> runs once it committed.</summary>
+    internal Task SaveFirstHeartAsync(long id, byte[] value, Action publish)
+    {
+        var save = NewTransaction();
+        save.RoleBlob(id, "first_heart", value);
+        return CommitAsync(save, "role/first-heart", _ => publish());
+    }
     public byte[]? LoadPersonal(long id) => LoadBlob(id, "personal");
     public byte[]? LoadSocialOutfit(long id) => LoadBlob(id, "social_outfit");
     public byte[]? LoadEmojiInfo(long id) => LoadBlob(id, "emoji_info");
@@ -621,6 +640,15 @@ public sealed class RoleStore(AccountStore accounts)
         builder.ReadRoleBlob(_accounts, role, "wild_afk");
     internal byte[]? ReadAreaConcur(RoleItemPlanBuilder builder, long role) =>
         builder.ReadRoleBlob(_accounts, role, "area_concur");
+
+    /// <summary>The quests and their runtime state written without the loop waiting on SQLite.</summary>
+    internal async Task SaveTaskBookAsync(long role, byte[] tasks, byte[] runtime)
+    {
+        var builder = NewTransaction();
+        builder.RoleBlob(role, "tasks", tasks);
+        builder.RoleBlob(role, "task_runtime", runtime);
+        await CommitAsync(builder, "task/book");
+    }
 
     /// <summary>Only a fully settled task pass may erase the debt; its tasks/runtime snapshot and
     /// debt clear commit together. Award failures leave the original source for reconnect recovery.</summary>
