@@ -12,23 +12,9 @@ namespace Ro3Emu.Server.Http;
 /// </summary>
 public static class OpsEndpoints
 {
-    public static void Map(WebApplication app)
+    public static void Map(WebApplication app, bool allowGm)
     {
-        // Run a GM command as an online player: POST /ro3emu/gm?account=tester body "!warp 10111 150 190".
-        app.MapPost("/ro3emu/gm", async (HttpContext context, SessionRegistry sessions, GmCommands gm, GameLoop loop) =>
-        {
-            var account = context.Request.Query["account"].ToString();
-            using var reader = new StreamReader(context.Request.Body);
-            var line = (await reader.ReadToEndAsync()).Trim();
-            if (!line.StartsWith('!')) line = "!" + line;
-            return await loop.InvokeAsync(async () =>
-            {
-                var session = sessions.All().FirstOrDefault(s => string.Equals(s.Account, account, StringComparison.OrdinalIgnoreCase));
-                if (session?.Role == null) return Results.BadRequest("not in game");
-                await gm.RunAsync(session, line, loopbackTool: true);
-                return Results.Ok("done");
-            });
-        }).RequireOperator();
+        if (allowGm) MapGm(app);
         // In-game bug reports (docs/guide/feedback.md): GET /ro3emu/reports?since=<id or ISO time>&limit=&format=text
         app.MapGet("/ro3emu/reports", (HttpContext context, FeedbackService feedback) =>
         {
@@ -70,6 +56,23 @@ public static class OpsEndpoints
             return Results.Json(online);
         }).RequireOperator();
     }
+
+    // Run a GM command as an online player: POST /ro3emu/gm?account=tester body "!warp 10111 150 190".
+    private static void MapGm(WebApplication app) =>
+        app.MapPost("/ro3emu/gm", async (HttpContext context, SessionRegistry sessions, GmCommands gm, GameLoop loop) =>
+        {
+            var account = context.Request.Query["account"].ToString();
+            using var reader = new StreamReader(context.Request.Body);
+            var line = (await reader.ReadToEndAsync()).Trim();
+            if (!line.StartsWith('!')) line = "!" + line;
+            return await loop.InvokeAsync(async () =>
+            {
+                var session = sessions.All().FirstOrDefault(s => string.Equals(s.Account, account, StringComparison.OrdinalIgnoreCase));
+                if (session?.Role == null) return Results.BadRequest("not in game");
+                await gm.RunAsync(session, line, loopbackTool: true);
+                return Results.Ok("done");
+            });
+        }).RequireOperator();
 
     /// <summary>The endpoint answers only a local tool with the operator token (<see cref="Operator"/>); else 404.</summary>
     public static TBuilder RequireOperator<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>

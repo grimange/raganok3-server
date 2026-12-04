@@ -472,7 +472,8 @@ public sealed partial class SceneService(
     /// <summary>32700: always echo the request (the client indexes req.*), then act for portals and Kafra teleports.</summary>
     public async Task InteractAsync(GameSession s, NpcInteractionReq req)
     {
-        if (await TryTreasureInteractAsync(s, req)) return;
+        bool sandbox = options.Value.StoryOptionalSpawnScene > 0;
+        if (!sandbox && await TryTreasureInteractAsync(s, req)) return;
         var npc = worldData.Npc(req.NpcUid);
         // (inferred from the codes' texts).
         int code = npc == null || npc.SceneEntry != s.SceneEntry ? ErrorCodes.NpcMissing
@@ -484,6 +485,8 @@ public sealed partial class SceneService(
             : data.Row("NPCConfig", npc.NpcId) is not { } npcRow
                 || !HasInteraction(npcRow, req.InteractionId, npc.Kind) ? ErrorCodes.NpcParameter
             : req.InteractionId == InteractKafraTeleport && !worldData.IsKafraDestination(req.TargetSceneEntry) ? ErrorCodes.NpcParameter : 0;
+        if (code == 0 && sandbox && !SandboxTravelInteraction(npc!, req))
+            code = ErrorCodes.FeatureUnavailable;
         if (code == 0 && req.InteractionId is not (InteractPortal or InteractKafraTeleport))
             code = ValidateInteraction?.Invoke(s, npc!, req) ?? 0;
         bool ok = code == 0;
@@ -507,6 +510,14 @@ public sealed partial class SceneService(
             else await EnterSceneAsync(s, req.TargetSceneEntry, arrival);
         }
     }
+
+    private bool SandboxTravelInteraction(WorldNpc npc, NpcInteractionReq req) =>
+        req.InteractionId switch
+        {
+            InteractPortal when npc.Target is { } target => StoryOptionalSandbox.IsTravelMap(data, worldData, target.Map),
+            InteractKafraTeleport when npc.Kind == WorldNpcKind.Kafra => StoryOptionalSandbox.IsTravelMap(data, worldData, req.TargetSceneEntry),
+            _ => false,
+        };
 
     private static bool Near(GameSession s, WorldNpc npc)
     {
@@ -534,7 +545,11 @@ public sealed partial class SceneService(
         bool known = data.Row("MapConfig", req.TargetMapId) != null && worldData.Map(req.TargetMapId) != null
             && worldData.ClientCanEnter(req.TargetMapId);
         int result = !known ? ErrorCodes.SceneMissing : s.Dead && !RescueTarget(s, req.TargetMapId) ? ErrorCodes.TeleportDead : 0;
-        if (result == 0 && !TravelPasses(s, TravelAllowed(s, req.TargetMapId),
+        if (result == 0 && options.Value.StoryOptionalSpawnScene is > 0 and var spawn
+            && ((req.TargetMapId != s.SceneEntry && req.TargetMapId != spawn)
+                || !StoryOptionalSandbox.IsTravelMap(data, worldData, req.TargetMapId)))
+            result = ErrorCodes.FeatureUnavailable;
+        if (result == 0 && options.Value.StoryOptionalSpawnScene == 0 && !TravelPasses(s, TravelAllowed(s, req.TargetMapId),
             $"30012 scene {s.SceneEntry} -> {req.TargetMapId}, reason {req.TeleportReason?.EType}"))
             result = ErrorCodes.Parameter;
         await s.SendGameAsync(SceneTeleport, new SceneTeleportRsp { Result = result });

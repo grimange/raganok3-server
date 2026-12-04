@@ -28,6 +28,7 @@ public sealed class RewardService
     private readonly CharacterService _character;
     private readonly TeamService _teams;
     private readonly GameData _data;
+    private readonly bool _storyOptional;
     private readonly ILogger<RewardService> _log;
     private Random _random = new();
     private Dictionary<int, long>? _expCorrection;
@@ -57,6 +58,7 @@ public sealed class RewardService
         _fieldExp = _configuredFieldExp = FieldExpRates.Valid(options?.Value);
         _statueFieldExp = ValhallaService.FieldExpBonuses(data);
         _loop = loop;
+        _storyOptional = options?.Value.StoryOptionalSpawnScene > 0;
         _partyShare = options?.Value.PartyExpShare is { Enabled: true } share ? share : null;
         this._character = character;
         this._teams = teams;
@@ -462,7 +464,7 @@ public sealed class RewardService
     private void RollPools(JsonElement row, GameSession player, List<(int, int)> drops, int monsterLevel, int rate = 10000)
     {
         foreach (long poolId in DropPools(row))
-            RollPool(poolId, player.Progress!, drops, null, monsterLevel, quest => TaskService.IsActive(player, quest), rate);
+            RollPool(poolId, player.Progress!, drops, null, monsterLevel, quest => !_storyOptional && TaskService.IsActive(player, quest), rate);
     }
 
     private void RollPool(long poolId, GameSession player, List<(int, int)> drops, List<(int Entry, int Count, int Bind)>? bound = null)

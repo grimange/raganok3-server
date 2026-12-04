@@ -29,13 +29,17 @@ public sealed partial class FunctionService
     private readonly SeasonService _seasons;
     private readonly TimeProvider _clock;
 
-    public FunctionService(GameData data, CharacterService character, SkillService skills, SeasonService seasons, TimeProvider clock)
+    private readonly bool _storyOptional;
+
+    public FunctionService(GameData data, CharacterService character, SkillService skills, SeasonService seasons, TimeProvider clock,
+        Microsoft.Extensions.Options.IOptions<ServerOptions> options)
     {
         this._data = data;
         this._character = character;
         this._skills = skills;
         this._seasons = seasons;
         this._clock = clock;
+        _storyOptional = options.Value.StoryOptionalSpawnScene > 0;
         character.ProgressHandlers.Subscribe(SyncAsync);
         // CondItemCount conditions (functions, talent trees, quests) count these items.
         character.WatchStateEntries(() => LCConditionList.All(data).SelectMany(row => row.SubConditionValues(CondItemCount)));
@@ -68,8 +72,10 @@ public sealed partial class FunctionService
         return info;
     }
 
-    /// <summary>FunctionConfig's ids in table order, read once: every kill's quest flush walks them.</summary>
-    private long[] FunctionIds => _functionIds ??= [.. _data.Table("FunctionConfig").Values.Select(row => GameData.Int(row, "_iID"))];
+    /// <summary>Function ids cached in display order: every kill's quest flush walks them.</summary>
+    private long[] FunctionIds => _functionIds ??= _storyOptional
+        ? [.. StoryOptionalSandbox.Functions]
+        : [.. _data.Table("FunctionConfig").Values.Select(row => GameData.Int(row, "_iID"))];
     private long[]? _functionIds;
 
     /// <summary>A function the client is told is open. To-Do/Dodo read 5004 and 5059 immediately on unlock; hold only these
@@ -93,6 +99,7 @@ public sealed partial class FunctionService
     /// <summary>A FunctionConfig row's open condition holds (a function without a row is not gated).</summary>
     public bool IsOpen(GameSession session, long functionId)
     {
+        if (_storyOptional) return StoryOptionalSandbox.AllowsFunction(functionId);
         if (session.Profile.GmAllFunctionsOpen) return true; // GM panel openallfunc (GmCommands.Presets)
         // Function 1003 has parent 10 and delivered-task gate 10103160.
         // TaskService's no-quest fallback is permissive, so this feature specifically fails closed.

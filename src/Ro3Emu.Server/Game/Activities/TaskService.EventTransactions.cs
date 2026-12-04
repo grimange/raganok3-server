@@ -24,7 +24,7 @@ public sealed partial class TaskService
 
     private CharacterService.FirstCardSightPlan? StageEventTarget(GameSession session, string source, Func<long[], long> amount)
     {
-        if (session.Tasks == null || session.Progress == null) return null;
+        if (!StoryEnabled || session.Tasks == null || session.Progress == null) return null;
         session.Owners?.Current?.AssertRole(session.Role!.Id);
         var next = session.Tasks.Clone();
         bool changed = false;

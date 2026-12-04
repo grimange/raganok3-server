@@ -9,7 +9,7 @@ namespace Ro3Emu.Server.Game.Bots;
 /// <summary>
 /// A bot's history in a world that has been running for a while: on its first login a level-1 Novice becomes the player
 /// its <see cref="BotProfiles.Profile"/> says, through the server's own services under the bot's role (never the GM wire
-/// command): level and job, the main story as far as they reach (TaskService.ResumeAtLogin, so quest-gated functions
+/// command): level and job, the main story as far as they reach (TaskLoginState.RequestResume, so quest-gated functions
 /// open as for a player), the school's recommended stats and skills, the bar and queue of the client's preset for that
 /// job and school (GMCombinationConfig), level-appropriate gear, the class mount or companion, and its power for the
 /// rankings. It runs during the login, before the bot counts as steady, so nothing here is a sleeping bot's write.
@@ -37,7 +37,7 @@ public sealed partial class BotSeeder(GameData data, CharacterService character,
         session.SetSlot(Request, null);
         if (!Needs(request.Profile, p.Level, p.Career)) return;
         await SeedAsync(session, request.Profile);
-        TaskService.ResumeAtLogin(session);
+        TaskLoginState.RequestResume(session);
     }
 
     private const int NoviceCareer = 1000;

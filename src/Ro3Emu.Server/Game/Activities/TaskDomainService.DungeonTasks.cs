@@ -46,7 +46,7 @@ public sealed partial class TaskDomainService
     /// </summary>
     public void OnDungeonRun(GameSession s, long scene, long instance, int step)
     {
-        if (!DungeonChains().ContainsKey(scene)) return;
+        if (!tasks.StoryEnabled || !DungeonChains().ContainsKey(scene)) return;
         _loop.PostOwned(s, async () =>
         {
             using var gate = await LockTasksAsync(s);

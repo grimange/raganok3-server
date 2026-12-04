@@ -16,6 +16,9 @@ and advertised addresses and the disposable data path. Keep live AP services, ho
 configuration out of the assignment. Phase 1 acceptance concerns server behavior. CRF-2 can report bounded
 observations of the unchanged client. Client reconstruction and player-visible qualification belong to Phase 2.
 
+See [Story-Optional Sandbox](../systems/story-optional-sandbox.md) for the desktop server profile and its
+protocol qualification.
+
 ## Assignment and review
 
 Use `Plan CRF-N`, `Work CRF-N` or `QA CRF-N` with the shared repository skill. Within an authorized assignment

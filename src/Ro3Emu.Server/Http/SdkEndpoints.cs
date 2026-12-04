@@ -87,7 +87,7 @@ public static partial class SdkEndpoints
         app.MapGet(ServerListPath, (HttpContext context, IOptions<ServerOptions> options, TimeProvider clock) =>
         {
             var o = options.Value;
-            string host = GateHost(context.Request.Host.Host, o.PublicHost);
+            string host = o.StoryOptionalSpawnScene > 0 ? o.PublicHost : GateHost(context.Request.Host.Host, o.PublicHost);
             string microGate = $"{host}:{o.MicroGatePort}";
             string gameGate = $"{host}:{o.GameGatePort}";
             int utcOffsetSeconds = checked((int)clock.LocalTimeZone.GetUtcOffset(clock.GetUtcNow()).TotalSeconds);

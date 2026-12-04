@@ -20,6 +20,7 @@ public sealed partial class TaskDomainService
     /// <summary>Restart the creation chain: the earlier run's quests are dropped, the first one is accepted.</summary>
     internal async Task StartAdventureRitualAsync(GameSession session, IReadOnlyList<long> chain)
     {
+        if (!tasks.StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (session.Tasks == null || chain.Count == 0 || !Defs().ContainsKey(chain[0])) return;
         foreach (long id in chain) { session.Tasks.Infos.Remove(id); session.Tasks.CompleteTaskNum.Remove(id); }
@@ -33,6 +34,7 @@ public sealed partial class TaskDomainService
     /// </summary>
     internal async Task SetAdventureRitualAsync(GameSession session, long taskId, long value, bool complete, long next = 0)
     {
+        if (!tasks.StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (session.Tasks == null || !Defs().TryGetValue(taskId, out var def)) return;
         if (!Active(session, taskId))

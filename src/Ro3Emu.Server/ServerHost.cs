@@ -15,6 +15,7 @@ public static class ServerHost
         var options = Resolve(builder.Configuration, configure);
         // Fail fast, before any service is built, if an offline restore of this data dir did not finish.
         DatabaseRestore.ThrowIfUnfinished(options.DataDir);
+        StoryOptionalSandbox.CheckDataDirectory(options);
         // Kestrel stops first and waits for every HTTP connection (a half-sent request holds it for the 30 s header timeout),
         // and the gates, loop and database stop only after it. The reaper aborts what is left a moment after stop begins.
         var httpConnections = new HttpConnectionReaper();
@@ -35,7 +36,7 @@ public static class ServerHost
         CoreComposition.WireCore(app, options, httpConnections);
         CharacterComposition.WireCharacterCore(app);
         SocialComposition.WireChatChannelRule(app);
-        CoreComposition.MapServerEndpoints(app);
+        CoreComposition.MapServerEndpoints(app, options);
         WireFeatures(app);
         RegisterGmModules(app);
         PanelComposition.WirePanel(app, options);
@@ -126,6 +127,7 @@ public static class ServerHost
         // An empty GM list means everyone only on a server that only this machine reaches, and not on a host started
         // as Production on purpose (docs/guide/gm-access.md). Only an explicit environment counts: the host's own
         // default is also "Production", and tests and local play set none.
+        StoryOptionalSandbox.Configure(options, configuration, requireExplicitOpenContent: configure == null);
         options.GmOpenWhenEmpty ??= !ExplicitProduction(configuration) && options.LocalOnly();
         // A relative data dir is relative to the repository root (the folder holding Ro3Emu.slnx), else to the binary.
         if (!Path.IsPathRooted(options.DataDir)) options.DataDir = Path.GetFullPath(Path.Combine(RepositoryRoot(), options.DataDir));

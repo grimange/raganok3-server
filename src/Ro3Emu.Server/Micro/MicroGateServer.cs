@@ -90,7 +90,12 @@ public sealed partial class MicroGateServer(
                 if (!channel.Encrypted) throw Close(channel, "sent a request before the encrypted session was up");
                 var request = Parse(body) ?? throw Close(channel, "sent a request that does not parse");
                 byte[] result;
-                try { result = await router.InvokeAsync(session, request.Service, request.Method, request.Params.Memory); }
+                try
+                {
+                    result = options.Value.StoryOptionalSpawnScene > 0 && !StoryOptionalSandbox.AllowsMicroCall(request.Service, request.Method)
+                        ? MessagePack.MessagePackSerializer.Serialize(MicroServiceRouter.Fail("feature unavailable"))
+                        : await router.InvokeAsync(session, request.Service, request.Method, request.Params.Memory);
+                }
                 catch (MessagePack.MessagePackSerializationException) { throw Close(channel, "sent arguments that do not parse"); }
                 if (request.Rid != 0)
                 {

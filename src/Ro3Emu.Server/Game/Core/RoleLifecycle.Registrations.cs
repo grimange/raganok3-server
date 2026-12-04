@@ -79,7 +79,7 @@ public sealed partial class TaskService : IRoleLifecycle
         builder.OnLogin(RoleLifecycleOrder.LoginTasksRefresh, "TaskService.Refresh", s =>
         {
             s.Profile.DeferTaskSync = false;
-            return RefreshAsync(s);
+            return StoryEnabled ? RefreshAsync(s) : SyncTasksAsync(s);
         }, checkpointAfter: false);
     }
 }

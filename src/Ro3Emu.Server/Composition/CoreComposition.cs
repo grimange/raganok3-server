@@ -29,13 +29,17 @@ internal static partial class CoreComposition
         // GM and Admin accounts need two-factor authentication on a public panel unless the operator says otherwise.
         options.Panel.RequireAdmin2FA ??= !options.LocalOnly();
         // Loopback for local play and tests; the web panel (docs/guide/panel.md) on its own port, routed by PanelSite.Map.
-        builder.WebHost.UseUrls(options.Panel.Enabled
-            ? [$"http://{options.ListenAddress()}:{options.HttpPort}", PanelComposition.PanelUrl(options)]
-            : [$"http://{options.ListenAddress()}:{options.HttpPort}"]);
+        if (options.StoryOptionalSpawnScene > 0)
+            builder.WebHost.ConfigureKestrel(k => k.Listen(options.ListenAddress(), options.HttpPort));
+        else
+            builder.WebHost.UseUrls(options.Panel.Enabled
+                ? [$"http://{options.ListenAddress()}:{options.HttpPort}", PanelComposition.PanelUrl(options)]
+                : [$"http://{options.ListenAddress()}:{options.HttpPort}"]);
         builder.WebHost.ConfigureKestrel(k => k.ConfigureEndpointDefaults(l => Microsoft.AspNetCore.Connections.ConnectionBuilderExtensions.Use(l, httpConnections.Track)));
 
         // First hosted service: everything after it (loop, gates, HTTP) starts with the game data already parsed.
         if (options.PreloadGameData) services.AddHostedService<GameDataPreload>();
+        if (options.StoryOptionalSpawnScene > 0) services.AddHostedService<StoryOptionalPreload>();
         services.AddSingleton<Diagnostics.ServerMetrics>();
         services.AddSingleton<Diagnostics.SessionCensus>();
         services.AddSingleton<ILoggerProvider, Diagnostics.MetricsLoggerProvider>();
@@ -149,7 +153,7 @@ internal static partial class CoreComposition
         PanelComposition.MapPanel(app, options);
     }
 
-    public static void MapServerEndpoints(WebApplication app)
+    public static void MapServerEndpoints(WebApplication app, ServerOptions options)
     {
         app.Use(async (context, next) =>
         {
@@ -162,13 +166,13 @@ internal static partial class CoreComposition
             await next();
         });
         SdkEndpoints.Map(app);
-        GiftCodeEndpoints.Map(app);
+        if (options.StoryOptionalSpawnScene == 0) GiftCodeEndpoints.Map(app);
         Diagnostics.MetricsEndpoints.Map(app);
-        OpsEndpoints.Map(app);
+        OpsEndpoints.Map(app, allowGm: options.StoryOptionalSpawnScene == 0);
         AccountEndpoints.Map(app);
         // The web panel's public address for launchers that joined (Ro3Emu:Panel:PublicUrl); 404 without one.
-        app.MapGet("/ro3emu/panel", (IOptions<ServerOptions> options) =>
-            options.Value.Panel is { Enabled: true, PublicUrl: { Length: > 0 } url } && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        app.MapGet("/ro3emu/panel", (IOptions<ServerOptions> settings) =>
+            settings.Value.Panel is { Enabled: true, PublicUrl: { Length: > 0 } url } && Uri.TryCreate(url, UriKind.Absolute, out var uri)
                 && uri.Scheme is "http" or "https"
                 ? Results.Json(new { url = uri.ToString().TrimEnd('/') })
                 : Results.NotFound());

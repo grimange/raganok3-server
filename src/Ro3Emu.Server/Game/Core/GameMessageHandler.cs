@@ -25,6 +25,8 @@ public sealed partial class GameMessageHandler(MsgCatalog catalog, IEnumerable<M
             return Task.CompletedTask;
         }
         if (!WithinRate(session, msgId)) return AnswerOverRate(session, msgId);
+        if (options.Value.StoryOptionalSpawnScene > 0 && !StoryOptionalSandbox.AllowsMessage(msgId))
+            return WorldCoreService.ErrorAsync(session, msgId, ErrorCodes.FeatureUnavailable);
         // Cancellation must run before an ordinary reservation that the speculative gate waiter holds.
         if (msgId == MsgId.PreSwitchRole) session.CancelPendingCharacterIntents();
         if (session.Owners is not { } owners) return HandleCoreAsync(session, msgId, body);

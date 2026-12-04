@@ -15,6 +15,8 @@ public sealed class CharacterMessages(
     GatheringService gathering,
     TimedBattleService timedBattles,
     NewActivityService activities,
+    SceneService scene,
+    Microsoft.Extensions.Options.IOptions<ServerOptions> options,
     IEnumerable<INpcInteractionHandler> npcHandlers) : IMessageModule
 {
     private readonly INpcInteractionHandler[] _npcHandlers = [.. npcHandlers.OrderBy(h => h.Order)];
@@ -61,6 +63,11 @@ public sealed class CharacterMessages(
         // outside it: a killing hit's reward reserves every contributor's role, which this request's role could not widen.
         routes.Map<CastSkillReq>(CombatService.UseSkill, "gathering", RouteAdmission.Economic, async (session, cast) =>
         {
+            if (options.Value.StoryOptionalSpawnScene > 0)
+            {
+                await combat.CastAsync(session, cast);
+                return;
+            }
             bool pickedUp = false;
             await AsRoleAsync(session, "dispatcher/31102", async () =>
             {
@@ -74,6 +81,11 @@ public sealed class CharacterMessages(
         });
         routes.Map<NpcInteractionReq>(SceneService.NpcInteraction, "gathering", RouteAdmission.Role, async (session, npcInteraction) =>
         {
+            if (options.Value.StoryOptionalSpawnScene > 0)
+            {
+                await scene.InteractAsync(session, npcInteraction);
+                return;
+            }
             foreach (var handler in _npcHandlers)
                 if (await handler.TryInteractAsync(session, npcInteraction)) return;
         });

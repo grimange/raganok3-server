@@ -16,7 +16,9 @@ public sealed partial class RoleSessionService(
     ILogger<RoleSessionService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options)
 {
     /// <summary>Novice; JobConfig[1000] picks the male/female unit.</summary>
-    private const int NoviceCareer = 1000;
+    internal const int NoviceCareer = 1000;
+
+    private long SpawnScene => options.Value.StoryOptionalSpawnScene is > 0 and var spawn ? spawn : RoleStore.SpawnSceneEntry;
 
     /// <summary>Speed attribute (enum_unitAttrMap 113) when JobConfig is unavailable; Novice's _kAttri has 700.</summary>
     public const long DefaultSpeed = 700;
@@ -121,9 +123,9 @@ public sealed partial class RoleSessionService(
             // The first quest (10101010) waits next to South Gate's born point, ~200 m from SpawnScenePos.
             // One insert with that position on the writer thread, under the account's reservation; the
             // unique name index decides a race between accounts.
-            var born = scene.BornPoint(RoleStore.SpawnSceneEntry);
+            var born = scene.BornPoint(SpawnScene);
             role = await roles.CreateAsync(session.Account!, req.AreaId, name, sex, NoviceCareer, hair,
-                born == null ? 0 : RoleStore.SpawnSceneEntry, born?.X ?? 0, born?.Y ?? 0, born?.Z ?? 0, born?.Face ?? 0);
+                born == null ? 0 : SpawnScene, born?.X ?? 0, born?.Y ?? 0, born?.Z ?? 0, born?.Face ?? 0);
             if (role == null) result = ErrNameExist;
         }
         log.LogInformation("Create role '{Name}' for {Account}: result {Result} id {Id}", name, session.Account, result, role?.Id);
@@ -366,8 +368,8 @@ public sealed partial class RoleSessionService(
             // (inferred) A saved scene the server cannot place the role on (unknown, a dungeon scene outside its
             // instance, one the client cannot load): the spawn map's born point, where a new character starts.
             LogMovedToSpawn(log, role.Name, role.Id, role.SceneEntry, data.MapName(role.SceneEntry),
-                scene.Unplaceable(role.SceneEntry) ?? "refused", RoleStore.SpawnSceneEntry);
-            await scene.EnterSceneAsync(session, RoleStore.SpawnSceneEntry, null, reason: 7);
+                scene.Unplaceable(role.SceneEntry) ?? "refused", SpawnScene);
+            await scene.EnterSceneAsync(session, SpawnScene, null, reason: 7);
             EnsureSelection(session, lease);
         }
         EnsureSelection(session, lease);

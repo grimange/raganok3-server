@@ -173,7 +173,7 @@ public sealed partial class TaskService
 
     internal void QueueRefresh(GameSession session)
     {
-        if (session.Tasks == null || !_refreshQueued.Add(session)) return;
+        if (!StoryEnabled || session.Tasks == null || !_refreshQueued.Add(session)) return;
         _loop.PostOwned(session, async () => { _refreshQueued.Remove(session); await RefreshAsync(session); },
             discarded: () => _refreshQueued.Remove(session));
     }
@@ -561,6 +561,7 @@ public sealed partial class TaskService
     /// <summary>31210 is completion. 84000 arbitrary guide records do not satisfy this objective (§4 C5).</summary>
     public async Task OnGuideCompleteAsync(GameSession session, long guide)
     {
+        if (!StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
         if (session.Tasks == null || !GuideExists(guide)) return;

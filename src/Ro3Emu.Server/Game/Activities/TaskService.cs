@@ -84,6 +84,7 @@ public sealed partial class TaskService
     private readonly MountService _mounts;
     private readonly SceneService _scene;
     private readonly TimeProvider _clock;
+    internal bool StoryEnabled { get; }
     private Dictionary<long, TaskDef>? _defs;
     private Dictionary<long, List<long>>? _children;
 
@@ -96,7 +97,7 @@ public sealed partial class TaskService
     public TaskService(GameData data, CharacterService character, SkillService skills, FunctionService functions, CombatService combat,
         RoleStore roles, WorldData worldData, GameLoop loop, AwardService awards, SessionRegistry sessions,
         EquipmentService equipment, CardService cards, SeasonTalentService talents, SceneService scene, MountService mounts, TimeProvider clock,
-        ILogger<TaskService> log)
+        ILogger<TaskService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options)
     {
         this._data = data;
         this._character = character;
@@ -112,6 +113,8 @@ public sealed partial class TaskService
         this._mounts = mounts;
         this._scene = scene;
         this._clock = clock;
+        StoryEnabled = options.Value.StoryOptionalSpawnScene == 0;
+        if (!StoryEnabled) return;
         combat.Killed.Subscribe(OnKillAsync);
         combat.Dealt.Subscribe((s, m, damage) => { if (damage > 0 && s.Role != null) _participants.GetOrCreateValue(m).Add(s.Role.Id); });
         character.JobChanged.Subscribe(s => { QueueRefresh(s); return Task.CompletedTask; });
@@ -146,8 +149,9 @@ public sealed partial class TaskService
     /// <summary>5027: the role's quests plus <see cref="ExtraTasks"/>, as the change since the last send.</summary>
     public Task SyncTasksAsync(GameSession session)
     {
-        if (session.Tasks == null) return Task.CompletedTask;
-        var view = session.Tasks.Clone();
+        if (session.Tasks is not { } tasks) return Task.CompletedTask;
+        if (!StoryEnabled) return TaskLoginState.SyncSandboxAsync(session, tasks, Defs());
+        var view = tasks.Clone();
         foreach (var extra in ExtraTasks.Handlers)
             foreach (var info in extra(session)) view.Infos[info.TaskId] = info;
         return CharacterService.SyncAsync(session, TaskInfoSync, view);
@@ -168,35 +172,26 @@ public sealed partial class TaskService
     public async Task LoginAsync(GameSession session)
     {
         using var gate = await LockTasksAsync(session);
+        if (!StoryEnabled)
+        {
+            await TaskLoginState.LoginSandboxAsync(session, _roles, Defs());
+            return;
+        }
         var role = session.Role!;
         if (!Defs().ContainsKey(FirstTask))
         {
             session.Tasks = null; // no client data (TaskConfig) loaded: no quests, nothing quest-gated
             return;
         }
-        var saved = _roles.LoadTasks(role.Id);
-        session.Tasks = saved != null ? DBTaskInfo.Parser.ParseFrom(saved) : new DBTaskInfo();
-        session.Activities.TaskRuntime = _roles.LoadTaskRuntime(role.Id) is { } runtime ? JsonSerializer.Deserialize<TaskRuntimeState>(runtime) ?? new() : new();
-        if (session.GetSlot(ResumeSlot) != null)
-        {
-            session.SetSlot(ResumeSlot, null);
-            ResumeForLevel(session);
-        }
-        else if (saved == null) Start(session);
-        // Drop ids the client cannot decode (an unknown id breaks the update it is in).
-        foreach (var id in session.Tasks.Infos.Keys.Where(id => !_defs!.ContainsKey(id)).ToList()) session.Tasks.Infos.Remove(id);
-        foreach (var id in session.Tasks.CompleteTaskNum.Keys.Where(id => !_defs!.ContainsKey(id)).ToList()) session.Tasks.CompleteTaskNum.Remove(id);
-        foreach (var info in session.Tasks.Infos.Values)
-        {
-            int slots = Math.Max(1, Defs()[info.TaskId].Targets.Length);
-            while (info.CompleteNum.Count < slots) info.CompleteNum.Add(0);
-            while (info.CompleteNum.Count > slots) info.CompleteNum.RemoveAt(info.CompleteNum.Count - 1);
-        }
+        var tasks = TaskLoginState.Load(session, _roles, role.Id, out bool initialized);
+        if (TaskLoginState.TakeResumeRequest(session)) ResumeForLevel(session);
+        else if (!initialized) Start(session);
+        TaskLoginState.NormalizeOriginal(tasks, Defs());
         CountLogin(session); // 106801, before this login's acceptances (they start at 1)
         AcceptReady(session);
         EvaluatePassive(session);
         // The full sync needs non-empty maps (they decode as nil otherwise and AllTaskInfo stays unset).
-        if (session.Tasks.CompleteTaskNum.Count == 0) session.Tasks.CompleteTaskNum[FirstTask] = 0;
+        TaskLoginState.EnsureCompletionMap(tasks);
         Save(session);
         if (!session.Profile.DeferTaskSync) await SyncTasksAsync(session);
         // Deliveries found at login (e.g. a level target already met) are handled like any other change.
@@ -227,11 +222,6 @@ public sealed partial class TaskService
         }
         _log.LogInformation("{Name} predates quests: main story resumes at {Task}", session.Role!.Name, stop);
     }
-
-    /// <summary>Marks a bot given a history at this login (BotSeeder, before <see cref="LoginAsync"/>): its quests resume there.</summary>
-    private static readonly SessionSlot<object> ResumeSlot = new(clearOnRoleReset: true);
-
-    internal static void ResumeAtLogin(GameSession session) => session.SetSlot(ResumeSlot, new object());
 
     /// <summary>
     /// A solo world's bot given a history (Game/Bots/BotSeeder): the main story (the type 1 tasks and the type 18 NPC
@@ -373,7 +363,7 @@ public sealed partial class TaskService
     /// caps its own tracker at one, while other configured quests may ask for multiple departures.</remarks>
     public DBTaskInfo? StageCaravanDeparture(GameSession session)
     {
-        if (session.Tasks == null) return null;
+        if (!StoryEnabled || session.Tasks == null) return null;
         var next = session.Tasks.Clone();
         foreach (var info in next.Infos.Values.Where(i => i.Status == Running))
         {
@@ -390,6 +380,7 @@ public sealed partial class TaskService
 
     public async Task PrepareProgressAsync(GameSession session)
     {
+        if (!StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
     }
@@ -404,7 +395,7 @@ public sealed partial class TaskService
     /// <summary>Called by daily reconciliation while the shared quest transition lock is held.</summary>
     internal async Task EnsureDailyTrackingCoreAsync(GameSession session, IEnumerable<long> ids)
     {
-        if (session.Tasks == null) return;
+        if (!StoryEnabled || session.Tasks == null) return;
         // During the role's selection the quest blobs are staged and committed with the login: the plain save stages them.
         if (session.Role is not { } role || _roles.IsLoginStaging(role.Id))
         { if (_domains.AcceptTracking(session, ids)) await FlushAsync(session); return; }
@@ -418,7 +409,7 @@ public sealed partial class TaskService
     /// <summary>Assigns one configured chain root through ordinary 5027 ownership.</summary>
     public bool AssignRing(GameSession session, int root)
     {
-        if (session.Tasks == null || root is not (3001 or 3011 or 3021) || !Defs().ContainsKey(root)
+        if (!StoryEnabled || session.Tasks == null || root is not (3001 or 3011 or 3021) || !Defs().ContainsKey(root)
             || Enumerable.Range(root, 10).Any(id => Active(session, id))) return false;
         foreach (int id in Enumerable.Range(root, 10))
         { session.Tasks.Infos.Remove(id); session.Tasks.CompleteTaskNum.Remove(id); }
@@ -517,6 +508,7 @@ public sealed partial class TaskService
     /// <summary>GM: "accept|finish|done|drop &lt;id&gt;" or "reset" (back to a fresh Novice story).</summary>
     public async Task<string> GmAsync(GameSession session, string op, long id)
     {
+        if (!StoryEnabled) return "Original quests are disabled in the CRF desktop.";
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
         if (session.Tasks == null) return "No quest state.";
@@ -565,6 +557,7 @@ public sealed partial class TaskService
     internal async Task ProgressAsync(GameSession session, int? type, Func<long[], long> amount, Func<TaskDef, bool>? eligible = null,
         bool countsOnly = false)
     {
+        if (!StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
         await ProgressCoreAsync(session, type, amount, eligible, countsOnly);
@@ -573,7 +566,7 @@ public sealed partial class TaskService
     private async Task ProgressCoreAsync(GameSession session, int? type, Func<long[], long> amount, Func<TaskDef, bool>? eligible = null,
         bool countsOnly = false)
     {
-        if (session.Tasks == null || session.Progress == null) return;
+        if (!StoryEnabled || session.Tasks == null || session.Progress == null) return;
         bool changed = false;
         foreach (var info in session.Tasks.Infos.Values.Where(i => i.Status == Running).ToList())
         {
@@ -599,6 +592,7 @@ public sealed partial class TaskService
     /// <summary>Re-reads the passive targets (level, job, points, other tasks) and settles.</summary>
     public async Task RefreshAsync(GameSession session)
     {
+        if (!StoryEnabled) return;
         using var gate = await LockTasksAsync(session);
         if (BeforeProgress is { } before) await before(session);
         await RefreshCoreAsync(session);
@@ -631,7 +625,7 @@ public sealed partial class TaskService
     /// </summary>
     internal async Task SettleAsync(GameSession session, bool countsOnly = false)
     {
-        if (session.Tasks == null) return;
+        if (!StoryEnabled || session.Tasks == null) return;
         var context = RequireTaskOwner(session);
         bool debtIncomplete = false;
         bool requiredFollowup = _roles.HasTaskFollowup(session.Role!.Id);
@@ -686,6 +680,7 @@ public sealed partial class TaskService
     /// <param name="fanOut">Also the datasets that read quest states (Growth Class, daily tracking, talents, functions).</param>
     internal async Task FlushAsync(GameSession session, bool settled = false, bool fanOut = true, bool saved = false)
     {
+        if (!StoryEnabled) return;
         // Quests change in place (accept, give up, settle) and talent and function conditions read them
         // (FunctionService CondQuestDone, CondRoleHasTask): no combat path may reuse a sheet built before.
         if (fanOut) session.StatsMemo = null;
@@ -707,6 +702,7 @@ public sealed partial class TaskService
     /// <summary>Rewards first (the delivery events open UI that reads them), then status 4 and completeTaskNum.</summary>
     private async Task<int> DeliverCoreAsync(GameSession session, Ownership.OwnerContext context, long id)
     {
+        if (!StoryEnabled) return ErrorCodes.FeatureUnavailable;
         context.AssertRole(session.Role!.Id);
         // Daily owns reissuing a Running instance even after a previous completion; history is not that instance's status.
         if (session.Tasks == null || !Active(session, id)) return ErrorCodes.TaskStatus;
@@ -806,6 +802,7 @@ public sealed partial class TaskService
 
     internal void Accept(GameSession session, long id)
     {
+        if (!StoryEnabled) return;
         session.Tasks!.Infos[id] = NewInfo(id, Running);
         StartLoginTargets(session, id);
         StartMiscTargets(session, id);
