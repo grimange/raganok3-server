@@ -1,0 +1,3 @@
+# Project defaults for a trusted checkout. Keep credentials in the local client.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"

@@ -71,3 +71,13 @@ client cannot establish is marked `(inferred)` where it is implemented. Never pr
   credentials, logs with personal data.
 - Commit messages: a short imperative subject in English, an optional body that explains why. No tool attribution
   trailers.
+
+## CRF desktop assignments
+
+For RO3 Custom RPG Foundation work, start with the assigned CRF Kaneo ticket and
+[desktop operating model](docs/guide/crf-desktop.md). Use the repository's
+[kaneo-pmp-workflow skill](.agents/skills/kaneo-pmp-workflow/SKILL.md) for task transitions and QA handoffs.
+CRF Phase 1 delivers opt-in server behavior on the desktop. Identify authored rules as CRF rules and keep the
+1:1 evidence requirements for original behavior. Work on `crf/desktop` or its scoped `crf/` topic branches.
+All writes, including PRs, belong in `grimange/raganok3-server`. Fetch original upstream only.
+Keep deployment refs, live AP hosts, configuration, identities and mutable data outside CRF work.

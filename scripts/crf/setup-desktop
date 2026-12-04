@@ -1,0 +1,32 @@
+#!/bin/sh
+# Install into the common Git directory so a checkout of an older ref retains the guards.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+fork=https://github.com/grimange/raganok3-server.git
+test "$(git remote get-url --all origin)" = "$fork"
+test "$(git remote get-url --all upstream)" = https://github.com/aethai/ro3emu-server.git
+case "$(git branch --show-current)" in crf/*) ;; *) echo 'Check out a CRF branch first' >&2; exit 1 ;; esac
+hooks=$(git rev-parse --path-format=absolute --git-common-dir)/hooks
+if git config --get core.hooksPath >/dev/null; then
+    echo 'An existing core.hooksPath needs integration with the CRF hooks' >&2
+    exit 1
+fi
+for src in scripts/crf/hooks/*; do
+    dst="$hooks/${src##*/}"
+    if [ -e "$dst" ] && ! cmp -s "$src" "$dst"; then
+        echo "Review existing hook before installation: $dst" >&2
+        exit 1
+    fi
+done
+mkdir -p "$hooks"
+for src in scripts/crf/hooks/*; do install -m 755 "$src" "$hooks/${src##*/}"; done
+git config --local --replace-all remote.upstream.pushurl file:///dev/null
+git config --local --replace-all remote.origin.pushurl "$fork"
+git config --local remote.pushDefault origin
+git config --local push.default simple
+git config --local branch.crf/desktop.pushRemote origin
+git config --local --unset-all remote.upstream.gh-resolved || test "$?" = 5
+git config --local remote.origin.gh-resolved base
+test "$(git remote get-url --all --push upstream)" = file:///dev/null
+test "$(git remote get-url --all --push origin)" = "$fork"
+test "$(gh repo set-default --view)" = grimange/raganok3-server

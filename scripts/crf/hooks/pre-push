@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+deny() { echo "CRF push refused: $*" >&2; exit 1; }
+[ "$1" = origin ] && [ "$2" = https://github.com/grimange/raganok3-server.git ] ||
+    deny 'use origin at the canonical fork URL'
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$remote_ref" in
+        refs/heads/crf/*) ;;
+        *) deny "$remote_ref is outside the CRF branch namespace" ;;
+    esac
+    [ "$local_ref" != '(delete)' ] || deny "deletion of $remote_ref"
+done

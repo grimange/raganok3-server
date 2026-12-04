@@ -1,0 +1,50 @@
+#!/bin/sh
+# Offline checks. The only ref write is in a disposable empty repository.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+fork=https://github.com/grimange/raganok3-server.git
+ap=refs/heads/deploy/utcp-dev01
+pin=8237991900b45cd546e380ceb46caa86c7b9d858
+test "$(git remote get-url --all --push origin)" = "$fork"
+test "$(git remote get-url --all --push upstream)" = file:///dev/null
+test "$(git remote get-url --all upstream)" = https://github.com/aethai/ro3emu-server.git
+test "$(git config --get remote.pushDefault)" = origin
+test "$(git config --get push.default)" = simple
+test "$(git rev-parse --symbolic-full-name 'crf/desktop@{upstream}')" = refs/remotes/origin/crf/desktop
+test "$(git rev-parse --symbolic-full-name 'crf/desktop@{push}')" = refs/remotes/origin/crf/desktop
+test "$(gh repo set-default --view)" = grimange/raganok3-server
+test "$(git rev-parse "$ap")" = "$pin"
+git merge-base --is-ancestor "$pin" crf/desktop
+
+for src in scripts/crf/hooks/*; do
+    installed=$(git rev-parse --git-path "hooks/${src##*/}")
+    test -x "$installed"
+    cmp "$src" "$installed"
+done
+exercise_push() {
+    printf '%s\n' "$3" | git hook run --to-stdin=/dev/stdin pre-push -- "$1" "$2"
+}
+ref=refs/heads/crf/desktop
+allowed="$ref $pin $ref $pin"
+exercise_push origin "$fork" "$allowed"
+refused() {
+    if exercise_push "$@"; then echo 'Unexpected push permission' >&2; exit 1; fi
+}
+refused upstream "$fork" "$allowed"
+refused origin https://github.com/aethai/ro3emu-server.git "$allowed"
+refused origin "$fork" "$allowed
+$ref $pin $ap $pin"
+refused origin "$fork" "$ref $pin refs/heads/main $pin"
+refused origin "$fork" "(delete) 0000000000000000000000000000000000000000 $ref $pin"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git init -q "$tmp"
+git -C "$tmp" -c user.name=Test -c user.email=test@localhost commit -q --allow-empty -m fixture
+git -C "$tmp" branch deploy/utcp-dev01
+git -C "$tmp" -c user.name=Test -c user.email=test@localhost commit -q --allow-empty -m next
+install -m 755 scripts/crf/hooks/reference-transaction "$tmp/.git/hooks/"
+git -C "$tmp" branch crf/allowed
+if git -C "$tmp" update-ref "$ap" HEAD; then echo 'Unexpected local AP update' >&2; exit 1; fi
+test "$(git -C "$tmp" rev-parse "$ap")" = "$(git -C "$tmp" rev-parse HEAD^)"
+echo 'Verified fork defaults, tracking, hook routing and AP ref protection.'
