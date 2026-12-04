@@ -77,10 +77,9 @@ public sealed partial class TaskService
     private readonly RoleStore _roles;
     private readonly WorldData _worldData;
     private readonly GameLoop _loop;
-    private readonly AwardService _awards;
     private readonly SessionRegistry _sessions;
     private readonly ILogger<TaskService> _log;
-    public sealed record QuestServices(EquipmentService Equipment, CardService Cards, SeasonTalentService Talents, MountService Mounts);
+    public sealed record QuestServices(EquipmentService Equipment, CardService Cards, SeasonTalentService Talents, MountService Mounts, AwardService Awards);
     private readonly QuestServices? _questServices;
     private QuestServices Original => _questServices ?? throw new InvalidOperationException("Quest execution requires an original content owner.");
     private readonly SceneService _scene;
@@ -96,7 +95,7 @@ public sealed partial class TaskService
     public Func<GameSession, Task>? SyncDailyDelivery { get; set; }
 
     public TaskService(GameData data, CharacterService character, SkillService skills, FunctionService functions, CombatService combat,
-        RoleStore roles, WorldData worldData, GameLoop loop, AwardService awards, SessionRegistry sessions,
+        RoleStore roles, WorldData worldData, GameLoop loop, SessionRegistry sessions,
         SceneService scene, TimeProvider clock,
         ILogger<TaskService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options, QuestServices? original = null)
     {
@@ -107,7 +106,6 @@ public sealed partial class TaskService
         this._roles = roles;
         this._worldData = worldData;
         this._loop = loop;
-        this._awards = awards;
         this._sessions = sessions;
         this._log = log;
         _questServices = original;
@@ -729,7 +727,7 @@ public sealed partial class TaskService
             // 5021 is the authoritative season snapshot sent to this session, also used by client previews.
             int? playBook = session.Synced.GetValueOrDefault(SeasonService.SeasonSync) is DBSeasonInfo { Current: { } current }
                 ? (int)current.PlayBookId : null;
-            var plan = _awards.ResolveTask(session, def.Award, playBook);
+            var plan = Original.Awards.ResolveTask(session, def.Award, playBook);
             var runtime = new TaskRuntimeState
             {
                 CompletedGuides = [.. session.Activities.TaskRuntime.CompletedGuides], InCutScene = session.Activities.InCutScene || cutScene,

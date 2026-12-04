@@ -58,6 +58,8 @@ internal static class ActivitiesComposition
         var activities = app.Services.GetRequiredService<NewActivityService>(); // activity clocks and reward state
         var rewards = app.Services.GetRequiredService<RewardService>();
         var life = app.Services.GetRequiredService<LifeJobService>();
+        var data = app.Services.GetRequiredService<Ro3Emu.Server.Data.GameData>();
+        rewards.ModifyKillDrops = (session, drops) => PassPrivileges.BoostDrops(data, session, drops);
         rewards.ExplorationNotes = activities.NoteDrops;
         rewards.SyncExplorationRestriction = life.SyncRestrictionsAsync;
         activities.BindPass(app.Services.GetRequiredService<ActivityPassService>());

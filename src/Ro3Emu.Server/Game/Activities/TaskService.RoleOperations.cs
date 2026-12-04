@@ -129,7 +129,7 @@ public sealed partial class TaskService
         {
             for (int draw = 0; draw < turns; draw++)
             {
-                var resolved = _awards.Resolve(session, reward).Grants;
+                var resolved = Original.Awards.Resolve(session, reward).Grants;
                 if (resolved.Count != 1) throw new AwardResolutionException("Wheel draw must name one displayed prize");
                 var grant = resolved[0];
                 int slot = slots.FindIndex(s => s.Entry == grant.Entry && s.Count == grant.Count);

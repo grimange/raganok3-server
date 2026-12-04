@@ -23,6 +23,7 @@ public static class RoleLifecycleOrder
     // ---- Load (before AccountLoginSelectRoleResp) ----
     public const int LoadPower = 10; // before the first plan dataset: 5007/5025/5026/5067 carry plan power
     public const int LoadCharacter = 20;
+    public const int LoadLegacyPass = 21; // after the starter kit, before other owners read inventory
     public const int LoadCareerSpecial = 30; // before mounts: a leased mount entitles the battle slot
     public const int LoadValhalla = 40;
     public const int LoadMonsterHunt = 50;

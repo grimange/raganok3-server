@@ -20,7 +20,6 @@ public sealed partial class CharacterService : IRoleLifecycle
         builder.OnLoad(RoleLifecycleOrder.LoadCharacter, "CharacterService.Load", async s => { Load(s); await FinishLoadAsync(s); });
         builder.OnLoad(RoleLifecycleOrder.LoadCharacterRefresh, "CharacterService.Refresh", Refresh);
         builder.OnLogin(RoleLifecycleOrder.LoginCharacterSync, "CharacterService.SendLoginSync", SendLoginSyncAsync);
-        builder.OnLogin(RoleLifecycleOrder.LoginCharacterJobExp, "CharacterService.CatchUpJobExp", CatchUpJobExpAsync);
     }
 }
 

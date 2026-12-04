@@ -455,10 +455,11 @@ public sealed partial class CharacterService
         }
         if (p.Level >= MaxLevel)
         {
-            // Past the cap Base EXP feeds the Astral Level (CharacterService.Paragon) instead of being dropped.
+            // Ordinary Base EXP ends at the cap. A registered overflow owner may credit the staged Astral balance.
             long overflow = p.Exp;
             p.Exp = 0;
-            if (overflow > 0) AddParagonExp(p, overflow);
+            if (overflow > 0 && ConvertBaseOverflow != null)
+                (p.ParagonLevel, p.ParagonExp) = ConvertBaseOverflow(p.ParagonLevel, p.ParagonExp, overflow);
         }
         p.JobExp = checked(p.JobExp + jobExp);
         SkipFreeJobLevels(p);

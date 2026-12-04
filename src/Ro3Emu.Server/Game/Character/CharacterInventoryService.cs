@@ -8,6 +8,9 @@ using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Server.Game;
 
+/// <summary>The pack subtypes admitted to the durable sort operation.</summary>
+public delegate bool BagSortAdmission(PackType pack);
+
 /// <summary>
 /// Bag, equipment, item use, exchanges, and economy envelopes extracted from <see cref="CharacterService"/>.
 /// </summary>
@@ -17,6 +20,7 @@ public sealed partial class CharacterInventoryService(
     ItemStore itemStore,
     GameData data,
     SeasonService seasons,
+    BagSortAdmission allowsSort,
     ILogger<CharacterInventoryService> log)
 {
     private const uint RoleBaseInfoSync = CharacterService.RoleBaseInfoSync;

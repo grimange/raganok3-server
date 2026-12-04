@@ -1,6 +1,7 @@
-Load (23)
+Load (24)
   10: PowerService.Load
   20: CharacterService.Load
+  21: StandardCharacterRecovery.BlueCards
   30: CareerSpecialService.Load
   40: ValhallaService.Load
   50: MonsterHuntService.Load
@@ -35,7 +36,7 @@ Login (65)
   100: CareerSpecialService.Login [checkpoint]
   110: TotemService.Sync [checkpoint]
   120: WildAfkService.Login [checkpoint]
-  130: CharacterService.CatchUpJobExp [checkpoint]
+  130: StandardCharacterRecovery.JobExp [checkpoint]
   135: BotSeeder.Seed [checkpoint]
   140: TaskService.Login [checkpoint]
   150: DailyActivityService.Login [checkpoint]

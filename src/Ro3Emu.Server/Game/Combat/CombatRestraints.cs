@@ -5,6 +5,32 @@ using Ro3Emu.Server.Data.Config;
 
 namespace Ro3Emu.Server.Game;
 
+/// <summary>Job Resonance, totem and title rules provided by the standard profile.</summary>
+public interface ICombatRestraints
+{
+    int ResonanceOf(GameSession session);
+    IEnumerable<(long Id, double Value)> ResonanceAttributes(GameSession session);
+    long Apply(GameSession attacker, GameSession target, long damage);
+}
+
+internal sealed class StandardCombatRestraints(GameData data, CharacterService character) : ICombatRestraints
+{
+    private readonly JobResonance _resonance = new(data);
+    private readonly TotemRestraint _totems = new(data);
+    private readonly TitleDamage _titles = new(data);
+
+    public int ResonanceOf(GameSession session) => session.Progress is { } p ? _resonance.ResonanceId(p) : JobResonance.Inactive;
+
+    public IEnumerable<(long Id, double Value)> ResonanceAttributes(GameSession session) => _resonance.Attributes(ResonanceOf(session));
+
+    public long Apply(GameSession attacker, GameSession target, long damage)
+    {
+        if (damage <= 0 || attacker.Progress is not { } a || target.Progress is not { } t) return damage;
+        damage = PlayerRestraints.Apply(_resonance, _totems, a, t, damage);
+        return _titles.Apply(character.TitleOf?.Invoke(attacker) ?? 0, character.TitleOf?.Invoke(target) ?? 0, damage);
+    }
+}
+
 /// <summary>
 /// Job Resonance ("school" in the client code), JobResonanceConfig / JobResonanceActiveConfig /
 /// JobResonanceRestraintConfig, as LC_System_Skill._getActiveSkillSchool (lua :835-955) and

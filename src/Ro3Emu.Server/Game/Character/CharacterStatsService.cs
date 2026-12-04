@@ -11,7 +11,7 @@ using Ro3Emu.Server.Maps;
 namespace Ro3Emu.Server.Game;
 
 public sealed partial class CharacterStatsService(CharacterService character, GameData data, World world,
-    Microsoft.Extensions.Options.IOptions<ServerOptions>? options = null)
+    Microsoft.Extensions.Options.IOptions<ServerOptions>? options = null, IEquipmentFeatureStats? features = null)
 {
     private const uint OnePropertyChange = CharacterService.OnePropertyChange;
     private const uint AoiAttrChange = CharacterService.AoiAttrChange;
@@ -164,8 +164,7 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         raw[Speed] += session.Combat.SpeedBonus;
         if (!raw.ContainsKey(BaseAspd)) raw[BaseAspd] = 100;
 
-        var sheet = EquipmentStunts.ApplyConversions(session, raw, data);
-        if (matchAttributes == null) sheet = EmblemService.ApplyResonanceConversions(session, raw, sheet, data);
+        var sheet = features?.Convert(session, raw, matchAttributes == null) ?? StatCalculator.Compute(raw, data);
         return ApplySpeedOverflow(raw, sheet);
     }
 
@@ -218,94 +217,26 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         var inv = character.Inventory;
         var baseStats = new double[6];
         for (int i = 0; i < 6; i++) baseStats[i] = p.Stats[i];
+        void AddStat(long id, double value)
+        {
+            if (id is >= 1 and <= 6) baseStats[id - 1] += value;
+            else Add(id, value);
+        }
+
         foreach (var item in CharacterInventoryService.Equipped(session))
         {
             if (inv.EquipRow(item.Entry) is not { } equip) continue;
-            foreach (var (id, v) in CharacterInventoryService.BaseAttributes(item, equip).Concat(EquipmentAffixes.Entries(item)))
-            {
-                if (id is >= 1 and <= 6) baseStats[id - 1] += v;
-                else Add(id, v);
-            }
-            // enchant stats are per instance; base stats also feed their derived conversions.
-            foreach (var (enchantId, enchant) in item.Enchantments)
-                foreach (var (id, v) in enchant.Attr.Select(a => (a.Key, (double)a.Value))
-                    .Concat(EnchantService.SkillAttributes(session, enchantId, data).Select(a => (a.Id, a.Value))))
-                {
-                    if (id is >= 1 and <= 6) baseStats[id - 1] += v;
-                    else Add(id, v);
-                }
+            foreach (var (id, value) in CharacterInventoryService.BaseAttributes(item, equip).Concat(EquipmentAffixes.Entries(item)))
+                AddStat(id, value);
+            features?.AddEnchantments(session, item, AddStat);
         }
-        foreach (var (id, value) in EquipmentStunts.FlatAttributes(session, data))
-        {
-            if (id is >= 1 and <= 6) baseStats[id - 1] += value;
-            else Add(id, value);
-        }
-        // Grid levels: StrengthenTable / RefiningTable _kAttr are totals at a level, counted for a
-        // worn grid (inferred; a two-handed weapon wears grid 2 too); resonance (§5) adds the reached
-        // Strengthen/RefiningEffectTable row's _kEffect.
-        foreach (int grid in inv.WornGrids(CharacterInventoryService.Equipped(session)))
-        {
-            var equipRows = new[]
-            {
-                inv.StrengthenRow(grid, session.Profile.EquipLevels.Strength.GetValueOrDefault(grid)),
-                inv.RefineRow(grid, session.Profile.EquipLevels.Refine.GetValueOrDefault(grid))
-            };
-            foreach (var row in equipRows)
-                if (row is { } r)
-                    foreach (var (id, v) in GameData.Pairs(r, "_kAttr")) Add(id, v);
-        }
-        foreach (var table in new[] { "StrengthenEffectTable", "RefiningEffectTable" })
-            if (inv.ResonanceRow(session, table) is { } effect)
-                foreach (var (id, v) in GameData.Pairs(effect, "_kEffect")) Add(id, v);
-        foreach (var card in EquipmentStunts.ActiveCards(session, data))
-        {
-            int tier = (int)(card.Attrs?.GetValueOrDefault(CharacterInventoryService.AttrCardStar) ?? 0);
-            int level = (int)(card.Attrs?.GetValueOrDefault(CharacterInventoryService.AttrCardLevel) ?? 0);
-            if (inv.CardRow(card.Entry, tier) is not { } cardRow) continue;
-            foreach (var (id, v) in GameData.Pairs(cardRow, "_kBasicAttribute"))
-            {
-                if (id is >= 1 and <= 6) baseStats[id - 1] += v;
-                else Add(id, v);
-            }
-            if (data.Row("ItemConfig", card.Entry) is { } itemRow)
-            {
-                long part = GameData.Int(itemRow, "_iCardPart"), quality = GameData.Int(itemRow, "_iQuality");
-                if (inv.CardUpgradeRow(level, part, quality) is { } upgrade)
-                    foreach (var (id, v) in GameData.Pairs(upgrade, "_iAttr"))
-                    {
-                        if (id is >= 1 and <= 6) baseStats[id - 1] += v;
-                        else Add(id, v);
-                    }
-            }
-        }
-        // The active Soul Echo plan contributes raw attributes; applying the shared final-stat
-        // pipeline is inferred because the original server aggregation order is not captured.
-        foreach (var emblem in EmblemService.Worn(session))
-            foreach (var (id, value) in EmblemService.Attributes(emblem, data))
-            {
-                if (id is >= 1 and <= 6) baseStats[id - 1] += value;
-                else Add(id, value);
-            }
-        // LC_SeasonTalent's property overview reads the selected plan's target-level effect once.
-        // Base stats 1..6 must feed conversion below; other attrs enter StatCalculator as raw contributions (inferred).
-        foreach (var (id, value) in character.TalentAttributes?.Invoke(session) ?? [])
-        {
-            if (id is >= 1 and <= 6) baseStats[id - 1] += value;
-            else Add(id, value);
-        }
+        features?.AddBuild(session, AddStat, Add);
+        foreach (var (id, value) in character.TalentAttributes?.Invoke(session) ?? []) AddStat(id, value);
         foreach (var provider in character.ExtraAttributes.Handlers)
-            foreach (var (id, value) in provider(session))
-            {
-                if (id is >= 1 and <= 6) baseStats[id - 1] += value;
-                else Add(id, value);
-            }
-        // (inferred) STR..LUK from a buff count like gear's toward the conversions below (owner's decision 2.11).
+            foreach (var (id, value) in provider(session)) AddStat(id, value);
+        // (inferred) STR..LUK from an active buff feed the ordinary gear conversions.
         foreach (var buff in session.Buffs)
-            foreach (var (id, v) in buff.Changes)
-            {
-                if (id is >= 1 and <= 6) baseStats[id - 1] += v;
-                else Add(id, v);
-            }
+            foreach (var (id, value) in buff.Changes) AddStat(id, value);
         for (int i = 0; i < 6; i++) Add(i + 1, baseStats[i]);
         if (BaseRow(p.Career, p.Level) is { } flat)
             foreach (var (id, v) in GameData.Pairs(flat, "_kAttri")) Add(id, v);

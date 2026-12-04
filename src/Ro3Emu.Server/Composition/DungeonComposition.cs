@@ -37,6 +37,7 @@ internal static class DungeonComposition
     public static void WireDungeon(WebApplication app)
     {
         var dungeons = app.Services.GetRequiredService<DungeonService>();
+        app.Services.GetRequiredService<RewardService>().FieldAutoBattleExp = ValhallaService.FieldExpModifier(app.Services.GetRequiredService<GameData>());
         dungeons.BindSubsystems(
             app.Services.GetRequiredService<RaidTrialsService>(),
             app.Services.GetRequiredService<RealmOfGodsService>(),

@@ -13,7 +13,10 @@ internal static class CharacterComposition
             services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<T>());
 
         services.AddSingleton<CharacterService>();
+        services.AddSingleton<BagSortAdmission>(_ => true);
         services.AddSingleton<CharacterInventoryService>();
+        services.AddSingleton<IEquipmentFeatureStats, EquipmentFeatureStats>();
+        services.AddSingleton<ICombatRestraints, StandardCombatRestraints>();
         services.AddSingleton<CharacterStatsService>();
         services.AddSingleton<SkillService>();
         services.AddSingleton<FunctionService>();
@@ -60,6 +63,8 @@ internal static class CharacterComposition
         services.AddSingleton<PetFollowerService>();
         services.AddSingleton<PetService>();
 
+        services.AddSingleton<StandardCharacterRecovery>();
+        AddLifecycle<StandardCharacterRecovery>();
         AddLifecycle<CharacterService>();
         AddLifecycle<SkillService>();
         AddLifecycle<FunctionService>();
@@ -107,7 +112,11 @@ internal static class CharacterComposition
 
     public static void WireCharacterHooks(WebApplication app)
     {
-        app.Services.GetRequiredService<RewardService>();
+        var recovery = app.Services.GetRequiredService<StandardCharacterRecovery>();
+        var character = app.Services.GetRequiredService<CharacterService>();
+        character.RestoreLegacyExpiry = recovery.MigrateAcquireTimeBoundItems;
+        character.SettleRankEntitlement = recovery.PayJobExpCatchUpAsync;
+        app.Services.GetRequiredService<RewardService>().ActiveDropQuest = TaskService.IsActive;
         app.Services.GetRequiredService<TaskService>().BindDomains(app.Services.GetRequiredService<TaskDomainService>()); // hooks kills / level / job changes
     }
 

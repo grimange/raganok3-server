@@ -52,6 +52,7 @@ public sealed partial class ParagonService
     {
         this._data = data; this._character = character; this._functions = functions; this._roles = roles;
         this._options = options.Value;
+        character.ConvertBaseOverflow = ConvertOverflow;
         character.ExtraAttributes.Subscribe(Attributes);
         character.StateChanged.Subscribe(s => _ = SyncIfOpenAsync(s));
         character.AstralChanged.Subscribe(s => _ = SyncIfOpenAsync(s));
@@ -105,7 +106,7 @@ public sealed partial class ParagonService
         var info = new DBParagonLevel
         {
             Lv = Math.Max(1, p.ParagonLevel), Exp = p.ParagonExp, LeftPoints = LeftPoints(p, stored),
-            LvPower = (int)Power(s, stored), ExtraAdd = _character.ParagonExpBonus(Math.Max(1, p.ParagonLevel)),
+            LvPower = (int)Power(s, stored), ExtraAdd = ParagonExpBonus(Math.Max(1, p.ParagonLevel)),
         };
         // The reset-all refund walks the map in key order and stops at the first gap (inferred: ids 28/33/35/37 do not
         // exist), so the gaps up to the highest node travel as empty entries too.
@@ -140,7 +141,7 @@ public sealed partial class ParagonService
     }
 
     private long LeftPoints(RoleProgress p, DBParagonLevel state) =>
-        _character.ParagonPointsEarned(Math.Max(1, p.ParagonLevel)) - state.Runegroup.Values.Sum(r => (long)r.Points);
+        ParagonPointsEarned(Math.Max(1, p.ParagonLevel)) - state.Runegroup.Values.Sum(r => (long)r.Points);
 
     private long Power(GameSession s, DBParagonLevel state)
     {
@@ -366,7 +367,7 @@ public sealed partial class ParagonService
     {
         if (a.Length >= 2 && a[0] is "exp" or "level" && long.TryParse(a[1], out long n))
         {
-            string reply = a[0] == "exp" ? await _character.AddExpAsync(s, n, 0) : await _character.SetParagonLevelAsync(s, (int)n);
+            string reply = a[0] == "exp" ? await _character.AddExpAsync(s, n, 0) : await SetParagonLevelAsync(s, (int)n);
             await SyncIfOpenAsync(s);
             await GmCommands.ReplyAsync(s, reply);
             return;

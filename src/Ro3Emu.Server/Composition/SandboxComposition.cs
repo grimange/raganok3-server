@@ -24,13 +24,13 @@ internal static class SandboxComposition
         services.AddSingleton<TeamService>();
         Role<DailyActivityService>();
         services.AddSingleton<ICombatRule>(sp => sp.GetRequiredService<TeamService>());
+        services.AddSingleton<BagSortAdmission>(pack => pack == Romsg.PackType.Item);
         services.AddSingleton<CharacterInventoryService>();
         services.AddSingleton<CharacterStatsService>();
         services.AddSingleton<KillBagSync>();
         services.AddSingleton<PassiveSkills>();
         services.AddSingleton<StealthEffects>();
         services.AddSingleton<RewardService>();
-        services.AddSingleton<AwardService>();
         services.AddSingleton<SeasonService>();
         services.AddSingleton<TestingSwitches>();
         services.AddSingleton<ActivityClock>();

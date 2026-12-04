@@ -32,7 +32,7 @@ CharacterService.ExpCredited (1)
   CheatMonitor.ExpGained
 CharacterService.ExtraAttributes (12)
   CombatService.PassiveAttributes
-  CombatService.ResonanceAttributes
+  StandardCombatRestraints.ResonanceAttributes
   MountService.Attributes
   LifeJobService.FoodAttributes
   GuildTechService.Attributes

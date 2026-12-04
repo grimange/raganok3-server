@@ -43,6 +43,13 @@ public sealed partial class ValhallaService
     private int CoinItem => (int)(Data.Config.PublicParams.Of(_data).HeroSpiritItemId ?? 2000001);
     private int ExpPerCoin => Math.Max(1, (int)(Data.Config.PublicParams.Of(_data).HeroSpiritItemExp ?? 2));
 
+    internal static Func<GameSession, long, long> FieldExpModifier(GameData data)
+    {
+        var rates = FieldExpBonuses(data);
+        return (session, exp) => session.Instances.OdinStatue is { CurLv: > 0 } statue
+            ? exp + exp * rates.GetValueOrDefault(statue.CurLv) / 10000 : exp;
+    }
+
     // HeroicSpiritLevelConfig._kAttributes gives each level's increment in ten-thousandths.
     internal static Dictionary<long, long> FieldExpBonuses(GameData data)
     {

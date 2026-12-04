@@ -297,6 +297,11 @@ public sealed partial class CharacterInventoryService
     /// <summary>31301 sort: items of the pack ordered by ItemConfig._iSort then id; the reply must echo the request.</summary>
     public async Task SortAsync(GameSession session, ArrangeItemReq req)
     {
+        if (!allowsSort(req.PackType))
+        {
+            await session.SendGameAsync(PackItems, new ArrangeItemRes { Result = ErrorCodes.FeatureUnavailable, Req = req });
+            return;
+        }
         using var _ = await LockAsync(session);
         int pack = (int)req.PackType;
         var staged = session.Items.Select(i => i.Clone()).ToList();

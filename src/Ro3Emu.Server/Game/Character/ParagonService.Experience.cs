@@ -1,5 +1,3 @@
-using Ro3Emu.Server.Accounts;
-using Ro3Emu.Server.Data;
 using Ro3Emu.Server.Data.Config;
 
 namespace Ro3Emu.Server.Game;
@@ -13,19 +11,19 @@ namespace Ro3Emu.Server.Game;
 /// the highest without a row, as Lua_CFG_PatronWordLvConfig falls back): the first listed gap at or above the role's
 /// gives its _iPursueExpAdditionPercent, per million (5015 extraAdd, shown by the role tips as extraAdd / 10000 %).
 /// </summary>
-public sealed partial class CharacterService
+public sealed partial class ParagonService
 {
     private (long[] Gaps, long[] Bonus)? _paragonPursue;
 
-    private static long ParagonNeed(GameData data, int level) =>
-        data.Row("PatronLevelConfig", level) is { } row ? new PatronLevelConfig(row).PatronExp : 0;
+    private long ParagonNeed(int level) =>
+        _data.Row("PatronLevelConfig", level) is { } row ? new PatronLevelConfig(row).PatronExp : 0;
 
     /// <summary>The Astral points of the levels reached: PatronLevelConfig _iStatusPoint of levels 1..<paramref name="level"/>.</summary>
     internal long ParagonPointsEarned(int level)
     {
         long points = 0;
         for (int l = 1; l <= level; l++)
-            if (data.Row("PatronLevelConfig", l) is { } row) points += new PatronLevelConfig(row).StatusPoint;
+            if (_data.Row("PatronLevelConfig", l) is { } row) points += new PatronLevelConfig(row).StatusPoint;
         return points;
     }
 
@@ -40,7 +38,7 @@ public sealed partial class CharacterService
 
     private (long[] Gaps, long[] Bonus) BuildParagonPursue()
     {
-        var rows = data.Table("PatronExpAddConfig").Values
+        var rows = _data.Table("PatronExpAddConfig").Values
             .Select(r => new PatronExpAddConfig(r)).Select(r => (Gap: r.BaseLvGap, Bonus: r.PursueExpAdditionPercent))
             .OrderBy(r => r.Gap).ToArray();
         return ([.. rows.Select(r => r.Gap)], [.. rows.Select(r => r.Bonus)]);
@@ -48,8 +46,8 @@ public sealed partial class CharacterService
 
     private int ServerParagonLevel()
     {
-        int day = ServerDay?.Invoke() ?? 1, highest = 0, today = 0;
-        foreach (var row in data.Table("PatronWordLvConfig").Values)
+        int day = _character.ServerDay?.Invoke() ?? 1, highest = 0, today = 0;
+        foreach (var row in _data.Table("PatronWordLvConfig").Values)
         {
             var world = new PatronWordLvConfig(row);
             int level = (int)world.ServerPatronLv;
@@ -60,30 +58,30 @@ public sealed partial class CharacterService
     }
 
     /// <summary>Base EXP left over at the level cap becomes Astral EXP (see the summary).</summary>
-    private void AddParagonExp(RoleProgress p, long exp)
+    private (int Level, long Exp) ConvertOverflow(int previousLevel, long previousExp, long exp)
     {
-        int level = Math.Max(1, p.ParagonLevel);
+        int level = Math.Max(1, previousLevel);
         long bonus = ParagonExpBonus(level);
         exp = checked(exp + exp * bonus / 1_000_000);
-        p.ParagonExp = checked(p.ParagonExp + exp);
-        for (long need; (need = ParagonNeed(data, level)) > 0 && p.ParagonExp >= need;)
+        long total = checked(previousExp + exp);
+        for (long need; (need = ParagonNeed(level)) > 0 && total >= need;)
         {
-            p.ParagonExp -= need;
+            total -= need;
             level++;
         }
-        p.ParagonLevel = level;
+        return (level, total);
     }
 
     /// <summary>GM: sets the Astral Level (its EXP restarts at 0).</summary>
-    public async Task<string> SetParagonLevelAsync(GameSession session, int level)
+    private async Task<string> SetParagonLevelAsync(GameSession session, int level)
     {
-        using var _ = await LockAsync(session);
-        var p = CloneProgress(session.Progress!);
-        int max = data.Table("PatronLevelConfig").Values.Select(r => (int)new PatronLevelConfig(r).PatronLv).DefaultIfEmpty(1).Max();
+        using var _ = await CharacterService.LockAsync(session);
+        var p = CharacterService.CloneProgress(session.Progress!);
+        int max = _data.Table("PatronLevelConfig").Values.Select(r => (int)new PatronLevelConfig(r).PatronLv).DefaultIfEmpty(1).Max();
         p.ParagonLevel = Math.Clamp(level, 1, max);
         p.ParagonExp = 0;
-        await CommitCharacterAsync(session, "gm-paragon", progress: p);
-        foreach (var handler in StateChanged.Handlers) handler(session);
+        await _character.CommitCharacterAsync(session, "gm-paragon", progress: p);
+        foreach (var handler in _character.StateChanged.Handlers) handler(session);
         return $"Astral Level {p.ParagonLevel}.";
     }
 }

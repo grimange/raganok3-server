@@ -18,6 +18,7 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed class RewardService
 {
+    internal Func<GameSession, List<(int Entry, int Count)>, List<(int Entry, int Count)>>? ModifyKillDrops { get; set; }
     internal ExplorationNoteDrops? ExplorationNotes { get; set; }
     internal Func<GameSession, MonsterUnit, bool>? IsFieldAutoBattle { get; set; }
     internal Func<GameSession, Task>? SyncExplorationRestriction { get; set; }
@@ -28,11 +29,11 @@ public sealed class RewardService
     private readonly CharacterService _character;
     private readonly TeamService _teams;
     private readonly GameData _data;
-    private readonly bool _storyOptional;
+    internal Func<GameSession, long, bool>? ActiveDropQuest { get; set; }
+    internal Func<GameSession, long, long>? FieldAutoBattleExp { get; set; }
     private readonly ILogger<RewardService> _log;
     private Random _random = new();
     private Dictionary<int, long>? _expCorrection;
-    private readonly Dictionary<long, long> _statueFieldExp;
     private readonly DropAttenuation _attenuation;
     private readonly FieldExpRule[] _configuredFieldExp; // Ro3Emu:FieldExpRates (inferred), empty unless an operator set it
     private volatile FieldExpRule[] _fieldExp; // the rules in force: the configured ones until a GM changes them
@@ -56,9 +57,7 @@ public sealed class RewardService
         GameLoop? loop = null, Microsoft.Extensions.Options.IOptions<ServerOptions>? options = null)
     {
         _fieldExp = _configuredFieldExp = FieldExpRates.Valid(options?.Value);
-        _statueFieldExp = ValhallaService.FieldExpBonuses(data);
         _loop = loop;
-        _storyOptional = options?.Value.StoryOptionalSpawnScene > 0;
         _partyShare = options?.Value.PartyExpShare is { Enabled: true } share ? share : null;
         this._character = character;
         this._teams = teams;
@@ -130,7 +129,7 @@ public sealed class RewardService
                 bool fieldAutoBattle = IsFieldAutoBattle?.Invoke(player, monster) == true;
                 var (drops, baseExp, jobExp, shares) = ResolveKillWithParty(player, monster, bonus, fieldAutoBattle);
                 // An advanced pass raises a currency's drops (PassPrivileges.CopperEffAdd).
-                drops = PassPrivileges.BoostDrops(_data, player, drops);
+                drops = ModifyKillDrops?.Invoke(player, drops) ?? drops;
                 outcome = new KillOutcome
                 {
                     Role = role, Items = drops, BaseExp = baseExp, JobExp = jobExp, Shares = shares,
@@ -256,9 +255,7 @@ public sealed class RewardService
         long level = who.Progress!.Level;
         exp = Math.Max(1, exp * Correction((int)Math.Clamp(level - monster.Template.Level, -200, 200)) / 10000);
         exp = ScaleFieldExp(monster.Template.NpcId, level, exp);
-        if (fieldAutoBattle && who.Instances.OdinStatue is { CurLv: > 0 } statue)
-            exp += exp * _statueFieldExp.GetValueOrDefault(statue.CurLv) / 10000;
-        return exp;
+        return fieldAutoBattle && FieldAutoBattleExp != null ? FieldAutoBattleExp(who, exp) : exp;
     }
 
     /// <summary>The killer's Base EXP: its own factors, then the BaseExpAddConfig catch-up below the server level
@@ -464,7 +461,7 @@ public sealed class RewardService
     private void RollPools(JsonElement row, GameSession player, List<(int, int)> drops, int monsterLevel, int rate = 10000)
     {
         foreach (long poolId in DropPools(row))
-            RollPool(poolId, player.Progress!, drops, null, monsterLevel, quest => !_storyOptional && TaskService.IsActive(player, quest), rate);
+            RollPool(poolId, player.Progress!, drops, null, monsterLevel, quest => ActiveDropQuest?.Invoke(player, quest) == true, rate);
     }
 
     private void RollPool(long poolId, GameSession player, List<(int, int)> drops, List<(int Entry, int Count, int Bind)>? bound = null)

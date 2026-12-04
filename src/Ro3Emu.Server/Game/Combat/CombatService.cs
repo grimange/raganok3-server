@@ -510,11 +510,15 @@ public sealed partial class CombatService : IGameTicker
     /// <summary>World-core applies a paid World Tree skill through the same claim and dungeon quota owner.</summary>
     public Func<GameSession, GameSession, JsonElement, Task<bool>>? ReviveItemSkill { get; set; }
 
+    private readonly ICombatRestraints? _restraints;
+    public int ResonanceOf(GameSession session) => _restraints?.ResonanceOf(session) ?? JobResonance.Inactive;
+
     public CombatService(World world, MonsterService monsters, CharacterService character, SkillService skills, SceneService scene, BuffService buffs,
         WorldData worldData, SessionRegistry sessions, GameData data, GameLoop loop, ILogger<CombatService> log,
-        IOptions<ServerOptions> options)
+        IOptions<ServerOptions> options, ICombatRestraints? restraints = null)
     {
         this._options = options.Value;
+        _restraints = restraints;
         this._world = world;
         this._monsters = monsters;
         this._character = character;
@@ -536,7 +540,7 @@ public sealed partial class CombatService : IGameTicker
         scene.Leaving.Subscribe(ClearSkillsAsync, order: SceneService.LeaveOrderCombat);
         scene.Leaving.Subscribe(buffs.ClearOnSceneAsync, order: SceneService.LeaveOrderCombat);
         character.ExtraAttributes.Subscribe(PassiveAttributes);
-        character.ExtraAttributes.Subscribe(ResonanceAttributes); // Job Resonance stats (CombatService.Restraint)
+        if (restraints != null) character.ExtraAttributes.Subscribe(restraints.ResonanceAttributes);
         world.UnitRemoved.Add(unit => { if (unit is MonsterUnit m) _fightingMonsters.Remove(m); return Task.CompletedTask; });
         skills.Learned.Subscribe(character.RefreshStatsAsync);
         buffs.Changed.Subscribe(skills.RefreshFollowUpsAsync);

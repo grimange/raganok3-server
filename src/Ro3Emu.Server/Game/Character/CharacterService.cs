@@ -79,6 +79,10 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal CharacterInventoryService Inventory => _inventory;
     internal void BindSubsystems(CharacterInventoryService inventory, CharacterStatsService stats) { _inventory = inventory; _stats = stats; }
 
+    internal Action<GameSession>? RestoreLegacyExpiry { get; set; }
+    internal Func<GameSession, Task>? SettleRankEntitlement { get; set; }
+    internal Func<int, long, long, (int Level, long Exp)>? ConvertBaseOverflow { get; set; }
+
     internal Func<long>? WorkSerial { get; set; }
     internal Func<long>? TickSerial { get; set; }
     public Func<GameSession, long>? TitleOf { get; set; }

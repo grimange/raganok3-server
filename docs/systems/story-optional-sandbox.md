@@ -70,9 +70,36 @@ authority to project, update or settle that record.
 | Protocol and projections | Session, movement, allowed skills and bag, guide reports, task/function wire projections | Game and micro gates enforce the profile. Shared cast, revive, guide and NPC messages route to their ordinary owners. Original interceptors, dialogue, decomposition, activity claims and GM/gift endpoints are excluded. | Send admitted and closed messages on loopback, inspect 5027/5055/5056 and compare standard enrollment and gates. |
 | Persistent combat effects | Effects earned during sandbox play that satisfy shared logout rules | Legacy offline buffs lack a granting-feature identity. The sandbox preserves that field, restores only its own checkpoint and merges new effects at logout. Standard retains its original restore path. | Seed a legacy timed effect, grant a new one in play, restart and compare active effects and original stored data. |
 
-The profile applies CRF rules at server entry points. Catalogue data and stored history remain
-available for inspection. New content producers need an explicit desktop registration or a rule
-at the shared producer that creates their actors, effects or rewards.
+### Operations inside shared services
+
+| Operation and trigger | Sandbox owner and observable effect | Standard owner or exclusion |
+|---|---|---|
+| First eligible selection | `CharacterService.FinishLoadAsync` commits the starter kit, currency and marker together. Later selections preserve it. | Same kit. The next ordered load step belongs to `StandardCharacterRecovery`, which exchanges historical Battle Pass vouchers for rolled cards and records the conversion. Only standard registers that step and the original award resolver. |
+| Load existing gear, plans and bag | Character and inventory services split legacy equipment stacks into individual instances, retain the quantity and existing attributes, fill missing ordinary appraisal/affixes, repair pack placement, and remove ineligible gear from the worn set and plan. | Same integrity rules. Only standard can initialize a missing historical time-bound expiry. Desktop preserves the old timestamp. |
+| Login or rank change with historical Job EXP debt | The desktop omits both the login settlement and the rank-change callback. Existing marker bytes survive, and a missing marker stays missing. | `StandardCharacterRecovery` computes or settles debt using the existing award keys and markers. Stored Job EXP has no per-grant provenance. Neither profile needs to infer which part of an old balance was earned to award today's kill. |
+| Gain Base and Job EXP | `CharacterService.ApplyExp` stages ordinary progression and caps Base EXP. Earned Job EXP follows its own rank rules. Historical Astral level and EXP pass through the transaction intact. | `ParagonService` alone supplies the conversion from the old Astral pair and Base overflow to the new pair. The result commits in the original reward transaction. |
+| Field kill, loot and post-commit notifications | `RewardService` stages ordinary drops and XP, with ordinary level, field and party factors when applicable. Inventory, progress and the kill receipt commit together. Notifications follow that commit. | Standard wires pass-enhanced drops, quest-drop eligibility, Valhalla auto-battle EXP and Bonus Time. Card first-sight and auto-decomposition have no desktop callback. |
+| Compute attack, defense, HP and other combat properties | `CharacterStatsService` includes ordinary worn attributes, rolled affixes, career attributes, ordinary passives, buffs and the shared stat calculation. | Only standard registers `IEquipmentFeatureStats` for enchants, stunts, socketed cards, strengthen/refine bonuses and Soul Echo. `ICombatRestraints` owns Job Resonance stats and the original PvP counters. Saved equipment fields survive desktop stat refresh. Card-granted skills require the standard card producer. |
+| Skill selection and loadout edits | `SkillService` reconciles ordinary career skills and persists plan switches, names, validated allocations and queues. The paired protocol test reloads the selected plan after restart and compares the stored bytes before and after refusals for an unknown group. Learn notifications can refresh career capacity. | Pet/mount wheel entries and card-granted skills require their respective original providers. The desktop has no progression route for these features. |
+| Arrange inventory | `BagSortAdmission` admits only `PackType.Item`. The sort may change basic-bag sort indices. Every other pack value returns `FeatureUnavailable` with the requested subtype before staging any change. | Standard retains its existing pack selection. The desktop gate also excludes item-use, decomposition, cart transfer and feature-specific requests. |
+| Warm reconnect and role switch | Gate rebind restores the attached session and replays the scene. Switch uses the ordinary leave/selection lifecycle. | The standard all-assets follow-up (1023) lies outside desktop protocol admission and returns `FeatureUnavailable`. The standard host serves the replay. |
+
+The desktop protocol has 26 game requests. Thirteen cover heartbeat, role creation/selection/switch/logout, SDK and
+main-UI reports, scene acknowledgement, settings, walking, facing and the two guide reports. Four handle cast, lock,
+interrupt and revive. Four handle skill plans and queues. One handles qualified bag sorting. Four handle teleport,
+NPC interaction and map lines. Micro admission comprises `verifySdk`, `getRoleInfo`, gate `bind`, `unbind`,
+`refreshAuth` and cluster recommendation. The protocol regression enumerates server message constants and micro pairs.
+
+The lifecycle snapshot names all 12 desktop owners and their ordered contributions: four load steps, ten login steps,
+three move steps and seven leave steps. The hook snapshot names the subscribers to the exposed gameplay hooks on
+the registered services, including those with zero subscribers. The fixed 14 tickers are supplemented by public
+map instances and their rebalancer. Startup recovery, dynamic world population, queued rewards, deferred saves
+and presentation are covered by the activation matrix above.
+
+When adding an operation, identify its producer and the fields, actors, receipts or packets it can change. A new
+producer inside a shared service requires the same ownership review as a newly registered module. The source checks
+cover the reviewed character-load calls, progression writes, original recovery methods and feature bindings. The
+profile tests pin lifecycle and hook order and exercise durable effects on independently seeded hosts.
 
 ## Reproduce the server qualification
 

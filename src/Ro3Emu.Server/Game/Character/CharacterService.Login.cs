@@ -43,7 +43,7 @@ public sealed partial class CharacterService
         LoadStatPlans(session);
         MigrateEquipmentInstances(session);
         MigrateBagPacks(session);
-        MigrateAcquireTimeBoundItems(session);
+        RestoreLegacyExpiry?.Invoke(session);
         session.Profile.EquipLevels = roles.LoadEquipLevels(role.Id) is { } levels ? System.Text.Json.JsonSerializer.Deserialize<EquipLevels>(levels) ?? new() : new();
         LoadEquipmentPlans(session);
         UnequipUnwearable(session);
@@ -99,50 +99,6 @@ public sealed partial class CharacterService
             foreach (var (entry, count) in gained) foreach (var handler in ItemGained.Handlers) handler(session, entry, count);
             Refresh(session);
         }
-        await MigrateBlueCardPlaceholdersAsync(session);
-    }
-
-    /// <summary>
-    /// (inferred) Characters that claimed BattlePass level 27 before AwardService replaced placeholder 1255010
-    /// ("Blue Cards") keep an unusable, undiscardable item in inventory. Swap every stack for rolled Blue Cards from
-    /// DropGroupConfig 203000 at login, before 5009 bag sync and 5057 card library reconciliation.
-    /// </summary>
-    private async Task MigrateBlueCardPlaceholdersAsync(GameSession session)
-    {
-        if (session.Role is not { } role || session.Progress is not { } progress) return;
-        var placeholders = session.Items.Where(i => i.Entry == AwardService.BlueCardPlaceholderItemId && i.Stack > 0).ToList();
-        if (placeholders.Count == 0) return;
-        int total = checked((int)placeholders.Sum(i => (long)i.Stack));
-        if (!new AwardService(data).TryRollBlueCards(progress, total, out var rolled)) return;
-
-        var before = session.Items.Select(i => i.Clone()).ToList();
-        var staged = session.Items.Where(i => i.Entry != AwardService.BlueCardPlaceholderItemId || i.Stack <= 0)
-            .Select(i => i.Clone()).ToList();
-        var gained = new List<(int Entry, int Count)>();
-        var original = session.Items;
-        session.Items = staged;
-        try
-        {
-            foreach (var grant in rolled)
-            {
-                AddItemCore(session, grant.Entry, grant.Count, out bool currency, persist: false, notifyItemGained: false, bind: grant.BindType);
-                if (!currency) gained.Add((grant.Entry, grant.Count));
-            }
-        }
-        finally { session.Items = original; }
-
-        var tx = roles.NewTransaction();
-        int receipt = tx.ItemDelta(role.Id, before, staged);
-        tx.WithEconomy(FamilyEconomy(session, BlueCardMigrationEconomyKind,
-            [(AwardService.BlueCardPlaceholderItemId, total)], gained,
-            new { Operation = "blue-card-migration", Replaced = total, Grants = gained }));
-        await roles.CommitAsync(tx, "character/blue-card-migration", receipts =>
-        {
-            var guids = (long[])receipts[receipt]!;
-            for (int i = 0; i < staged.Count; i++) staged[i].Guid = guids[i];
-            session.Items = staged;
-        });
-        foreach (var (entry, count) in gained) foreach (var handler in ItemGained.Handlers) handler(session, entry, count);
     }
 
     /// <summary>
@@ -222,28 +178,6 @@ public sealed partial class CharacterService
         var receipts = roles.Commit(builder, "character/equipment-migration");
         for (int i = 0; i < additions.Count; i++) additions[i].Guid = ((long[])receipts[inserted[i]]!)[0];
         session.Items = [.. session.Items.Select(i => replacements.GetValueOrDefault(i.Guid, i)), .. additions];
-    }
-
-    /// <summary>
-    /// (inferred) An _iTimeBoundEnum 1 instance obtained while the end was not stored has none, and the client shows it as
-    /// expired (AcquireExpiry). It was never usable, so it gets one full duration from this login; the stored end makes
-    /// this happen once.
-    /// </summary>
-    private void MigrateAcquireTimeBoundItems(GameSession session)
-    {
-        var stamped = new Dictionary<long, InvItem>();
-        foreach (var old in session.Items.Where(i => i.BindExpire == 0))
-            if (AcquireExpiry(old.Entry) is var end and not 0)
-            {
-                var item = old.Clone();
-                item.BindExpire = end;
-                stamped[item.Guid] = item;
-            }
-        if (stamped.Count == 0) return;
-        var builder = roles.NewTransaction();
-        foreach (var item in stamped.Values) builder.ItemUpdate(item);
-        roles.Commit(builder, "character/time-bound-migration");
-        session.Items = [.. session.Items.Select(i => stamped.GetValueOrDefault(i.Guid, i))];
     }
 
     /// <summary>Full syncs of the role datasets, after role select (5066 must precede 5009: currency merges into it).</summary>

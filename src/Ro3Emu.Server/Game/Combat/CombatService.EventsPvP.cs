@@ -220,7 +220,7 @@ public sealed partial class CombatService
         damage = GuardianPetRules.DirectDamage(row, damage);
         damage = PetCombatService.GuardianOutgoingDamage(source, row, damage);
         damage = PetCombat.GuardianControlledDamage(source, PetCombat.GuardianControlTarget(target), damage);
-        if (result != DamageHitResult.Miss) damage = ApplyPlayerRestraints(source, target, damage);
+        if (result != DamageHitResult.Miss && _restraints != null) damage = _restraints.Apply(source, target, damage);
         return row.TryGetField("_ro3GuardianFixedHit", out var fixedValue)
             ? (fixedValue.GetInt64(), DamageHitResult.Normal) : (damage, result);
     }

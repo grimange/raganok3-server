@@ -13,9 +13,9 @@ public sealed partial class CharacterService
 {
     // ---- level, exp, stat points ----
 
-    private int MaxJobLevel(int career) => (int)(JobLvRow(career, 1) is { } row ? GameData.Int(row, "_iMaxJobLv") : 10);
+    internal int MaxJobLevel(int career) => (int)(JobLvRow(career, 1) is { } row ? GameData.Int(row, "_iMaxJobLv") : 10);
 
-    private int JobRank(int career) => (int)(data.Row("JobConfig", career) is { } job ? Math.Max(1, GameData.Int(job, "_iJobRank")) : 1);
+    internal int JobRank(int career) => (int)(data.Row("JobConfig", career) is { } job ? Math.Max(1, GameData.Int(job, "_iJobRank")) : 1);
 
     private JsonElement? JobLvRow(int career, int jobLevel) => data.Row("JobLvConfig", JobRank(career) * 100L + jobLevel);
 
@@ -276,7 +276,7 @@ public sealed partial class CharacterService
             if (error != 0) return;
             await PublishJobAsync(session);
         }
-        await PayJobExpCatchUpAsync(session);
+        if (SettleRankEntitlement != null) await SettleRankEntitlement(session);
         foreach (var handler in ProgressHandlers.Handlers) await handler(session);
         foreach (var handler in JobChanged.Handlers) await handler(session);
     }
@@ -312,7 +312,7 @@ public sealed partial class CharacterService
             await session.SendGameAsync(PlayerTransformJob, new PlayerTransformJobResp { Result = 0, JobId = career });
             await PublishJobAsync(session);
         }
-        await PayJobExpCatchUpAsync(session);
+        if (SettleRankEntitlement != null) await SettleRankEntitlement(session);
         foreach (var handler in ProgressHandlers.Handlers) await handler(session);
         foreach (var handler in JobChanged.Handlers) await handler(session);
         return $"Job {career} {data.TextOf(data.Row("JobConfig", career)!.Value, "_iName")}".TrimEnd();

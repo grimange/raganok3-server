@@ -21,9 +21,14 @@ public sealed class HookOrderTests
     public async Task HookSubscriberOrderMatchesSnapshot()
     {
         await using var server = await TestServer.StartSyntheticAsync();
-        var actual = CaptureOrder(server.App.Services);
+        AssertRegisteredOrder(server.App.Services, sandbox: false);
+    }
 
-        string file = Path.Combine(ClientData.RepoRoot, "tests", "Ro3Emu.Tests", "Snapshots", "hook-order.txt");
+    internal static void AssertRegisteredOrder(IServiceProvider services, bool sandbox)
+    {
+        var actual = CaptureOrder(services, sandbox);
+        string filename = sandbox ? "sandbox-hook-order.txt" : "hook-order.txt";
+        string file = Path.Combine(ClientData.RepoRoot, "tests", "Ro3Emu.Tests", "Snapshots", filename);
         if (Environment.GetEnvironmentVariable("RO3EMU_UPDATE_SNAPSHOTS") == "1")
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -39,11 +44,11 @@ public sealed class HookOrderTests
         if (!expected.SequenceEqual(actual, StringComparer.Ordinal))
         {
             string diff = FirstDiff(expected, actual);
-            Assert.Fail("Hook subscriber order changed relative to Snapshots/hook-order.txt.\n" + diff);
+            Assert.Fail($"Hook subscriber order changed relative to Snapshots/{filename}.\n" + diff);
         }
     }
 
-    private static List<string> CaptureOrder(IServiceProvider services)
+    private static List<string> CaptureOrder(IServiceProvider services, bool sandbox)
     {
         var hookTypes = typeof(ServerHost).Assembly.GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract && !t.IsGenericTypeDefinition
@@ -63,6 +68,7 @@ public sealed class HookOrderTests
         foreach (var (type, members) in hookTypes)
         {
             object? instance = services.GetService(type);
+            if (sandbox && instance == null) continue;
             Assert.True(instance != null, $"Hook owner {type.FullName} was not resolved from IServiceProvider.");
 
             foreach (var member in members)

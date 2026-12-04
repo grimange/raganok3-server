@@ -137,8 +137,21 @@ public sealed partial class StoryOptionalSandboxTests
         await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), CreateFakeClock());
         var registrations = host.Service<IServiceProviderIsService>();
         foreach (var type in new[] { typeof(GatheringService), typeof(WildAfkService), typeof(FlyingDragonService), typeof(MvpService),
-            typeof(DungeonService), typeof(AuctionService), typeof(GuildService), typeof(SeasonTalentService) })
+            typeof(DungeonService), typeof(AuctionService), typeof(GuildService), typeof(SeasonTalentService), typeof(StandardCharacterRecovery),
+            typeof(AwardService), typeof(TaskService.QuestServices), typeof(IEquipmentFeatureStats), typeof(ParagonService), typeof(ActivityPassService),
+            typeof(CardEffects), typeof(ResonancePassives), typeof(EmblemService), typeof(ICombatRestraints) })
             Assert.Equal(!sandbox, registrations.IsService(type));
+        var character = host.Service<CharacterService>();
+        var rewards = host.Service<RewardService>();
+        Assert.Equal(!sandbox, character.RestoreLegacyExpiry != null);
+        Assert.Equal(!sandbox, character.SettleRankEntitlement != null);
+        Assert.Equal(!sandbox, character.ConvertBaseOverflow != null);
+        Assert.Equal(!sandbox, character.AutoDecomposeReturns != null);
+        Assert.Equal(!sandbox, character.StageFirstCardSight != null);
+        Assert.Equal(!sandbox, rewards.ModifyKillDrops != null);
+        Assert.Equal(!sandbox, rewards.FieldAutoBattleExp != null);
+        Assert.Equal(!sandbox, rewards.ActiveDropQuest != null);
+        Assert.Equal(!sandbox, rewards.QualifiesForBonus != null);
         Assert.Equal(!sandbox, host.App.Services.GetServices<IStartupInitializer>().Any());
         if (sandbox)
         {
@@ -146,6 +159,10 @@ public sealed partial class StoryOptionalSandboxTests
                 typeof(Server.Game.Persistence.SettingsPersistence), typeof(CombatService), typeof(BuffService),
                 typeof(CharacterService), typeof(FunctionService), typeof(GuideService), typeof(SkillService), typeof(TaskService), typeof(DailyActivityService)];
             Assert.Equal(allowed.OrderBy(type => type.FullName), host.App.Services.GetServices<IRoleLifecycle>().Select(owner => owner.GetType()).OrderBy(type => type.FullName));
+            var expected = File.ReadAllLines(Path.Combine(ClientData.RepoRoot, "tests", "Ro3Emu.Tests", "Snapshots", "sandbox-role-lifecycle-order.txt"));
+            Assert.Equal(expected, host.Service<RoleSystems>().DescribeOrder());
+            await host.OnLoopAsync(() => AssertDesktopTickers(host.Loop));
+            HookOrderTests.AssertRegisteredOrder(host.App.Services, sandbox: true);
         }
         long role;
         await using (var initial = await host.InWorldAsync("Recovery"))
