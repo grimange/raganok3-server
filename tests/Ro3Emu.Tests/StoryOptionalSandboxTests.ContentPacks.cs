@@ -54,7 +54,9 @@ public sealed partial class StoryOptionalSandboxTests
     private static async Task AssertRefusedPackRequests(TestServer host, BotClient player, WorldNpc npc, NpcInteractionReq request)
     {
         long monster = await host.OnLoopAsync(() => Task.FromResult(PackMonster(host, RuntimeMapKey.Public(Field)).Uid));
-        await AssertNpcReply(player, new NpcInteractionReq { NpcUid = monster, InteractionId = TrailInput }, ErrorCodes.NpcMissing);
+        var wrongActor = request.Clone();
+        wrongActor.NpcUid = monster;
+        await AssertNpcReply(player, wrongActor, ErrorCodes.NpcMissing);
         var wrongAction = request.Clone();
         wrongAction.InteractionId = 9;
         await AssertNpcReply(player, wrongAction, ErrorCodes.NpcParameter);
@@ -200,13 +202,13 @@ public sealed partial class StoryOptionalSandboxTests
         public string DirectoryPath { get; } = Directory.CreateTempSubdirectory("ro3emu-content-pack-").FullName;
         public string Manifest => Path.Combine(DirectoryPath, "manifest.json");
 
-        public PackFixture()
+        public PackFixture(bool quest = false)
         {
             var templates = JsonNode.Parse(File.ReadAllText(Path.Combine(Compatibility.Root, "config/NPCConfig.json")))!.AsObject();
-            templates["9831"] = JsonNode.Parse("""{ "_iID": 9831, "_iNPCType": 2, "_iInteractID": [9832] }""");
+            templates["9831"] = JsonNode.Parse("""{ "_iID": 9831, "_iNPCType": 2, "_iInteractID": [9832, 9833, 9834] }""");
             Compatibility.Write("config/NPCConfig.json", templates.ToJsonString());
-            Compatibility.Write("config/NPCInteractConfig.json", """{ "9832": { "_iID": 9832 } }""");
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", Trail, "manifest.json"), Manifest);
+            Compatibility.Write("config/NPCInteractConfig.json", """{ "9832": { "_iID": 9832 }, "9833": { "_iID": 9833 }, "9834": { "_iID": 9834 } }""");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", quest ? "trail-quest" : Trail, "manifest.json"), Manifest);
         }
 
         public void Configure(ServerOptions options)

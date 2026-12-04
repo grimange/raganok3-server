@@ -45,7 +45,7 @@ public static partial class EconomySnapshotReader
             + "season_refine equip_levels equip_plans auto_decompose bag_state stat_plans world_state emblems pets mounts wardrobe "
             + "totems totem_refine_epoch genre career_special heroic_spirit paragon title area_concur growth_class first_heart "
             + "personal personal_upvote popularity social_outfit emoji_info gifts barroom deleted_time gm_state job_exp_catchup "
-            + "offline_buffs",
+            + "offline_buffs crf_quests",
         ["server_state"] = "key value", ["tower_first_pass"] = "floor record",
         ["item"] = "guid role_id entry stack pack sort grid attrs enchantments str_attrs is_locked bind_type bind_expire bind expire_time",
         ["friend"] = "owner other since intimacy", ["friend_apply"] = "target applicant time",

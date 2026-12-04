@@ -10,7 +10,7 @@ namespace Ro3Emu.Server.Economy;
 /// <summary>Independent, read-only baseline decoder for the persisted economy compartments.</summary>
 public static partial class EconomySnapshotReader
 {
-    public const string CoverageVersion = "e03-e05e-reader-1";
+    public const string CoverageVersion = "e03-e05e-reader-2";
     private static readonly string[] RequiredTables = ["role", "item", "market_record", "auction_item",
         "auction_prebuy", "auction_bonus", "auction_run", "auction_source", "guild", "guild_market",
         "guild_caravan_member", "guild_caravan_version", "guild_campfire", "guild_recovery", "territory_wars",
@@ -22,7 +22,7 @@ public static partial class EconomySnapshotReader
     {
         ["settings"] = BlobFormat.Protobuf, ["skill_plans"] = BlobFormat.Protobuf,
         ["tasks"] = BlobFormat.Protobuf, ["task_runtime"] = BlobFormat.Json,
-        ["task_followup"] = BlobFormat.StringSet,
+        ["task_followup"] = BlobFormat.StringSet, ["crf_quests"] = BlobFormat.Json,
         ["guides"] = BlobFormat.Protobuf, ["emoji_play"] = BlobFormat.Protobuf,
         ["achievements"] = BlobFormat.Protobuf, ["achievement_runtime"] = BlobFormat.Json,
         ["adventure_group"] = BlobFormat.Protobuf, ["library"] = BlobFormat.Protobuf,

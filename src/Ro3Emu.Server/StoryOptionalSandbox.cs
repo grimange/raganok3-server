@@ -137,7 +137,8 @@ internal static class StoryOptionalSandbox
 }
 
 internal sealed class StoryOptionalPreload(
-    IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills) : IHostedService
+    IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills,
+    CrfQuestService quests) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -151,7 +152,11 @@ internal sealed class StoryOptionalPreload(
         if (TaskConfig.Get(data, TaskService.FirstTask) == null)
             throw new InvalidOperationException($"The CRF desktop requires the client-known TaskConfig row {TaskService.FirstTask} for task sync.");
         if (options.Value.CrfContentPackDir is { } directory)
-            world.RegisterCrfPack(new Content.CrfPackLoader(directory, world, data, scenes).Load());
+        {
+            var pack = new Content.CrfPackLoader(directory, world, data, scenes).Load();
+            world.RegisterCrfPack(pack.Placements);
+            quests.Definition = pack.Quest;
+        }
         return Task.CompletedTask;
     }
 

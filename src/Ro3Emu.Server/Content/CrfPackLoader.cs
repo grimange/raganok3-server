@@ -11,6 +11,9 @@ internal readonly record struct CrfContentId(string Pack, string Id);
 internal sealed record CrfNpcAction(CrfContentId Npc, string Action);
 internal sealed record CrfNpcInput(CrfNpcAction Action, int InteractionId);
 internal sealed record CrfPlacement(long Scene, IReadOnlyList<WorldNpc> Npcs, IReadOnlyList<SpawnGroup> Spawns);
+internal sealed record CrfPack(CrfPlacement[] Placements, CrfQuestDefinition? Quest);
+internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfContentId Spawn,
+    int KillCount, int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId);
 
 /// <summary>Validate the entire startup-selected CRF pack against the host's read-only catalogue before registration.</summary>
 internal sealed class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
@@ -34,7 +37,7 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
 
     private readonly string _file = Path.Combine(directory, "manifest.json");
 
-    internal CrfPlacement[] Load()
+    internal CrfPack Load()
     {
         var pack = ReadManifest();
         if (pack.SchemaVersion != SchemaVersion) throw Invalid("schemaVersion", "expected version 1");
@@ -50,13 +53,14 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
         if (spawns.SelectMany(g => g).Sum(s => s.Group.Total) > MaxPackPopulation)
             throw Invalid("spawns", $"total population exceeds {MaxPackPopulation} per set of public lines");
 
-        return [.. npcs.Select(g => g.Key).Union(spawns.Select(g => g.Key)).Select(scene =>
+        CrfPlacement[] placements = [.. npcs.Select(g => g.Key).Union(spawns.Select(g => g.Key)).Select(scene =>
         {
             var actors = npcs[scene].ToArray();
             if (world.Map(scene) is { } map && map.Npcs.Count + actors.Length > ushort.MaxValue + 1)
                 throw Invalid("npcs", $"scene {scene} has no room for the pack's NPC UIDs");
             return new CrfPlacement(scene, actors, [.. spawns[scene].Select(s => s.Group)]);
         })];
+        return new CrfPack(placements, pack.Quest == null ? null : LoadQuest(pack.Id, pack.Quest, placements, ids));
     }
 
     private Manifest ReadManifest()
@@ -91,8 +95,7 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
         var adapter = npc.Presentation;
         if (adapter.NpcTemplateId <= 0 || NPCConfig.Get(data, adapter.NpcTemplateId) is not { } template || template.NPCType == 1)
             throw Invalid(key + ".presentation.npcTemplateId", "expected a non-monster NPCConfig template");
-        if (adapter.InteractionId <= 0 || SceneService.IsTravelInteraction(adapter.InteractionId)
-            || NPCInteractConfig.Get(data, adapter.InteractionId) == null || !template.InteractId.Contains(adapter.InteractionId))
+        if (!ValidInteraction(template, adapter.InteractionId))
             throw Invalid(key + ".presentation.interactionId", "expected a non-travel NPCInteractConfig action listed on the template");
 
         return new WorldNpc(0, npc.Scene, WorldNpcKind.Npc, adapter.NpcTemplateId, npc.Name, (int)template.Camp,
@@ -101,6 +104,37 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
             CrfInput = new CrfNpcInput(new CrfNpcAction(owner, npc.Action), adapter.InteractionId)
         };
     }
+
+    private CrfQuestDefinition LoadQuest(string packId, Quest quest, CrfPlacement[] placements, HashSet<string> ids)
+    {
+        var id = AddId(packId, quest.Id, "quest", ids);
+        var npcId = new CrfContentId(packId, quest.NpcId);
+        var npc = placements.SelectMany(p => p.Npcs).SingleOrDefault(n => n.CrfInput?.Action.Npc == npcId);
+        if (npc?.CrfInput is not { } input || NPCConfig.Get(data, npc.NpcId) is not { } template)
+            throw Invalid("quest.npcId", "expected an NPC owned by this pack");
+        var spawn = new CrfContentId(packId, quest.Objective.SpawnId);
+        if (!placements.Single(p => p.Scene == npc.SceneEntry).Spawns.Any(s => s.CrfOwner == spawn))
+            throw Invalid("quest.objective.spawnId", "expected a pack spawn in the quest NPC's public scene");
+        if (quest.Objective.KillCount is < 1 or > 1000)
+            throw Invalid("quest.objective.killCount", "expected 1 to 1000 kills");
+        if (string.IsNullOrWhiteSpace(quest.Briefing) || quest.Briefing.Length > 1000
+            || quest.Briefing.Any(c => char.IsControl(c) && c != '\n'))
+            throw Invalid("quest.briefing", "expected 1 to 1000 characters of text");
+        if (quest.Reward.ItemId is <= 0 or ItemId.BaseExp or ItemId.JobExp || ItemConfig.Get(data, quest.Reward.ItemId) == null)
+            throw Invalid("quest.reward.itemId", "expected a catalogue item or currency");
+        if (quest.Reward.Count is < 1 or > 1000)
+            throw Invalid("quest.reward.count", "expected a positive reward count of at most 1000");
+        var adapter = quest.Presentation;
+        if (adapter.AcceptInteractionId == input.InteractionId || adapter.TurnInInteractionId == input.InteractionId
+            || adapter.AcceptInteractionId == adapter.TurnInInteractionId || !ValidInteraction(template, adapter.AcceptInteractionId)
+            || !ValidInteraction(template, adapter.TurnInInteractionId))
+            throw Invalid("quest.presentation", "expected distinct non-travel NPCInteractConfig actions listed on the quest NPC template");
+        return new CrfQuestDefinition(id, npcId, quest.Briefing, spawn, quest.Objective.KillCount, quest.Reward.ItemId,
+            quest.Reward.Count, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId);
+    }
+
+    private bool ValidInteraction(NPCConfig template, int id) => id > 0 && !SceneService.IsTravelInteraction(id)
+        && NPCInteractConfig.Get(data, id) != null && template.InteractId.Contains(id);
 
     private (long Scene, SpawnGroup Group) LoadSpawn(string packId, Spawn? entry, string key, HashSet<string> ids)
     {
@@ -167,9 +201,13 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
     private InvalidOperationException Invalid(string key, string reason, Exception? inner = null) =>
         new($"CRF content pack '{_file}' at {key}: {reason}", inner);
 
-    private sealed record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns);
+    private sealed record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Quest? Quest = null);
     private sealed record Npc(string Id, string Name, long Scene, Position Position, string Action, NpcPresentation Presentation);
     private sealed record NpcPresentation(int NpcTemplateId, int InteractionId);
     private sealed record Spawn(string Id, long Scene, int MonsterTemplateId, int Population, int RespawnSeconds, Position?[] Points);
     private sealed record Position(float X, float Y, float Z, float Face = 0);
+    private sealed record Quest(string Id, string NpcId, string Briefing, QuestObjective Objective, QuestReward Reward, QuestPresentation Presentation);
+    private sealed record QuestObjective(string SpawnId, int KillCount);
+    private sealed record QuestReward(int ItemId, int Count);
+    private sealed record QuestPresentation(int AcceptInteractionId, int TurnInInteractionId);
 }

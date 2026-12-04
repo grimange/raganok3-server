@@ -72,6 +72,11 @@ public sealed class RoleStore(AccountStore accounts)
 
     public RoleItemPlanBuilder NewTransaction() => new(_accounts);
 
+    internal const string CrfQuestColumn = "crf_quests";
+
+    internal Task<byte[]?> ReadCrfQuestsAsync(long role) =>
+        _accounts.ReadAsync<byte[]?>(new RoleBlobReadPlan(role, CrfQuestColumn));
+
     /// <summary>The selection of <paramref name="role"/> stages its login blobs (see AccountStore.Staging).</summary>
     internal void BeginLoginStaging(long role) => _accounts.BeginStaging(role);
     internal Task CommitLoginStagingAsync(long role) => _accounts.CommitStagedAsync(role);

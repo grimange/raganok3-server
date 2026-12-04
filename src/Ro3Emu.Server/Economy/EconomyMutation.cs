@@ -128,8 +128,10 @@ public sealed class EconomyMutation
         return (Convert.ToHexString(SHA256.HashData(payload)), payload);
     }
 
+    internal const string CrfQuestTurnIn = "crf-quest-turn-in";
+
     public static bool IsRewardCommand(string command) => command is
-        "monster-kill" or "gather-yield" or "dungeon-reward" or "tower-reward" or "world-revive" or
+        "monster-kill" or "gather-yield" or "dungeon-reward" or "tower-reward" or "world-revive" or CrfQuestTurnIn or
         "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award"
             or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award"
             or "cd13e/daily-stage" or "cd13e/journey-victory" or

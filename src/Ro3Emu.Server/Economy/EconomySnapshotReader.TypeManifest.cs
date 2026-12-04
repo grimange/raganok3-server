@@ -108,7 +108,7 @@ public static partial class EconomySnapshotReader
     // the marker).
     // Treasure hunt: role.activity_runtime AdventureTreasureCursor PendingMonsterScene/X/Y/Z name the map and place a pending
     // monster was dug up at, where one lost to a restart comes back (#782). A position, no balance and no asset.
-    public const string ExpectedFormatManifestHash = "10422F38F720C51897F1FC39C5B0A777A8391AE1BCA69F567AC0734920D2858F";
+    public const string ExpectedFormatManifestHash = "8F60EBD99A7C9769CF969C358ABF6FCDCC61E0657F8536BD633F47B8817AEC4E";
     public static string FormatManifestHash => State.FormatManifestHash;
 
     private sealed partial class State
@@ -167,6 +167,8 @@ public static partial class EconomySnapshotReader
                 if (type == null) entries.Add("missing:" + pair.Value); else TypeShape(type);
             }
             entries.Add("role-string-set:task_followup:System.String");
+            entries.Add("role-json-map:crf_quests:System.String:Ro3Emu.Server.Game.CrfQuestProgress");
+            TypeShape(typeof(Game.CrfQuestProgress));
             entries.Add("dungeon_reward_obligation:Ro3Emu.Server.Accounts.DungeonRewardObligation");
             TypeShape(typeof(Ro3Emu.Server.Accounts.DungeonRewardObligation));
             entries.Add("casual_battle_obligation:Ro3Emu.Server.Game.CasualBattleService+Payout");

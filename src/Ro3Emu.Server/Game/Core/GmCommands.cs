@@ -18,7 +18,7 @@ public sealed partial class GmCommands(
     IOptions<ServerOptions> options, GameData data, GameLoop loop, TimeProvider clock,
     SessionRegistry sessions, CharacterService character, SceneService scene, TaskService tasks, ILogger<GmCommands> log)
 {
-    public const uint BroadcastNotify = 83270;
+    public const uint BroadcastNotify = MsgId.BroadcastNotify;
     public const uint GeneralProcGm = 30300;
 
     /// <summary>The HUD asks with this prefix + a counter whether to show the GM button; "&lt;request&gt;:1" = yes.</summary>

@@ -260,6 +260,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             "gather-yield" => ["lifejob", "life_restrict", "life_runtime"],
             "dungeon-reward" => ["dungeons"],
             "tower-reward" => ["tower"],
+            EconomyMutation.CrfQuestTurnIn => [RoleStore.CrfQuestColumn],
             "monster-kill" => [],
             "world-revive" => [],
             _ => throw new InvalidOperationException("Unknown E04 command.")
@@ -282,7 +283,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             ? true // The ordered typed grammar below validates the optional kill/card/AFK children.
             : actualColumns.SequenceEqual(requiredColumns.Concat(cardColumns));
         string[] allowedColumns = mutation.CommandKind == "monster-kill"
-            ? ["library", "task_followup", "tower", "tasks", "wild_afk", "area_concur", "life_restrict"]
+            ? ["library", "task_followup", "tower", "tasks", "wild_afk", "area_concur", "life_restrict", RoleStore.CrfQuestColumn]
             : mutation.CommandKind is "gather-yield" or "dungeon-reward"
                 ? [.. requiredColumns, "library", "task_followup"] : requiredColumns;
         var activation = extra.OfType<DungeonObligationActivatePlan>().SingleOrDefault();
@@ -301,6 +302,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "area_concur" }) index++;
             // A Lost Note spends a daily gathering restriction in the same field-kill receipt.
             if (fieldKill && index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "life_restrict" }) index++;
+            if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: RoleStore.CrfQuestColumn }) index++;
             if (index < ordinaryExtra.Length && ordinaryExtra[index] is RoleBlobWritePlan { Column: "library" })
             {
                 index++;
@@ -423,7 +425,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                         "monster-kill" => EconomyReason.MonsterDrop,
                         "dungeon-reward" or "tower-reward" or "cd13e/tower-milestone" or
                             "cd13e/journey-victory" => EconomyReason.ActivityReward,
-                        "cd13e/quest-award" => EconomyReason.QuestReward,
+                        "cd13e/quest-award" or EconomyMutation.CrfQuestTurnIn => EconomyReason.QuestReward,
                         "cd13e/achievement-award" => EconomyReason.AchievementReward,
                         "cd13e/advguild-award" => EconomyReason.AdventureGroupReward,
                         "cd13e/monsterhunt-award" => EconomyReason.MonsterHuntReward,
@@ -662,6 +664,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             "gather-yield" => sourceValues.Length is >= 5 and <= 7 ? sourceValues.Length : -1,
             "dungeon-reward" => sourceValues.Length is >= 4 and <= 7 ? sourceValues.Length : -1,
             "tower-reward" => 4,
+            EconomyMutation.CrfQuestTurnIn => 3,
             "monster-kill" => sourceValues.Length is >= 2 and <= 8 ? sourceValues.Length : -1,
             _ => 2
         };
@@ -672,7 +675,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 .Any(x => x is not 1) ||
             commandKind == "dungeon-reward" && sourceValues[2] is not 1 ||
             commandKind == "dungeon-reward" && sourceValues.Skip(4).Any(x => x is not 1) ||
-            commandKind == "tower-reward" && sourceValues[2] is not 1)
+            commandKind is "tower-reward" or EconomyMutation.CrfQuestTurnIn && sourceValues[2] is not 1)
             throw new InvalidDataException("Reward source/blob child was not committed.");
     }
 

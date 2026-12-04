@@ -25,5 +25,6 @@ public static class MsgId
     public const uint SceneLineInfo = 70009;
     public const uint SwitchSceneLine = 70010;
     public const uint ImSdkUserSig = 77001;
+    public const uint BroadcastNotify = 83270;
     public const uint ApiError = 99999;
 }

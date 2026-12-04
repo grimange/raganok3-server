@@ -18,6 +18,7 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed class RewardService
 {
+    internal CrfQuestService? CrfQuests { get; set; }
     internal Func<GameSession, List<(int Entry, int Count)>, List<(int Entry, int Count)>>? ModifyKillDrops { get; set; }
     internal ExplorationNoteDrops? ExplorationNotes { get; set; }
     internal Func<GameSession, MonsterUnit, bool>? IsFieldAutoBattle { get; set; }
@@ -138,6 +139,7 @@ public sealed class RewardService
                 if (fieldAutoBattle) outcome.Note = ExplorationNotes?.Choose(player);
                 _outcomes.Add(monster, outcome);
             }
+            byte[]? questCredit = CrfQuests == null ? null : await CrfQuests.StageKillAsync(player, monster);
             _character.StageKillTaskObligations?.Invoke(player, monster, settlement);
             // A retry re-stages: the later stage is undone first, so the AFK reset never restores a stale wrapper.
             settlement.ResetHuntStage?.Invoke();
@@ -164,6 +166,7 @@ public sealed class RewardService
                 {
                     settlement.Enlist?.Invoke(tx);
                     if (restrict != null) tx.RoleBlob(role.Id, "life_restrict", restrict.ToByteArray());
+                    if (questCredit != null) tx.RoleBlob(role.Id, RoleStore.CrfQuestColumn, questCredit);
                 },
                 Committed = () =>
                 {

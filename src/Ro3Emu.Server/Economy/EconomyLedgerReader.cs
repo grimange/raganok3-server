@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Accounts.Persistence;
 
 namespace Ro3Emu.Server.Economy;
@@ -571,7 +572,7 @@ public static class EconomyLedgerReader
             "cd13e/tower-milestone" when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,
             "cd13e/grant" when kind == EconomyLegKind.Source => EconomyReason.OwnedGrant,
             "cd13e/gm-grant" when kind == EconomyLegKind.Source => EconomyReason.GmGrant,
-            "cd13e/quest-award" when kind == EconomyLegKind.Source => EconomyReason.QuestReward,
+            "cd13e/quest-award" or EconomyMutation.CrfQuestTurnIn when kind == EconomyLegKind.Source => EconomyReason.QuestReward,
             "cd13e/quest-award" when kind == EconomyLegKind.Sink => EconomyReason.OwnedAwardCost,
             "cd13e/achievement-award" when kind == EconomyLegKind.Source => EconomyReason.AchievementReward,
             "cd13e/achievement-award" when kind == EconomyLegKind.Sink => EconomyReason.OwnedAwardCost,
@@ -1079,6 +1080,7 @@ public static class EconomyLedgerReader
             "gather-yield" => ["inventory", "progress", "lifejob", "life_restrict", "life_runtime"],
             "dungeon-reward" => ["inventory", "progress", "dungeons"],
             "tower-reward" => ["inventory", "progress", "tower"],
+            EconomyMutation.CrfQuestTurnIn => ["inventory", "progress", RoleStore.CrfQuestColumn],
             "cd13e/tower-milestone" => ["inventory", "progress", "tower"],
             "cd13e/quest-award" => ["inventory", "progress", "tasks", "task_runtime"],
             "cd13e/achievement-award" => ["inventory", "progress", "achievements"],
@@ -1096,7 +1098,8 @@ public static class EconomyLedgerReader
         };
         string[] allowed = commandKind switch
         {
-            "monster-kill" => ["inventory", "progress", "library", "task_followup", "tower", "tasks", "wild_afk", "area_concur", "life_restrict"],
+            "monster-kill" => ["inventory", "progress", "library", "task_followup", "tower", "tasks", "wild_afk", "area_concur",
+                "life_restrict", RoleStore.CrfQuestColumn],
             "cd13e/daily-reset" => [.. required, "wild_afk"],
             "gather-yield" => [.. required, "library", "task_followup"],
             "dungeon-reward" => [.. required, "auction_order", "library", "task_followup"],

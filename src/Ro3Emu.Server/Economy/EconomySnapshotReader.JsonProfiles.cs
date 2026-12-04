@@ -49,6 +49,11 @@ public static partial class EconomySnapshotReader
     {
         private void ValidateRoleJson(string name, JsonElement root, string key)
         {
+            if (name == "crf_quests")
+            {
+                ValidateCrfQuestProgress(root);
+                return;
+            }
             if (name == "pet_books")
             {
                 _ = root.Deserialize<Dictionary<int, Dictionary<int, long>>>(StrictJson)
@@ -69,6 +74,23 @@ public static partial class EconomySnapshotReader
                 ValidateProto(data.GetBytesFromBase64(), DBLotteryData.Descriptor);
             if (name == "daily" && Try(root, "Rows", out var rows) && rows.ValueKind == JsonValueKind.String)
                 ValidateProto(rows.GetBytesFromBase64(), DBDailyActivityInfo.Descriptor);
+        }
+
+        // The book holds kill counts and completion markers. The reward is in the bag and
+        // remains accounted for by the turn-in receipt that commits the completion marker.
+        private static void ValidateCrfQuestProgress(JsonElement root)
+        {
+            var quests = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var quest in root.EnumerateObject())
+            {
+                if (!quests.Add(quest.Name)) throw new JsonException("Duplicate CRF quest.");
+                Fields(quest.Value, "Kills Completed");
+                if (!quest.Value.TryGetProperty("Kills", out var kills) || kills.ValueKind != JsonValueKind.Number
+                    || !kills.TryGetInt32(out int count) || count < 0
+                    || !quest.Value.TryGetProperty("Completed", out var completed)
+                    || completed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new JsonException("Invalid CRF quest progress.");
+            }
         }
     }
 }

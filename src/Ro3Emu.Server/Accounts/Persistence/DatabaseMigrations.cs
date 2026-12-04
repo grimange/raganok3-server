@@ -22,6 +22,7 @@ internal static partial class DatabaseMigrations
         new(6, "receipt_expiry", ApplyReceiptExpiry),
         new(7, "owner_daily_aggregate", ApplyOwnerDailyAggregate),
         new(8, "operation_source_operation_index", ApplyOperationSourceOperationIndex),
+        new(9, "crf_quest_progress", ApplyCrfQuestProgress),
     ];
 
     internal static int CurrentVersion => All[^1].Version;
@@ -181,6 +182,11 @@ internal static partial class DatabaseMigrations
     private static void ApplyOperationSourceOperationIndex(SqliteConnection db, SqliteTransaction tx)
     {
         SchemaSql.Execute(db, tx, "CREATE INDEX IF NOT EXISTS operation_source_operation ON operation_source(operation_id);");
+    }
+
+    private static void ApplyCrfQuestProgress(SqliteConnection db, SqliteTransaction tx)
+    {
+        SchemaSql.AddColumn(db, tx, "role", RoleStore.CrfQuestColumn, "BLOB");
     }
 
     private static void ApplyOperationReceiptMailIndex(SqliteConnection db, SqliteTransaction tx)

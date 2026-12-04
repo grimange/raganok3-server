@@ -1,4 +1,4 @@
-user_version=8
+user_version=9
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -421,6 +421,7 @@ table role
   col career INTEGER nn=1 pk=0 def=
   col career_special BLOB nn=0 pk=0 def=
   col create_time INTEGER nn=1 pk=0 def=
+  col crf_quests BLOB nn=0 pk=0 def=
   col currency TEXT nn=1 pk=0 def=''
   col daily BLOB nn=0 pk=0 def=
   col deleted_time INTEGER nn=1 pk=0 def=0

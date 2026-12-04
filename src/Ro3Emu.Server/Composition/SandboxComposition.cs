@@ -31,6 +31,7 @@ internal static class SandboxComposition
         services.AddSingleton<PassiveSkills>();
         services.AddSingleton<StealthEffects>();
         services.AddSingleton<RewardService>();
+        services.AddSingleton<CrfQuestService>();
         services.AddSingleton<SeasonService>();
         services.AddSingleton<TestingSwitches>();
         services.AddSingleton<ActivityClock>();
@@ -67,7 +68,9 @@ internal static class SandboxComposition
     internal static void WireGameplay(WebApplication app)
     {
         var services = app.Services;
-        services.GetRequiredService<RewardService>();
+        var quests = services.GetRequiredService<CrfQuestService>();
+        services.GetRequiredService<RewardService>().CrfQuests = quests;
+        services.GetRequiredService<SceneService>().CrfQuests = quests;
         CombatComposition.WireCombat(app);
         services.GetRequiredService<WorldCoreService>().WireWorldHooks(
             services.GetRequiredService<MonsterService>(), services.GetRequiredService<ChatService>());
