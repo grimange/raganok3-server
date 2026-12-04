@@ -18,6 +18,9 @@ internal static class StoryOptionalSandbox
 
     internal static void Configure(ServerOptions options, IConfiguration configuration, bool requireExplicitOpenContent)
     {
+        if (options.CrfContentPackDir is { } packDir
+            && (options.StoryOptionalSpawnScene <= 0 || !Path.IsPathFullyQualified(packDir)))
+            throw new InvalidOperationException("CrfContentPackDir requires the CRF desktop profile and an absolute pack directory.");
         if (options.StoryOptionalSpawnScene == 0) return;
         if (options.StoryOptionalSpawnScene < 0)
             throw new InvalidOperationException("StoryOptionalSpawnScene must be a positive MapConfig id or zero for the standard realm.");
@@ -147,6 +150,8 @@ internal sealed class StoryOptionalPreload(
             throw new InvalidOperationException($"The CRF desktop requires the Novice normal attack SkillConfig row {attackId}.");
         if (TaskConfig.Get(data, TaskService.FirstTask) == null)
             throw new InvalidOperationException($"The CRF desktop requires the client-known TaskConfig row {TaskService.FirstTask} for task sync.");
+        if (options.Value.CrfContentPackDir is { } directory)
+            world.RegisterCrfPack(new Content.CrfPackLoader(directory, world, data, scenes).Load());
         return Task.CompletedTask;
     }
 

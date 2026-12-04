@@ -508,10 +508,18 @@ public sealed class ReconnectService
 /// for a reconnect are logged out while the loop still admits their cleanup.</summary>
 internal sealed class ReconnectShutdownService(GameLoop loop, ReconnectService reconnects) : IHostedService
 {
-    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    private bool _started;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _started = true;
+        return Task.CompletedTask;
+    }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        // Startup validation can fail before the loop and reconnect service start.
+        if (!_started) return;
         try { await loop.InvokeAsync(reconnects.ShutdownAsync).WaitAsync(cancellationToken); }
         catch (OperationCanceledException) { }
     }

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "trail-crossing",
+  "npcs": [
+    {
+      "id": "trail-guide",
+      "name": "Mira of the Crossing",
+      "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 10, "face": 90 },
+      "action": "ask-about-trail",
+      "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [
+    {
+      "id": "trail-patrol",
+      "scene": 10112,
+      "monsterTemplateId": 16320099,
+      "population": 1,
+      "respawnSeconds": 3,
+      "points": [
+        { "x": 11, "y": 0, "z": 11 },
+        { "x": 11, "y": 0, "z": 12 }
+      ]
+    }
+  ]
+}

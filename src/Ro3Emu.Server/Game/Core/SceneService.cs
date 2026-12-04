@@ -474,6 +474,11 @@ public sealed partial class SceneService(
         bool sandbox = options.Value.StoryOptionalSpawnScene > 0;
         if (!sandbox && await TryTreasureInteractAsync(s, req)) return;
         var npc = worldData.Npc(req.NpcUid);
+        if (sandbox && npc?.CrfInput is { } input)
+        {
+            await InteractCrfAsync(s, req, npc, input);
+            return;
+        }
         // (inferred from the codes' texts).
         int code = npc == null || npc.SceneEntry != s.SceneEntry ? ErrorCodes.NpcMissing
             : s.SceneLoading ? ErrorCodes.SwitchingScenes

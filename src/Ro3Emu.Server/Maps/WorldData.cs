@@ -20,6 +20,8 @@ public enum WorldNpcKind { Npc = 2, Portal = 26, Kafra = 28 }
 /// </summary>
 public sealed record WorldNpc(long Uid, long SceneEntry, WorldNpcKind Kind, int NpcId, string Name, int Camp, float X, float Y, float Z, float Face, JsonElement Entry)
 {
+    internal Content.CrfNpcInput? CrfInput { get; init; }
+
     /// <summary>Portal: target map and travel point (TravelTargetInfoArray[0]).</summary>
     public (long Map, int TravelPoint)? Target =>
         Kind == WorldNpcKind.Portal && Entry.TryGetProperty("TravelTargetInfoArray", out var targets) && targets.ValueKind == JsonValueKind.Array && targets.GetArrayLength() > 0
@@ -42,7 +44,10 @@ public sealed record SpawnPoint(int Id, float X, float Y, float Z, float Face, i
 /// Total alive) or fixed points (each point's own config id, Total alive at once), respawning RespawnSeconds after a
 /// corpse is removed.
 /// </summary>
-public sealed record SpawnGroup(int Id, bool Pool, int Total, int RespawnSeconds, IReadOnlyList<(int NpcId, int Min, int Max)> Limits, IReadOnlyList<SpawnPoint> Points);
+public sealed record SpawnGroup(int Id, bool Pool, int Total, int RespawnSeconds, IReadOnlyList<(int NpcId, int Min, int Max)> Limits, IReadOnlyList<SpawnPoint> Points)
+{
+    internal Content.CrfContentId? CrfOwner { get; init; }
+}
 
 /// <summary>
 /// A scene-editor trigger region (m_kRegins): centre, footprint and its action string ("op|arg|..."). The client reports
@@ -73,15 +78,18 @@ public sealed record GatheringSpawnPoint(int Id, int GroupId, int RefreshId, Map
 /// <summary>Everything the server knows about one map: points, spawned units and the walkability grid.</summary>
 public sealed class MapWorld
 {
+    private IReadOnlyList<WorldNpc> _npcs = [];
+    private IReadOnlyList<SpawnGroup> _spawnGroups = [];
+
     public required long SceneEntry { get; init; }
     public MapPoint? Born { get; init; }
     public MapPoint? Revive { get; init; }
-    public IReadOnlyList<WorldNpc> Npcs { get; init; } = [];
+    public IReadOnlyList<WorldNpc> Npcs { get => _npcs; init => _npcs = value; }
     public IReadOnlyDictionary<long, MapPoint> Points { get; init; } = new Dictionary<long, MapPoint>();
     /// <summary>Editor point IDs explicitly marked isOnGround=false. Missing flags default to ground placement.</summary>
     internal HashSet<long> OffGroundPoints { get; init; } = [];
     public NavGrid? Nav { get; init; }
-    public IReadOnlyList<SpawnGroup> SpawnGroups { get; init; } = [];
+    public IReadOnlyList<SpawnGroup> SpawnGroups { get => _spawnGroups; init => _spawnGroups = value; }
     public IReadOnlyList<GatheringSpawnPoint> GatheringPoints { get; init; } = [];
     public IReadOnlyDictionary<long, MapRegion> Regions { get; init; } = new Dictionary<long, MapRegion>();
     /// <summary>The scene editor's air walls (SceneEditorAirWalls), off until a dungeon switches them on (var 133).</summary>
@@ -100,6 +108,12 @@ public sealed class MapWorld
 
     /// <summary>Dungeon m_kGroups joined to m_kMonsterSpawnPoints; templates/timing belong to PetFloorConfig.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<SpawnPoint>> DungeonGroups { get; init; } = new Dictionary<int, IReadOnlyList<SpawnPoint>>();
+
+    internal void SetCrfContent(IReadOnlyList<WorldNpc> npcs, IReadOnlyList<SpawnGroup> groups)
+    {
+        _npcs = npcs;
+        _spawnGroups = groups;
+    }
 
     public WorldNpc? Portal(int travelPointId) =>
         Npcs.FirstOrDefault(n => n.Kind == WorldNpcKind.Portal && GameData.Int(n.Entry, "TravelPointID") == travelPointId);
@@ -240,7 +254,12 @@ public sealed partial class WorldData(IOptions<ServerOptions> options, GameData 
     {
         lock (_sync)
         {
-            if (!_maps.TryGetValue(sceneEntry, out var map)) _maps[sceneEntry] = map = Load(sceneEntry);
+            if (!_maps.TryGetValue(sceneEntry, out var map))
+            {
+                map = Load(sceneEntry);
+                if (map != null && _crfPlacements.TryGetValue(sceneEntry, out var content)) AddCrfContent(map, content);
+                _maps[sceneEntry] = map;
+            }
             return map;
         }
     }

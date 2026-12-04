@@ -390,8 +390,10 @@ public sealed partial class WorldCoreService : IGameTicker
         var response = new QueryCurrentNpcResp();
         var map = _worldData.Map(s.SceneEntry);
         foreach (var point in req.PointIDs.Distinct().Take(256))
-            if (map?.Npcs.Any(n => n.NpcId == req.NpcConfigID && (GameData.Int(n.Entry, "Id") == point || GameData.Int(n.Entry, "AreaID") == point)) == true
-                || _world.AllUnits().OfType<MonsterUnit>().Any(m => m.WorldScene == s.WorldScene && !m.Dead && m.Home.Id == point && m.Template.NpcId == req.NpcConfigID))
+            if (map?.Npcs.Any(n => n.CrfInput == null && n.NpcId == req.NpcConfigID
+                && (GameData.Int(n.Entry, "Id") == point || GameData.Int(n.Entry, "AreaID") == point)) == true
+                || _world.AllUnits().OfType<MonsterUnit>().Any(m => m.Group.CrfOwner == null && m.WorldScene == s.WorldScene
+                    && !m.Dead && m.Home.Id == point && m.Template.NpcId == req.NpcConfigID))
                 response.PointIDs.Add(point);
         return s.SendGameAsync(QueryNpc, response);
     }

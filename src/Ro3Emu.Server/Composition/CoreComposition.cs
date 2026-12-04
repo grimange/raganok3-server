@@ -51,7 +51,11 @@ internal static partial class CoreComposition
         // leaves 30 seconds more for the database workers and the HTTP side after it.
         var drain = TimeSpan.FromSeconds(options.ShutdownDrainSeconds);
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<GameLoop>(sp).WithDrainBudget(drain));
-        services.Configure<HostOptions>(h => h.ShutdownTimeout = drain + TimeSpan.FromSeconds(30));
+        services.Configure<HostOptions>(h =>
+        {
+            h.ShutdownTimeout = drain + TimeSpan.FromSeconds(30);
+            if (options.StoryOptionalSpawnScene > 0) h.ServicesStartConcurrently = false;
+        });
         services.AddSingleton<Deadlines>();
         // Startup initializers run persisted state loads and migrations before tickers, loop, and gates open.
         services.AddHostedService<RealmStartupService>();
