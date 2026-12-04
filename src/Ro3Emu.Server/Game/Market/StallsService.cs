@@ -53,6 +53,7 @@ public sealed partial class StallsService
         this._market = market; this._data = data; this._character = character; this._trade = trade; this._roles = roles;
         this._sessions = sessions; this._functions = functions; this._seasons = seasons; this._world = world;
         this._lines = lines; this._clock = clock; this._loop = loop; _nameMaxLength = options.Value.StallNameMaxLength;
+        if (!StoryOptionalSandbox.AllowsAutomaticWork(options.Value, this)) return;
         // The realm-wide stall maintenance (stall collection, owner roles, AOI actors) no longer runs inside the
         // scene's hook scope, nor delays the scene handoff. A scene's first visit starts its system stall population
         // as its own operation; later loads of a visited scene leave it to the one-second maintenance.

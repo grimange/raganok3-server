@@ -80,6 +80,7 @@ public sealed class CoreMessages(
             if (!ReferenceEquals(session.Role, loadedRole) || !ReferenceEquals(session.Attachment, loadedAttachment)
                 || session.SceneGeneration != sceneGeneration) return;
             await teams.OnEnteredAsync(session);
+            if (!tasks.StoryEnabled) return;
             session.GuildOnlinePublished = true; // undo even if the publication throws after saving
             await guilds.OnlineChangedAsync(session, true);
             await guilds.SceneGuildIdAsync(session);
@@ -90,12 +91,16 @@ public sealed class CoreMessages(
             // player whose role was busy (or any guild member's) got no pong for seconds and the client dropped the
             // connection ("Reconnecting to server").
             await session.SendGameAsync(MsgId.Heartbeat, new Pong { ServerTimeMs = roleSessions.NowMs() });
-            async Task OwnAsync() { await daily.ReconcileWindowsAsync(session); await dungeons.ReconcileAsync(session); }
+            async Task OwnAsync()
+            {
+                await daily.ReconcileWindowsAsync(session);
+                if (tasks.StoryEnabled) await dungeons.ReconcileAsync(session);
+            }
             if (session.Owners is { } owners && session.Role is { } role)
                 await owners.RunSessionAsync("heartbeat",
                     [Ownership.ReservationKey.Role(role.Id), Ownership.ReservationKey.Lifecycle(role.Id)], session, OwnAsync);
             else await OwnAsync();
-            await guilds.ReconcileOnHeartbeatAsync();
+            if (tasks.StoryEnabled) await guilds.ReconcileOnHeartbeatAsync();
         }, runtimeOrigin: OwnedContinuation);
     }
 

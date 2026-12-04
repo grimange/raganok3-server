@@ -25,7 +25,7 @@ public static class ServerHost
         CombatComposition.AddCombat(builder.Services);
         ActivitiesComposition.AddActivities(builder.Services);
         GuildComposition.AddGuild(builder.Services);
-        MarketComposition.AddMarket(builder.Services);
+        MarketComposition.AddMarket(builder.Services, options);
         DungeonComposition.AddDungeon(builder.Services);
         TerritoryComposition.AddTerritory(builder.Services);
         SocialComposition.AddSocial(builder.Services, options);

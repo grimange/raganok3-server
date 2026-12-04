@@ -104,9 +104,8 @@ public sealed partial class DailyActivityService : IGameTicker
 
     private DBTaskInfo LoadResetTasks(long roleId) => DBTaskInfo.Parser.ParseFrom(_roles.LoadTasks(roleId) ?? []);
 
-    private static void RemoveResetTasks(DBTaskInfo? tasks, IEnumerable<long> ids)
+    private static void RemoveResetTasks(DBTaskInfo tasks, IEnumerable<long> ids)
     {
-        if (tasks == null) return; // CRF leaves the original quest blob outside the rollover transaction.
         foreach (long id in ids)
         {
             tasks.Infos.Remove(id);
@@ -126,7 +125,7 @@ public sealed partial class DailyActivityService : IGameTicker
         long previousDailyEpoch = state.DailyEpoch, previousWeeklyEpoch = state.WeeklyEpoch;
         state.Claims ??= [];
         state.Compensation ??= [];
-        var rows = state.Rows.Length > 0 ? DBDailyActivityInfo.Parser.ParseFrom(state.Rows) : new DBDailyActivityInfo();
+        var rows = taskInfo != null && state.Rows.Length > 0 ? DBDailyActivityInfo.Parser.ParseFrom(state.Rows) : new DBDailyActivityInfo();
         long daily = Boundary(now), weekly = WeekBoundary(now);
         bool resetDaily = state.DailyEpoch != 0 && state.DailyEpoch < daily;
         bool resetWeekly = state.WeeklyEpoch != 0 && state.WeeklyEpoch < weekly;
@@ -137,31 +136,10 @@ public sealed partial class DailyActivityService : IGameTicker
             session.Activities.DailyRows = rows;
             return null;
         }
-        if (resetDaily || resetWeekly)
-        {
-            foreach (var def in Defs().Values.Where(d => d.Reset == 5 && resetDaily || d.Reset == 105 && resetWeekly))
-            {
-                if (Available(session, def)) rows.ActivityData[def.Id] = NewRow(def.Id, daily);
-                else rows.ActivityData.Remove(def.Id);
-                RemoveResetTasks(taskInfo, def.Tasks);
-            }
-            if (resetDaily)
-            {
-                RemoveResetTasks(taskInfo, RingStarts.SelectMany(start => Enumerable.Range(start, 10)).Select(id => (long)id));
-                OweCompensation(session, state, previousDailyEpoch); // DailyActivityService.Compensation.cs
-                state.Claims.RemoveWhere(IsDailyStage);
-                state.ActiveRingStart = 0;
-            }
-        }
+        // CRF keeps original rows, ring, claims and obligations as history across the shared epoch change.
+        if (taskInfo != null) ReconcileOriginalRows(session, state, taskInfo, rows, daily, now, resetDaily, resetWeekly);
         state.DailyEpoch = daily;
         state.WeeklyEpoch = weekly;
-        // A saved row from another playbook is not enabled in this one.
-        foreach (var def in Defs().Values.Where(d => !Available(session, d))) rows.ActivityData.Remove(def.Id);
-        foreach (var def in Defs().Values.Where(d => Available(session, d)))
-            if (!rows.ActivityData.ContainsKey(def.Id)) rows.ActivityData[def.Id] = NewRow(def.Id, daily);
-        ProjectWindows(rows, ToUnix(now));
-        UpdateRingCount(rows, state, _testing.UnlimitedRewards);
-        state.Rows = rows.ToByteArray();
         if (!resetDaily && !resetWeekly)
         {
             session.Activities.Daily = state;
@@ -211,16 +189,50 @@ public sealed partial class DailyActivityService : IGameTicker
         return taskInfo;
     }
 
+    private void ReconcileOriginalRows(GameSession session, DailyState state, DBTaskInfo taskInfo, DBDailyActivityInfo rows,
+        long daily, DateTime now, bool resetDaily, bool resetWeekly)
+    {
+        if (resetDaily || resetWeekly)
+        {
+            foreach (var def in Defs().Values.Where(d => d.Reset == 5 && resetDaily || d.Reset == 105 && resetWeekly))
+            {
+                if (Available(session, def)) rows.ActivityData[def.Id] = NewRow(def.Id, daily);
+                else rows.ActivityData.Remove(def.Id);
+                RemoveResetTasks(taskInfo, def.Tasks);
+            }
+            if (resetDaily)
+            {
+                RemoveResetTasks(taskInfo, RingStarts.SelectMany(start => Enumerable.Range(start, 10)).Select(id => (long)id));
+                OweCompensation(session, state, state.DailyEpoch); // DailyActivityService.Compensation.cs
+                state.Claims.RemoveWhere(IsDailyStage);
+                state.ActiveRingStart = 0;
+            }
+        }
+        // A saved row from another playbook is not enabled in this one.
+        foreach (var def in Defs().Values.Where(d => !Available(session, d))) rows.ActivityData.Remove(def.Id);
+        foreach (var def in Defs().Values.Where(d => Available(session, d)))
+            if (!rows.ActivityData.ContainsKey(def.Id)) rows.ActivityData[def.Id] = NewRow(def.Id, daily);
+        ProjectWindows(rows, ToUnix(now));
+        UpdateRingCount(rows, state, _testing.UnlimitedRewards);
+        state.Rows = rows.ToByteArray();
+    }
+
     /// <summary>After 5027, before the final 5056: initialize eligible tracking quests and sync nonempty 5004/5059.</summary>
     public async Task LoginAsync(GameSession session)
     {
         using var gate = await TaskService.LockTasksAsync(session);
         await ReconcileCoreAsync(session); // an old AFK award may have held the load-time reset until quest login
-        await SendCompensationAsync(session); // owed by the load-time reset
-        await _tasks.EnsureDailyTrackingCoreAsync(session, TrackingTasks(session));
+        await ResumeOriginalDailyAsync(session);
         await SyncRowsAsync(session);
         await SyncClaimsAsync(session);
         session.Activities.DailyReady = true;
+    }
+
+    private async Task ResumeOriginalDailyAsync(GameSession session)
+    {
+        if (!_tasks.StoryEnabled) return;
+        await SendCompensationAsync(session);
+        if (session.Tasks != null) await _tasks.EnsureDailyTrackingCoreAsync(session, TrackingTasks(session));
     }
 
     public IEnumerable<long> TrackingTasks(GameSession session) => Defs().Values
@@ -418,6 +430,7 @@ public sealed partial class DailyActivityService : IGameTicker
     /// </summary>
     private int StageError(GameSession session, int stageId)
     {
+        if (!_tasks.StoryEnabled) return ErrorCodes.FeatureUnavailable;
         if (_data.Row("GenericStageRewardsConfig", stageId) is not { } r) return ErrorCodes.RewardMissing;
         long type = GameData.Int(r, "_iType"), item = GameData.Int(r, "_iItem"), score = GameData.Int(r, "_iScore");
         int level = (int)GameData.Int(r, "_iLevel");
@@ -526,7 +539,7 @@ public sealed partial class DailyActivityService : IGameTicker
         if (session.Activities.Daily.DailyEpoch >= Boundary(now) && session.Activities.Daily.WeeklyEpoch >= WeekBoundary(now))
         {
             long seconds = ToUnix(now);
-            if (session.Activities.DailyReady && (seconds >= session.Activities.DailyWindowRefreshAt || seconds < session.Activities.DailyWindowSampledAt))
+            if (_tasks.StoryEnabled && session.Activities.DailyReady && (seconds >= session.Activities.DailyWindowRefreshAt || seconds < session.Activities.DailyWindowSampledAt))
             {
                 // A timed row that opened since the last window accepts its tracking quest here, not on the next
                 // kill: kill rewards no longer refresh the quests (CharacterInventoryService.QuietKillReward).
@@ -545,15 +558,11 @@ public sealed partial class DailyActivityService : IGameTicker
             // The running reset works on copies of this session's own state (no SQL re-read) and replaces it only
             // after its single commit. Without quest data the stored blob is carried through unchanged.
             var current = JsonSerializer.Deserialize<DailyState>(JsonSerializer.SerializeToUtf8Bytes(session.Activities.Daily))!;
-            current.Rows = Rows(session).ToByteArray();
+            if (_tasks.StoryEnabled) current.Rows = Rows(session).ToByteArray();
             var quests = _tasks.StoryEnabled ? session.Tasks?.Clone() ?? LoadResetTasks(session.Role.Id) : null;
             var committed = await RolloverAsync(session, current, quests, now);
-            await SendCompensationAsync(session);
-            if (session.Tasks != null)
-            {
-                if (committed != null) session.Tasks = committed;
-                await _tasks.EnsureDailyTrackingCoreAsync(session, TrackingTasks(session));
-            }
+            if (committed != null && session.Tasks != null) session.Tasks = committed;
+            await ResumeOriginalDailyAsync(session);
             await _character.ItemsChangedAsync(session, stats: false);
             await SyncRowsAsync(session, now);
             await SyncClaimsAsync(session);
@@ -600,7 +609,7 @@ public sealed partial class DailyActivityService : IGameTicker
     private void Save(GameSession session)
     {
         if (session.Activities.Daily == null) return;
-        session.Activities.Daily.Rows = Rows(session).ToByteArray();
+        if (_tasks.StoryEnabled) session.Activities.Daily.Rows = Rows(session).ToByteArray();
         _roles.SaveDaily(session.Role!.Id, JsonSerializer.SerializeToUtf8Bytes(session.Activities.Daily));
     }
 

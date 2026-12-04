@@ -41,6 +41,10 @@ redemption endpoints. The GM account list must be empty.
   records are loaded and preserved across online and offline daily and weekly resets. Quest enrollment,
   progress, settlement, quest-dependent drops, tutorial quest callbacks, and original dungeon or activity
   task mirrors are suppressed at their server entry points.
+- **Daily rewards and recovery.** The shared day and week advance, and the ending day’s liveness balance
+  resets. Original activity counters, ring selection, claims and compensation already owed stay in storage.
+  Login and rollover cannot turn them into mail or new quests. Startup, role selection and scheduled work
+  also leave disabled content dormant, including pending dungeon auctions and frozen battle awards.
 - **Wire datasets.** 5027 carries known delivered history without follow flags. When the task map is empty,
   it uses an inactive `FirstTask` entry with zero target counters and a zero completion-count entry so the
   client can parse both maps. Those placeholders exist only in the wire dataset. 5055 uses the standard guide

@@ -101,7 +101,8 @@ internal static partial class CoreComposition
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<WorldCoreService>());
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<WorldInteractionService>());
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<Game.Persistence.SettingsPersistence>());
-        services.AddSingleton<RoleSystems>();
+        services.AddSingleton(sp => new RoleSystems(sp.GetServices<IRoleLifecycle>().Where(service =>
+            StoryOptionalSandbox.AllowsAutomaticWork(options, service)), sp.GetRequiredService<ILogger<RoleSystems>>()));
         services.AddSingleton<RoleSessionService>();
 
         // Message modules in this order: it is the order of their interceptors (World before Economy before Character).
@@ -351,12 +352,12 @@ internal static partial class CoreComposition
     private static partial void LogNoSignUp(ILogger logger);
 }
 
-internal sealed class RealmStartupService(IEnumerable<IStartupInitializer> initializers) : IHostedService
+internal sealed class RealmStartupService(IEnumerable<IStartupInitializer> initializers, IOptions<ServerOptions> options) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
         foreach (var initializer in initializers)
-            initializer.Initialize();
+            if (StoryOptionalSandbox.AllowsAutomaticWork(options.Value, initializer)) initializer.Initialize();
         return Task.CompletedTask;
     }
 
@@ -368,12 +369,16 @@ internal sealed class RealmStartupService(IEnumerable<IStartupInitializer> initi
 /// from its constructor; resolving them any earlier would change the order the services subscribe to each other's
 /// events. Map instances and the visibility rebalancer join later as the world opens maps.
 /// </summary>
-internal sealed class GameLoopTickers(IServiceProvider services) : IHostedService
+internal sealed class GameLoopTickers(IServiceProvider services, IOptions<ServerOptions> options) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var loop = services.GetRequiredService<GameLoop>();
-        void Add<T>() where T : IGameTicker => loop.Add(services.GetRequiredService<T>());
+        void Add<T>() where T : IGameTicker
+        {
+            var service = services.GetRequiredService<T>();
+            if (StoryOptionalSandbox.AllowsAutomaticWork(options.Value, service)) loop.Add(service);
+        }
         Add<Deadlines>();
         Add<MonsterService>();
         Add<BuffService>();

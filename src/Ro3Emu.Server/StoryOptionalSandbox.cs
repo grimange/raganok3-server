@@ -113,6 +113,16 @@ internal static class StoryOptionalSandbox
 
     internal static bool AllowsFunction(long id) => Functions.Contains(id);
 
+    // CRF: selection, restart and clock callbacks are admissions too. Only the shared role, world,
+    // combat and inventory work can run automatically. Task and daily services enforce their mixed ownership.
+    internal static bool AllowsAutomaticWork(ServerOptions options, object service) => options.StoryOptionalSpawnScene == 0 || service is
+        WorldRoleLifecycle or SceneService or WorldCoreService or WorldInteractionService or TeamService
+        or CharacterService or SkillService or FunctionService or GuideService or TaskService or DailyActivityService
+        or SeasonService or WildAfkService or PowerService or MailService or MarketStore
+        or CombatService or BuffService or MonsterService or PassiveSkills or StealthEffects or KillBagSync
+        or NightCycleService or Deadlines or Game.Persistence.PositionPersistence or Game.Persistence.SettingsPersistence
+        or Game.Persistence.WildAfkPersistence or Diagnostics.SessionCensus;
+
     internal static bool AllowsMessage(uint id) => id switch
     {
         CombatService.UseSkill or CombatService.LockEnemy or CombatService.SkillInterrupt or CombatService.Relive

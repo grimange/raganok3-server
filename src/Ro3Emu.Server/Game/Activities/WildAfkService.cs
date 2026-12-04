@@ -188,16 +188,21 @@ public sealed partial class WildAfkService : IGameTicker
             state.Info.IsHighMagnification = true; // daily auto-enable: UIWords 37014 (initial default inferred).
             state.DailyEpoch = Epoch(now);
         }
-        var dailyBytes = _roles.LoadDaily(s.Role.Id);
-        var oldDaily = dailyBytes == null ? null : JsonSerializer.Deserialize<DailyActivityService.DailyState>(dailyBytes);
-        var oldRows = oldDaily == null ? null : DBDailyActivityInfo.Parser.ParseFrom(oldDaily.Rows);
-        var questBytes = _roles.LoadTasks(s.Role.Id);
-        var oldQuests = questBytes == null ? null : DBTaskInfo.Parser.ParseFrom(questBytes);
-        if (!PendingDailyAward(state, oldDaily, oldQuests, oldRows)) Restore(state, now);
+        if (!_tasks.StoryEnabled || !HasSavedDailyAward(s.Role.Id, state)) Restore(state, now);
         state.Info.IsSuspended = state.Info.IsHighMagnification;
         state.AccountedAtMs = now;
         state.LastKillAtMs = 0; // Never charge disconnected time or reuse a previous role's activity.
         Save(s);
+    }
+
+    private bool HasSavedDailyAward(long roleId, State state)
+    {
+        var dailyBytes = _roles.LoadDaily(roleId);
+        var oldDaily = dailyBytes == null ? null : JsonSerializer.Deserialize<DailyActivityService.DailyState>(dailyBytes);
+        var oldRows = oldDaily == null ? null : DBDailyActivityInfo.Parser.ParseFrom(oldDaily.Rows);
+        var questBytes = _roles.LoadTasks(roleId);
+        var oldQuests = questBytes == null ? null : DBTaskInfo.Parser.ParseFrom(questBytes);
+        return HasUnsettledDailyAward(state, oldDaily, oldQuests, oldRows);
     }
 
     public Task LoginAsync(GameSession s) => SyncAsync(s);

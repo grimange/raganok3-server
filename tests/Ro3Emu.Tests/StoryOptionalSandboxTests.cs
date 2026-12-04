@@ -6,6 +6,7 @@ using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
 using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Accounts.Persistence;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Http;
 using Ro3Emu.Server.Maps;
@@ -137,6 +138,174 @@ public sealed class StoryOptionalSandboxTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 6)]
+    [InlineData(true, 7)]
+    [InlineData(false, 7)]
+    public async Task EndingDayLivenessOnlyCompensatesInStandardProfile(bool sandbox, int endingLiveness)
+    {
+        using var catalogue = new Catalogue();
+        catalogue.WriteCompensation();
+        var clock = CreateFakeClock(new DateTimeOffset(2026, 10, 8, 4, 59, 59, TimeSpan.Zero));
+        clock.SetLocalTimeZone(TimeZoneInfo.Utc);
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), clock);
+        long role;
+        await using (var fresh = await host.InWorldAsync("MailCheck"))
+            role = (long)fresh.Self!.Uuid;
+        await WaitForLogout(host);
+        var roles = host.Service<RoleStore>();
+        var p = roles.LoadProgress(role);
+        p.Currency[5] = endingLiveness;
+        roles.SaveProgress(role, p);
+        var (original, runtime) = SeedRolloverHistory(roles, role);
+        long oldEpoch = ReadDailyEpoch(roles, role);
+        Assert.Empty(CompensationLetters(roles, role));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await host.RestartAsync();
+        await using var relog = await host.InWorldAsync("MailCheck", create: false);
+        roles = host.Service<RoleStore>();
+        var nextDay = ReadDaily(roles, role);
+        Assert.Equal(oldEpoch + 86400, nextDay.DailyEpoch);
+        Assert.Empty(nextDay.Compensation);
+        Assert.Equal(0, roles.LoadProgress(role).Currency.GetValueOrDefault(5));
+        if (sandbox)
+        {
+            Assert.Equal(original, roles.LoadTasks(role));
+            Assert.Equal(runtime, roles.LoadTaskRuntime(role));
+        }
+        var letters = CompensationLetters(roles, role);
+        foreach (var letter in letters)
+        {
+            Assert.Equal($"daily-compensation/{role}/{oldEpoch}", letter.DeliveryKey);
+            Assert.Contains(letter.Attachments, a => a.Entry == 1000000 && a.Count == 2);
+        }
+        Assert.Equal(sandbox || endingLiveness < 7 ? 0 : 1, letters.Length);
+    }
+
+    private static MailService.Letter[] CompensationLetters(RoleStore roles, long role) =>
+        roles.LoadMailbox(role) is { Length: > 0 } data
+            ? [.. JsonSerializer.Deserialize<MailService.Mailbox>(data)!.Letters.Where(l => l.TemplateId == 97005)] : [];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SavedDailyDebtAndActivityRowsFollowProfileAcrossOnlineReset(bool sandbox)
+    {
+        using var catalogue = new Catalogue();
+        catalogue.WriteCompensation();
+        catalogue.Write("config/DailyActivityConfig.json", """{"9301":{"_iID":9301,"_iResetTimeType":5}}""");
+        var clock = CreateFakeClock(new DateTimeOffset(2026, 10, 8, 4, 59, 59, TimeSpan.Zero));
+        clock.SetLocalTimeZone(TimeZoneInfo.Utc);
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), clock);
+        long role;
+        await using (var fresh = await host.InWorldAsync("DailyDebt"))
+            role = (long)fresh.Self!.Uuid;
+        await WaitForLogout(host);
+        var roles = host.Service<RoleStore>();
+        var state = ReadDaily(roles, role);
+        long epoch = state.DailyEpoch, owedDay = epoch - 86400;
+        DailyActivityService.CompensationGood good = new(1000000, 3, 0);
+        state.Compensation[owedDay] = [good];
+        state.ActiveRingStart = (int)RingTask;
+        state.Claims.Add(97001);
+        state.Rows = new DBDailyActivityInfo
+        {
+            ActivityData = { [9301] = new DBDailyActivityData
+            { ActivityId = 9301, TaskCompleteTimes = 3, LastRefreshTime = epoch } }
+        }.ToByteArray();
+        roles.SaveDaily(role, JsonSerializer.SerializeToUtf8Bytes(state));
+        await using (var player = await host.InWorldAsync("DailyDebt", create: false))
+        {
+            if (sandbox)
+            {
+                Assert.Empty(CompensationLetters(roles, role));
+                var sameDay = ReadDaily(roles, role);
+                Assert.Equal(state.Rows, sameDay.Rows);
+                Assert.Equal(good, Assert.Single(sameDay.Compensation[owedDay]));
+            }
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await host.UntilAsync(() => host.Session(player).Activities.Daily?.DailyEpoch == epoch + 86400, "online day change");
+        }
+        await WaitForLogout(host);
+        await host.RestartAsync();
+        await using var relog = await host.InWorldAsync("DailyDebt", create: false);
+        roles = host.Service<RoleStore>();
+        var after = ReadDaily(roles, role);
+        Assert.Equal(epoch + 86400, after.DailyEpoch);
+        Assert.Equal(sandbox, after.Claims.Contains(97001));
+        Assert.Equal(sandbox ? (int)RingTask : 0, after.ActiveRingStart);
+        if (sandbox)
+        {
+            Assert.Equal(state.Rows, after.Rows);
+            Assert.Equal(good, Assert.Single(after.Compensation[owedDay]));
+            Assert.Empty(CompensationLetters(roles, role));
+        }
+        else
+        {
+            Assert.Empty(after.Compensation);
+            var letter = Assert.Single(CompensationLetters(roles, role));
+            Assert.Equal($"daily-compensation/{role}/{owedDay}", letter.DeliveryKey);
+            Assert.Contains(letter.Attachments, a => a.Entry == good.Entry && a.Count == good.Count);
+            Assert.Equal(0, DBDailyActivityInfo.Parser.ParseFrom(after.Rows).ActivityData[9301].TaskCompleteTimes);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FrozenBattleAwardFollowsProfileAcrossRepeatSelection(bool sandbox)
+    {
+        using var catalogue = new Catalogue();
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox));
+        long role;
+        await using (var fresh = await host.InWorldAsync("BattleDebt"))
+            role = (long)fresh.Self!.Uuid;
+        await WaitForLogout(host);
+        var accounts = host.Service<AccountStore>();
+        long balance = host.Service<RoleStore>().LoadProgress(role).Currency.GetValueOrDefault(1);
+        var row = new TimedBattleObligationRow($"timed_battle/41/{role}", 41, 2, role,
+            JsonSerializer.SerializeToUtf8Bytes(new AwardGrant[] { new(1, 17) }), [], [], []);
+        var tx = accounts.NewTransaction();
+        tx.Add(TimedBattleService.Obligations.CreatePlan([row]));
+        await tx.CommitAsync(accounts, "seed frozen battle award");
+        await host.RestartAsync();
+        for (int login = 0; login < 2; login++)
+        {
+            await using (var player = await host.InWorldAsync("BattleDebt", create: false))
+            {
+                var pending = await TimedBattleService.Obligations.PendingAsync(host.Service<AccountStore>(), role);
+                if (sandbox) Assert.True(row.SameFrozen(Assert.Single(pending)));
+                else Assert.Empty(pending);
+                Assert.Equal(sandbox ? balance : balance + 17, host.Service<RoleStore>().LoadProgress(role).Currency.GetValueOrDefault(1));
+            }
+            await WaitForLogout(host);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestartOnlyRecoversOriginalDungeonAuctionInStandardProfile(bool sandbox)
+    {
+        using var catalogue = new Catalogue();
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), CreateFakeClock());
+        var accounts = host.Service<AccountStore>();
+        var auctions = host.Service<AuctionStore>();
+        long role;
+        await using (var fresh = await host.InWorldAsync("DungeonLot"))
+            role = (long)fresh.Self!.Uuid;
+        await WaitForLogout(host);
+        var run = new AuctionStore.Run { Id = 201, Eligible = [role] };
+        var tx = accounts.NewTransaction();
+        auctions.EnlistRunSave(run, null, tx);
+        await tx.CommitAsync(accounts, "seed dungeon auction run");
+        var before = auctions.GetRunSnapshot(run.Id);
+        await host.RestartAsync();
+        var after = host.Service<AuctionStore>().GetRunSnapshot(run.Id);
+        Assert.Equal(!sandbox, Assert.IsType<AuctionStore.Run>(after.Run).Ready);
+        if (sandbox) Assert.Equal(before.Raw, after.Raw);
+    }
+
     private static (byte[] Tasks, byte[] Runtime) SeedRolloverHistory(RoleStore roles, long role)
     {
         var tasks = DBTaskInfo.Parser.ParseFrom(roles.LoadTasks(role));
@@ -152,8 +321,10 @@ public sealed class StoryOptionalSandboxTests
         return (original, runtime);
     }
 
-    private static long ReadDailyEpoch(RoleStore roles, long role) =>
-        JsonSerializer.Deserialize<DailyActivityService.DailyState>(Assert.IsType<byte[]>(roles.LoadDaily(role)))!.DailyEpoch;
+    private static DailyActivityService.DailyState ReadDaily(RoleStore roles, long role) =>
+        JsonSerializer.Deserialize<DailyActivityService.DailyState>(Assert.IsType<byte[]>(roles.LoadDaily(role)))!;
+
+    private static long ReadDailyEpoch(RoleStore roles, long role) => ReadDaily(roles, role).DailyEpoch;
 
     private static async Task AssertRolloverHistory(BotClient player, bool preserved)
     {
@@ -484,6 +655,15 @@ public sealed class StoryOptionalSandboxTests
             WriteWorld();
             WriteProgression();
             WriteDrops();
+        }
+
+        public void WriteCompensation()
+        {
+            Write("config/PublicParamConfig.json", """{"AUCTION_CURRENCY":1,"BaseToJobConversionPercent":2500,"CampfireBubbleRewardLimit":2,"TeamDropBuffWeights":2000,"DailyTaskCompensationMail":97005}""");
+            Write("config/MailConfig.json", """{"97005":{"_iID":97005,"_iTimerMethod":0,"_kTimes":30}}""");
+            Write("config/GenericStageRewardsConfig.json", """{"97001":{"_iID":97001,"_iType":7,"_iItem":5,"_iScore":7,"_iAward":97002}}""");
+            Write("config/MultiverseGroupConfig.json", """{"97002":{"_iID":97002,"_iValue_default":97003}}""");
+            Write("config/AwardConfig.json", """{"97003":[{"_iID":97003,"_kAward":[[1000000,2,0]]}]}""");
         }
 
         private void WriteWorld()

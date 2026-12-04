@@ -6,14 +6,14 @@ namespace Ro3Emu.Server;
 /// <summary>Shops, item boxes, exchange trade, stalls, auctions, and auction GM commands.</summary>
 internal static class MarketComposition
 {
-    public static void AddMarket(IServiceCollection services)
+    public static void AddMarket(IServiceCollection services, ServerOptions options)
     {
         void AddLifecycle<T>() where T : class, IRoleLifecycle =>
             services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<T>());
 
         services.AddSingleton<AuctionStore>();
         services.AddSingleton<AuctionService>();
-        services.AddHostedService(sp => sp.GetRequiredService<AuctionService>());
+        if (options.StoryOptionalSpawnScene == 0) services.AddHostedService(sp => sp.GetRequiredService<AuctionService>());
         services.AddSingleton<MarketStore>();
         services.AddSingleton<IStartupInitializer>(sp => sp.GetRequiredService<MarketStore>());
         services.AddSingleton<ShopService>();

@@ -9,6 +9,11 @@ public sealed partial class DailyActivityService
 
     private Task SyncRowsAsync(GameSession session, DateTime? localNow = null)
     {
+        if (!_tasks.StoryEnabled)
+        {
+            session.Activities.DailyWindowRefreshAt = long.MaxValue;
+            return CharacterService.SyncAsync(session, ActivitySync, new DBDailyActivityInfo());
+        }
         var now = localNow ?? _clock.GetLocalNow().DateTime;
         long seconds = ToUnix(now);
         var rows = Rows(session).Clone();

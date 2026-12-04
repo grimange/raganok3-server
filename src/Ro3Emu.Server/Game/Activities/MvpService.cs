@@ -157,6 +157,7 @@ public sealed partial class MvpService : IGameTicker
         _awardObligations = new RoleObligations<MvpObligationRow>("MVP award", accounts, loop, loop.Time,
             sessions.ByRole, s => s.Progress != null, PayAsync,
             ObligationRetry.NextRecovery, log);
+        if (!tasks.StoryEnabled) return; // CRF keeps ordinary monster birth buffs above.
         combat.EventDamageRecorded.Subscribe((s, m, damage) => { OnDealt(s, m, damage); return Task.CompletedTask; });
         combat.Taken.Subscribe(OnTaken);
         combat.HealedRecipient.Subscribe(OnHealed);
