@@ -18,6 +18,7 @@ public sealed class StoryOptionalSandboxTests
     private const int Field = 10112, Attack = 1000001, Monster = 16320099, Guide = 7001;
     private const int Bag = 26, BagItems = 2601, Map = 57, Excluded = 47;
     private const int OrdinaryDrop = 3990001, StoryPrize = 3990002;
+    private const long RingTask = 3001;
     private const long HistoricalTask = 10281234, UnknownTask = 10281235;
 
     [Fact]
@@ -83,6 +84,90 @@ public sealed class StoryOptionalSandboxTests
         Assert.Equal(legacy.Runtime, host.Service<RoleStore>().LoadTaskRuntime(role));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RolloverPreservesSandboxQuestHistoryAndResetsStandardQuests(bool sandbox)
+    {
+        using var catalogue = new Catalogue();
+        catalogue.Write("config/DailyActivityConfig.json", $$"""
+            { "9301": { "_iID": 9301, "_iResetTimeType": 105, "_kTaskProgress": [{{HistoricalTask}}] } }
+            """);
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), CreateFakeClock());
+        long role;
+        await using (var first = await host.InWorldAsync("Rollover"))
+            role = (long)first.Self!.Uuid;
+        await WaitForLogout(host);
+        var roles = host.Service<RoleStore>();
+        var (original, runtime) = SeedRolloverHistory(roles, role);
+        long initialEpoch = ReadDailyEpoch(roles, role);
+
+        await using (var sameDay = await host.InWorldAsync("Rollover", create: false))
+            await AssertRolloverHistory(sameDay, preserved: true);
+        await WaitForLogout(host);
+        // The first crossed boundary is applied by selection after a cold restart.
+        host.FakeClock!.Advance(TimeSpan.FromDays(8));
+        await host.RestartAsync();
+        await using (var restarted = await host.InWorldAsync("Rollover", create: false))
+        {
+            await AssertRolloverHistory(restarted, preserved: sandbox);
+            roles = host.Service<RoleStore>();
+            long restartedEpoch = ReadDailyEpoch(roles, role);
+            Assert.True(restartedEpoch > initialEpoch);
+            if (sandbox)
+            {
+                var daily = host.Service<DailyActivityService>();
+                await host.OnLoopAsync(() => daily.ReconcileAsync(host.Session(restarted), host.Clock.GetLocalNow().DateTime.AddDays(8)));
+                Assert.True(ReadDailyEpoch(roles, role) > restartedEpoch);
+                Assert.Equal(original, roles.LoadTasks(role));
+            }
+        }
+        await WaitForLogout(host);
+        await using var relog = await host.InWorldAsync("Rollover", create: false);
+        await AssertRolloverHistory(relog, preserved: sandbox);
+        if (sandbox)
+        {
+            Assert.Equal(original, roles.LoadTasks(role));
+            Assert.Equal(runtime, roles.LoadTaskRuntime(role));
+        }
+        else
+        {
+            var stored = DBTaskInfo.Parser.ParseFrom(roles.LoadTasks(role));
+            Assert.All<long>([RingTask, HistoricalTask], id => Assert.False(stored.CompleteTaskNum.ContainsKey(id)));
+        }
+    }
+
+    private static (byte[] Tasks, byte[] Runtime) SeedRolloverHistory(RoleStore roles, long role)
+    {
+        var tasks = DBTaskInfo.Parser.ParseFrom(roles.LoadTasks(role));
+        foreach (long id in new[] { RingTask, HistoricalTask })
+        {
+            tasks.Infos[id] = new TaskInfo { TaskId = id, Status = TaskState.Delivery, CompleteNum = { 1 } };
+            tasks.CompleteTaskNum[id] = 1;
+        }
+        byte[] original = tasks.ToByteArray();
+        roles.SaveTasks(role, original);
+        byte[] runtime = JsonSerializer.SerializeToUtf8Bytes(new TaskRuntimeState { CompletedGuides = [Guide] });
+        roles.SaveTaskRuntime(role, runtime);
+        return (original, runtime);
+    }
+
+    private static long ReadDailyEpoch(RoleStore roles, long role) =>
+        JsonSerializer.Deserialize<DailyActivityService.DailyState>(Assert.IsType<byte[]>(roles.LoadDaily(role)))!.DailyEpoch;
+
+    private static async Task AssertRolloverHistory(BotClient player, bool preserved)
+    {
+        var full = await NextAsync(player, TaskService.TaskInfoSync, DBTaskInfoIncrement.Parser, m => m.SyncAllMark);
+        foreach (long id in new[] { RingTask, HistoricalTask })
+        {
+            Assert.Equal(preserved, full.Infos.ContainsKey(id));
+            Assert.Equal(preserved, full.CompleteTaskNum.ContainsKey(id));
+            if (!preserved) continue;
+            Assert.Equal(TaskState.Delivery, full.Infos[id].All.Status);
+            Assert.Equal(1, full.CompleteTaskNum[id].All);
+        }
+    }
+
     [Fact]
     public async Task SeparateStandardHostStartsFirstTaskAndUsesItsConfiguredFunctionGates()
     {
@@ -119,6 +204,62 @@ public sealed class StoryOptionalSandboxTests
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("state-link")]
+    [InlineData("state-link-parent")]
+    [InlineData("catalogue-link")]
+    [InlineData("linked-state-file")]
+    [InlineData("linked-catalogue-child")]
+    [InlineData("state-inside-catalogue")]
+    [InlineData("catalogue-inside-state")]
+    public void DesktopRejectsOverlappingOrLinkedPathsBeforeCreatingState(string layout)
+    {
+        var root = Directory.CreateTempSubdirectory("ro3emu-crf-paths-");
+        try
+        {
+            string catalogue = root.CreateSubdirectory("catalogue").FullName;
+            string empty = Directory.CreateDirectory(Path.Combine(catalogue, "empty")).FullName;
+            string state = Path.Combine(root.FullName, "state");
+            switch (layout)
+            {
+                case "state-link":
+                case "state-link-parent":
+                    Directory.CreateSymbolicLink(state, empty);
+                    state = layout == "state-link-parent" ? Path.Combine(state, "new") : state + Path.DirectorySeparatorChar;
+                    break;
+                case "catalogue-link":
+                    string alias = Path.Combine(root.FullName, "alias");
+                    Directory.CreateSymbolicLink(alias, catalogue);
+                    catalogue = alias;
+                    state = empty;
+                    break;
+                case "linked-state-file":
+                    Directory.CreateDirectory(state);
+                    File.WriteAllText(Path.Combine(state, ".crf-story-optional"), "");
+                    File.CreateSymbolicLink(Path.Combine(state, "ro3emu.db"), Path.Combine(empty, "missing"));
+                    break;
+                case "linked-catalogue-child":
+                    Directory.CreateSymbolicLink(Path.Combine(catalogue, "alias"), state);
+                    break;
+                case "state-inside-catalogue":
+                    state = Path.Combine(root.FullName, "sibling", "..", "catalogue", "empty", "new");
+                    break;
+                case "catalogue-inside-state":
+                    state = root.FullName;
+                    break;
+            }
+            var entries = root.EnumerateFileSystemInfos().Select(entry => entry.Name).Order().ToArray();
+            var error = Assert.Throws<InvalidOperationException>(() => ServerHost.ResolveOptions([
+                $"--Ro3Emu:DataDir={state}", $"--Ro3Emu:GameDataDir={catalogue}", $"--Ro3Emu:StoryOptionalSpawnScene={Field}",
+                "--Ro3Emu:BindAddress=127.0.0.1", "--Ro3Emu:PublicHost=127.0.0.1", "--Ro3Emu:GmOpenWhenEmpty=false", "--Ro3Emu:OpenContent:Enabled=false",
+            ]));
+            Assert.Contains(layout.Contains("inside", StringComparison.Ordinal) ? "separate absolute" : "link-free", error.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(empty));
+            Assert.Equal(entries, root.EnumerateFileSystemInfos().Select(entry => entry.Name).Order());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task SandboxRefusesAConfiguredSpawnWithoutNavigation()
     {
@@ -130,6 +271,38 @@ public sealed class StoryOptionalSandboxTests
         });
         var error = await Assert.ThrowsAsync<InvalidOperationException>(host.StartAsync);
         Assert.Contains("walkable born point and nav data", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SandboxRefusesAWalkableSpawnThatRequiresDungeonAdmission()
+    {
+        using var catalogue = new Catalogue();
+        catalogue.AddDungeon(Field);
+        await using var host = CreateSyntheticUnstarted(o => Configure(o, catalogue, sandbox: true));
+        Assert.NotNull(host.Service<SceneService>().Unplaceable(Field));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(host.StartAsync);
+        Assert.Contains($"StoryOptionalSpawnScene {Field}", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SandboxKafraTravelUsesPublicSceneAdmission(bool dungeon)
+    {
+        using var catalogue = new Catalogue();
+        if (dungeon) catalogue.AddDungeon(SyntheticData.Town);
+        await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox: true));
+        await using var player = await host.InWorldAsync("Travel");
+        var kafra = Assert.Single(host.Service<WorldData>().Map(Field)!.Npcs, npc => npc.Kind == WorldNpcKind.Kafra);
+        await player.SendGameAsync(SceneService.NpcInteraction, new NpcInteractionReq
+        {
+            NpcUid = kafra.Uid, InteractionId = 9, TargetSceneEntry = SyntheticData.Town,
+        });
+        var reply = await NextAsync(player, SceneService.NpcInteraction, NpcInteractionRsp.Parser);
+        Assert.Equal(dungeon ? ErrorCodes.FeatureUnavailable : 0, reply.Result);
+        if (!dungeon)
+            await host.UntilAsync(() => host.Session(player).SceneEntry == SyntheticData.Town, "ordinary travel entered the town");
+        else Assert.Equal(Field, host.Session(player).SceneEntry);
     }
 
     [Fact]
@@ -325,6 +498,7 @@ public sealed class StoryOptionalSandboxTests
             Write("sceneeditor/synthetic_field.json", $$"""
                 {
                   "m_kBornPoints": [ { "isDefault": true, "position": { "x": 10, "y": 0, "z": 10 }, "direction": 0 } ],
+                  "kNpcList": { "1": { "NpcTag": 28, "NpcId": 9830, "x": 10, "z": 10 } },
                   "m_kWorldMonsterSpawnGroups": { "1": {
                     "Id": 1, "genNumberRandomRange": { "x": 1, "y": 1 }, "reSpawnTime": { "x": 60, "y": 60 }
                   } },
@@ -334,11 +508,14 @@ public sealed class StoryOptionalSandboxTests
                 }
                 """);
             Write("config/NPCConfig.json", $$"""
-                { "{{Monster}}": { "_iID": {{Monster}}, "_iNPCType": 1, "_iLevel": 1, "_iAttribute": 9812, "_iCamp": 2, "_iSpeed": 0, "_iDrop": 9813 } }
+                { "9830": { "_iID": 9830 }, "{{Monster}}": { "_iID": {{Monster}}, "_iNPCType": 1, "_iLevel": 1, "_iAttribute": 9812, "_iCamp": 2, "_iSpeed": 0, "_iDrop": 9813 } }
                 """);
             Write("config/AttriMonsterConfig.json", """{ "9812": { "_iID": 9812, "_kAttri": [ [ 101, 10 ] ] } }""");
+            Write("sceneeditor/MapLinkData.json", $$"""{ "Capra": { "{{SyntheticData.Town}}": {} } }""");
             WriteNavigation();
         }
+
+        public void AddDungeon(long scene) => Write("config/DungeonConfig.json", $$"""{ "{{scene}}": { "_iID": {{scene}} } }""");
 
         private void WriteNavigation()
         {
@@ -363,6 +540,7 @@ public sealed class StoryOptionalSandboxTests
                 {
                   "{{TaskService.FirstTask}}": { "_iTaskID": {{TaskService.FirstTask}}, "_iTaskType": 1, "_kAcceptTask": [1],
                     "_kProgressTarget": [ [104002, {{Monster}}, 1] ], "_kDeliverTask": [1], "_iAward": 9814, "_kEXP": [1, 50] },
+                  "{{RingTask}}": { "_iTaskID": {{RingTask}}, "_iTaskType": 24, "_kProgressTarget": [ [101002, 2] ] },
                   "{{HistoricalTask}}": { "_iTaskID": {{HistoricalTask}}, "_iTaskType": 2,
                     "_kPreTask": [{{TaskService.FirstTask}}], "_kProgressTarget": [ [101002, 2] ] }
                 }
@@ -404,7 +582,7 @@ public sealed class StoryOptionalSandboxTests
                 """);
         }
 
-        private void Write(string path, string json) => File.WriteAllText(Path.Combine(Root, path), json);
+        public void Write(string path, string json) => File.WriteAllText(Path.Combine(Root, path), json);
 
         public void Dispose() => Directory.Delete(Root, recursive: true);
     }

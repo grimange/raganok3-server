@@ -427,7 +427,10 @@ public sealed partial class WildAfkService : IGameTicker
     }
 
     /// <summary>Daily row 106 is one 500130 delivery for [106901,3600]; held awards must not expire.</summary>
-    internal static bool PendingDailyAward(State? afk, DailyActivityService.DailyState? daily,
+    private bool PendingDailyAward(State? afk, DailyActivityService.DailyState? daily, DBTaskInfo? quests, DBDailyActivityInfo? rows) =>
+        _tasks.StoryEnabled && HasUnsettledDailyAward(afk, daily, quests, rows);
+
+    internal static bool HasUnsettledDailyAward(State? afk, DailyActivityService.DailyState? daily,
         DBTaskInfo? quests, DBDailyActivityInfo? rows) => afk != null && daily?.DailyEpoch == afk.DailyEpoch
         && afk.ConsumedTodaySeconds >= 3600 && quests?.Infos.ContainsKey(500130) == true
         && quests.CompleteTaskNum.GetValueOrDefault(500130) == 0

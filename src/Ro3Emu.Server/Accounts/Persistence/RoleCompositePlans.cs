@@ -8,24 +8,28 @@ internal sealed class OwnerRevisionConflictException : RolePlanConflictException
 internal sealed class RoleDailyResetPlan : DbPlan
 {
     private readonly long _id;
-    private readonly byte[] _daily, _tasks;
+    private readonly byte[] _daily;
+    private readonly byte[]? _tasks;
     private readonly string _currency;
-    internal RoleDailyResetPlan(long id, byte[] daily, byte[] tasks, string currency)
+    internal RoleDailyResetPlan(long id, byte[] daily, byte[]? tasks, string currency)
     {
-        _id = id; _daily = (byte[])daily.Clone(); _tasks = (byte[])tasks.Clone(); _currency = currency;
+        _id = id; _daily = (byte[])daily.Clone(); _tasks = tasks == null ? null : (byte[])tasks.Clone(); _currency = currency;
     }
-    internal override int Bytes => 128 + _daily.Length + _tasks.Length + _currency.Length * 2;
+    internal override int Bytes => 128 + _daily.Length + (_tasks?.Length ?? 0) + _currency.Length * 2;
     internal override string Label => "role/daily-reset";
     internal override IReadOnlyList<long> RolePins => [_id];
-    internal override IReadOnlyList<RoleRevisionKey> RoleWrites => [RevisionStore.Role(_id, "daily"), RevisionStore.Role(_id, "tasks"), RevisionStore.Role(_id, RevisionStore.Progress)];
+    internal override IReadOnlyList<RoleRevisionKey> RoleWrites => _tasks == null
+        ? [RevisionStore.Role(_id, "daily"), RevisionStore.Role(_id, RevisionStore.Progress)]
+        : [RevisionStore.Role(_id, "daily"), RevisionStore.Role(_id, "tasks"), RevisionStore.Role(_id, RevisionStore.Progress)];
     // The reset's quests and daily rows are written as given: a quest refresh right after the reset then finds the
     // quests it only re-derived unchanged instead of writing them again on the loop.
-    internal override IReadOnlyList<(long Role, string Column, byte[] Value)> WrittenBlobs => [(_id, "daily", _daily), (_id, "tasks", _tasks)];
+    internal override IReadOnlyList<(long Role, string Column, byte[] Value)> WrittenBlobs => _tasks == null
+        ? [(_id, "daily", _daily)] : [(_id, "daily", _daily), (_id, "tasks", _tasks)];
     internal override object Execute(SqliteConnection db, SqliteTransaction tx)
     {
-        using var cmd = DbSql.Command(db, tx, "UPDATE role SET daily=$daily,tasks=$tasks,currency=$currency WHERE id=$id");
+        using var cmd = DbSql.Command(db, tx, "UPDATE role SET daily=$daily,tasks=COALESCE($tasks,tasks),currency=$currency WHERE id=$id");
         cmd.Parameters.AddWithValue("$id", _id); cmd.Parameters.AddWithValue("$daily", _daily);
-        cmd.Parameters.AddWithValue("$tasks", _tasks); cmd.Parameters.AddWithValue("$currency", _currency);
+        cmd.Parameters.AddWithValue("$tasks", (object?)_tasks ?? DBNull.Value); cmd.Parameters.AddWithValue("$currency", _currency);
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException($"No role {_id} for daily reset");
         return true;
     }

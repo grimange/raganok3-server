@@ -32,10 +32,7 @@ internal static class StoryOptionalSandbox
         int[] ports = [options.HttpPort, options.MicroGatePort, options.GameGatePort];
         if (ports.Any(p => p is < 1 or > 65535) || ports.Distinct().Count() != ports.Length)
             throw new InvalidOperationException("The CRF desktop requires three distinct HTTP, micro and game ports.");
-        if (!Path.IsPathFullyQualified(options.DataDir) || options.GameDataDir is not { } gameData
-            || !Path.IsPathFullyQualified(gameData) || !Directory.Exists(gameData)
-            || ContainsPath(options.DataDir, gameData) || ContainsPath(gameData, options.DataDir))
-            throw new InvalidOperationException("The CRF desktop requires separate absolute DataDir and GameDataDir paths and an existing catalogue.");
+        ValidateDirectories(options);
 
         options.Panel.Enabled = false;
         options.Voice.Port = 0;
@@ -44,6 +41,52 @@ internal static class StoryOptionalSandbox
         options.Feedback.DiscordWebhookUrl = null;
         options.SoloWorld.Bots = 0;
         options.PreloadGameData = true;
+    }
+
+    // Run during option resolution: the CLI can process a pending restore before it constructs the host.
+    private static void ValidateDirectories(ServerOptions options)
+    {
+        if (!Path.IsPathFullyQualified(options.DataDir) || options.GameDataDir is not { } catalogue
+            || !Path.IsPathFullyQualified(catalogue))
+            throw new InvalidOperationException("The CRF desktop requires separate absolute DataDir and GameDataDir paths.");
+
+        // Use the same normalized paths for validation and for every subsequent file operation.
+        string state = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.DataDir));
+        catalogue = Path.TrimEndingDirectorySeparator(Path.GetFullPath(catalogue));
+        if (!Directory.Exists(catalogue) || ContainsPath(state, catalogue) || ContainsPath(catalogue, state))
+            throw new InvalidOperationException("The CRF desktop requires separate absolute DataDir and GameDataDir paths and an existing catalogue.");
+        CheckDirectoryTree(catalogue);
+        CheckDirectoryTree(state);
+        if (!File.Exists(Path.Combine(state, DataMarker)) && Directory.Exists(state) && Directory.EnumerateFileSystemEntries(state).Any())
+            throw new InvalidOperationException("The CRF desktop requires an empty disposable DataDir on first launch.");
+        options.GameDataDir = catalogue;
+        options.DataDir = state;
+    }
+
+    private static void CheckDirectoryTree(string path)
+    {
+        var root = new DirectoryInfo(path);
+        for (var parent = root; parent != null; parent = parent.Parent)
+        {
+            try { RejectLink(parent.FullName, File.GetAttributes(parent.FullName)); }
+            catch (FileNotFoundException) { } // State and its parents may be created on the first start.
+            catch (DirectoryNotFoundException) { }
+        }
+        if (!root.Exists) return;
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(root);
+        while (pending.TryPop(out var directory))
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                RejectLink(entry.FullName, entry.Attributes);
+                if (entry is DirectoryInfo child) pending.Push(child);
+            }
+    }
+
+    private static void RejectLink(string path, FileAttributes attributes)
+    {
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException($"The CRF desktop requires link-free state and catalogue paths: {path}");
     }
 
     internal static void CheckDataDirectory(ServerOptions options)
@@ -56,8 +99,6 @@ internal static class StoryOptionalSandbox
             throw new InvalidOperationException("This data directory belongs to the CRF story-optional profile.");
         }
         if (!sandbox) return;
-        if (Directory.Exists(options.DataDir) && Directory.EnumerateFileSystemEntries(options.DataDir).Any())
-            throw new InvalidOperationException("The CRF desktop requires an empty disposable DataDir on first launch.");
         Directory.CreateDirectory(options.DataDir);
         using var profileMarker = new FileStream(marker, FileMode.CreateNew);
     }
@@ -85,8 +126,8 @@ internal static class StoryOptionalSandbox
         _ => false,
     };
 
-    internal static bool IsTravelMap(GameData data, WorldData world, long scene) =>
-        MapConfig.Get(data, scene)?.SceneType is City or Field or Cave && world.ClientCanEnter(scene);
+    internal static bool IsTravelMap(GameData data, SceneService scenes, long scene) =>
+        MapConfig.Get(data, scene)?.SceneType is City or Field or Cave && scenes.Unplaceable(scene) == null;
 
     internal static bool AllowsMicroCall(string service, string method) => (service, method) is
         ("LoginService", "verifySdk" or "getRoleInfo") or ("PhonestGate", "bind" or "unbind" or "refreshAuth")
@@ -94,12 +135,12 @@ internal static class StoryOptionalSandbox
 }
 
 internal sealed class StoryOptionalPreload(
-    IOptions<ServerOptions> options, WorldData world, GameData data, SkillService skills) : IHostedService
+    IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
         long scene = options.Value.StoryOptionalSpawnScene;
-        if (!StoryOptionalSandbox.IsTravelMap(data, world, scene)
+        if (!StoryOptionalSandbox.IsTravelMap(data, scenes, scene)
             || world.Map(scene) is not { Nav: not null, Born: { } born } map || !WalkableBorn(map, born))
             throw new InvalidOperationException($"StoryOptionalSpawnScene {scene} needs an enterable city, field or cave with a walkable born point and nav data.");
         int attackId = skills.NormalAttack(RoleSessionService.NoviceCareer);

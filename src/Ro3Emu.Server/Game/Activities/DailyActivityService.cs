@@ -96,11 +96,22 @@ public sealed partial class DailyActivityService : IGameTicker
     {
         var saved = _roles.LoadDaily(session.Role!.Id);
         var state = saved == null ? new DailyState() : JsonSerializer.Deserialize<DailyState>(saved) ?? new DailyState();
-        var taskBytes = _roles.LoadTasks(session.Role.Id);
-        var taskInfo = taskBytes != null ? DBTaskInfo.Parser.ParseFrom(taskBytes) : new DBTaskInfo();
+        var taskInfo = _tasks.StoryEnabled ? LoadResetTasks(session.Role.Id) : null;
         // Selection owns the realm before the first packet; this branch never awaits a writer admission.
         RolloverAsync(session, state, taskInfo, localNow ?? _clock.GetLocalNow().DateTime,
             synchronous: true).GetAwaiter().GetResult();
+    }
+
+    private DBTaskInfo LoadResetTasks(long roleId) => DBTaskInfo.Parser.ParseFrom(_roles.LoadTasks(roleId) ?? []);
+
+    private static void RemoveResetTasks(DBTaskInfo? tasks, IEnumerable<long> ids)
+    {
+        if (tasks == null) return; // CRF leaves the original quest blob outside the rollover transaction.
+        foreach (long id in ids)
+        {
+            tasks.Infos.Remove(id);
+            tasks.CompleteTaskNum.Remove(id);
+        }
     }
 
     /// <summary>
@@ -109,7 +120,7 @@ public sealed partial class DailyActivityService : IGameTicker
     /// the old period in place (and retryable). Login passes the stored state; the running reset passes clones of
     /// the session's own state, so nothing is re-read from SQL. Returns the committed quests when they were reset.
     /// </summary>
-    private async Task<DBTaskInfo?> RolloverAsync(GameSession session, DailyState state, DBTaskInfo taskInfo,
+    private async Task<DBTaskInfo?> RolloverAsync(GameSession session, DailyState state, DBTaskInfo? taskInfo,
         DateTime now, bool synchronous = false)
     {
         long previousDailyEpoch = state.DailyEpoch, previousWeeklyEpoch = state.WeeklyEpoch;
@@ -120,7 +131,7 @@ public sealed partial class DailyActivityService : IGameTicker
         bool resetDaily = state.DailyEpoch != 0 && state.DailyEpoch < daily;
         bool resetWeekly = state.WeeklyEpoch != 0 && state.WeeklyEpoch < weekly;
         // A completed AFK objective whose award was held must settle in its own period, also after reconnect.
-        if (resetDaily && WildAfkService.PendingDailyAward(session.Activities.WildAfk, state, taskInfo, rows))
+        if (resetDaily && WildAfkService.HasUnsettledDailyAward(session.Activities.WildAfk, state, taskInfo, rows))
         {
             session.Activities.Daily = state;
             session.Activities.DailyRows = rows;
@@ -132,12 +143,11 @@ public sealed partial class DailyActivityService : IGameTicker
             {
                 if (Available(session, def)) rows.ActivityData[def.Id] = NewRow(def.Id, daily);
                 else rows.ActivityData.Remove(def.Id);
-                foreach (long id in def.Tasks) { taskInfo.Infos.Remove(id); taskInfo.CompleteTaskNum.Remove(id); }
+                RemoveResetTasks(taskInfo, def.Tasks);
             }
             if (resetDaily)
             {
-                foreach (var id in RingStarts.SelectMany(start => Enumerable.Range(start, 10)))
-                { taskInfo.Infos.Remove(id); taskInfo.CompleteTaskNum.Remove(id); }
+                RemoveResetTasks(taskInfo, RingStarts.SelectMany(start => Enumerable.Range(start, 10)).Select(id => (long)id));
                 OweCompensation(session, state, previousDailyEpoch); // DailyActivityService.Compensation.cs
                 state.Claims.RemoveWhere(IsDailyStage);
                 state.ActiveRingStart = 0;
@@ -163,13 +173,14 @@ public sealed partial class DailyActivityService : IGameTicker
         long livenessSink = resetDaily ? currency.GetValueOrDefault(Liveness) : 0;
         if (resetDaily) currency[Liveness] = 0;
         var afk = resetDaily && PlanAfkRollover is { } plan ? plan(session) : null;
-        byte[] dailyBytes = JsonSerializer.SerializeToUtf8Bytes(state), taskBytes = taskInfo.ToByteArray();
+        byte[] dailyBytes = JsonSerializer.SerializeToUtf8Bytes(state);
+        byte[]? taskBytes = taskInfo?.ToByteArray();
         byte[] outcome = JsonSerializer.SerializeToUtf8Bytes(new
         {
             Version = 1, PreviousDailyEpoch = previousDailyEpoch, DailyEpoch = daily,
             PreviousWeeklyEpoch = previousWeeklyEpoch, WeeklyEpoch = weekly,
             DailyHash = Convert.ToHexString(SHA256.HashData(dailyBytes)),
-            TasksHash = Convert.ToHexString(SHA256.HashData(taskBytes)),
+            TasksHash = taskBytes == null ? null : Convert.ToHexString(SHA256.HashData(taskBytes)),
             AfkHash = afk is { } prepared ? Convert.ToHexString(SHA256.HashData(prepared.Bytes)) : null
         });
         var economy = new EconomyMutation(Guid.NewGuid().ToString("N"), session.Account!, session.Role!.Id,
@@ -535,7 +546,7 @@ public sealed partial class DailyActivityService : IGameTicker
             // after its single commit. Without quest data the stored blob is carried through unchanged.
             var current = JsonSerializer.Deserialize<DailyState>(JsonSerializer.SerializeToUtf8Bytes(session.Activities.Daily))!;
             current.Rows = Rows(session).ToByteArray();
-            var quests = session.Tasks?.Clone() ?? DBTaskInfo.Parser.ParseFrom(_roles.LoadTasks(session.Role.Id) ?? []);
+            var quests = _tasks.StoryEnabled ? session.Tasks?.Clone() ?? LoadResetTasks(session.Role.Id) : null;
             var committed = await RolloverAsync(session, current, quests, now);
             await SendCompensationAsync(session);
             if (session.Tasks != null)

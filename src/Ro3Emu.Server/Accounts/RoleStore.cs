@@ -284,7 +284,7 @@ public sealed class RoleStore(AccountStore accounts)
     /// <summary>A rollover writes quest progress, daily state and currency in one SQLite transaction.</summary>
     /// <summary>The daily period reset: daily rows, quests, liveness currency and (when given) the AFK allowance of
     /// the new day are one transaction, so no crash can leave a restored AFK bank beside an unreset day or the reverse.</summary>
-    public void SaveDailyReset(long id, byte[] daily, byte[] tasks, string currency, RoleProgress progress,
+    public void SaveDailyReset(long id, byte[] daily, byte[]? tasks, string currency, RoleProgress progress,
         EconomyMutation economy, byte[]? wildAfk = null)
     {
         var builder = DailyResetBuilder(id, daily, tasks, currency, progress, economy, wildAfk);
@@ -292,7 +292,7 @@ public sealed class RoleStore(AccountStore accounts)
         progress.SourceRevision = builder.CommittedVector(id, RevisionStore.Progress);
     }
 
-    internal async Task SaveDailyResetAsync(long id, byte[] daily, byte[] tasks, string currency,
+    internal async Task SaveDailyResetAsync(long id, byte[] daily, byte[]? tasks, string currency,
         RoleProgress progress, EconomyMutation economy, byte[]? wildAfk = null)
     {
         var builder = DailyResetBuilder(id, daily, tasks, currency, progress, economy, wildAfk);
@@ -300,7 +300,7 @@ public sealed class RoleStore(AccountStore accounts)
             progress.SourceRevision = builder.CommittedVector(id, RevisionStore.Progress));
     }
 
-    private RoleItemPlanBuilder DailyResetBuilder(long id, byte[] daily, byte[] tasks, string currency,
+    private RoleItemPlanBuilder DailyResetBuilder(long id, byte[] daily, byte[]? tasks, string currency,
         RoleProgress progress, EconomyMutation economy, byte[]? wildAfk)
     {
         if (economy.CommandKind != "cd13e/daily-reset" || economy.ActorRoleId != id)

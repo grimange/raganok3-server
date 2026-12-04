@@ -112,12 +112,7 @@ public sealed partial class SceneService(
         var role = s.Role;
         var lease = s.Attachment;
         var map = worldData.Map(scene);
-        // Unknown scene: refuse, unless no client data was exported at all (then nothing is known and anything goes).
-        if (map == null && data.Table("MapConfig").Count > 0) return false;
-        // Dungeon admission belongs to 30400 / 32801; a generic teleport must not create a public dungeon.
-        if (data.Row("DungeonConfig", scene) != null && instanceId == 0) return false;
-        // (inferred) A scene the client lacks a Unity scene or its scene-editor module for never loads.
-        if (map != null && !worldData.ClientCanEnter(scene)) return false;
+        if (Unplaceable(scene, map, instanceId) != null) return false;
         if (s.WorldState.SceneRecoveryRequired || s.Handoff is { Completing: false }) return false;
         if (s.Handoff is { Completing: true } completing && completing.Destination.SceneEntry == scene)
         {
@@ -240,11 +235,13 @@ public sealed partial class SceneService(
     /// Why a plain map change (warp, login) cannot place a player on <paramref name="scene"/>, or null when it can:
     /// the same rules <see cref="EnterSceneAsync"/> applies before it sends 70010.
     /// </summary>
-    public string? Unplaceable(long scene)
+    public string? Unplaceable(long scene) => Unplaceable(scene, worldData.Map(scene), instanceId: 0);
+
+    private string? Unplaceable(long scene, MapWorld? map, long instanceId)
     {
-        if (worldData.Map(scene) == null) return data.Table("MapConfig").Count > 0 ? "there is no such scene" : null;
-        if (data.Row("DungeonConfig", scene) != null) return "it is a dungeon scene, entered only through its dungeon";
-        return worldData.WhyClientCannotEnter(scene);
+        if (map == null && data.Table("MapConfig").Count > 0) return "there is no such scene";
+        if (instanceId == 0 && Data.Config.DungeonConfig.Get(data, scene) != null) return "it is a dungeon scene, entered only through its dungeon";
+        return map == null ? null : worldData.WhyClientCannotEnter(scene);
     }
 
     /// <summary>A server-chosen position for a login: the saved one when it is walkable, else the map's born point.</summary>
@@ -514,8 +511,8 @@ public sealed partial class SceneService(
     private bool SandboxTravelInteraction(WorldNpc npc, NpcInteractionReq req) =>
         req.InteractionId switch
         {
-            InteractPortal when npc.Target is { } target => StoryOptionalSandbox.IsTravelMap(data, worldData, target.Map),
-            InteractKafraTeleport when npc.Kind == WorldNpcKind.Kafra => StoryOptionalSandbox.IsTravelMap(data, worldData, req.TargetSceneEntry),
+            InteractPortal when npc.Target is { } target => StoryOptionalSandbox.IsTravelMap(data, this, target.Map),
+            InteractKafraTeleport when npc.Kind == WorldNpcKind.Kafra => StoryOptionalSandbox.IsTravelMap(data, this, req.TargetSceneEntry),
             _ => false,
         };
 
@@ -547,7 +544,7 @@ public sealed partial class SceneService(
         int result = !known ? ErrorCodes.SceneMissing : s.Dead && !RescueTarget(s, req.TargetMapId) ? ErrorCodes.TeleportDead : 0;
         if (result == 0 && options.Value.StoryOptionalSpawnScene is > 0 and var spawn
             && ((req.TargetMapId != s.SceneEntry && req.TargetMapId != spawn)
-                || !StoryOptionalSandbox.IsTravelMap(data, worldData, req.TargetMapId)))
+                || !StoryOptionalSandbox.IsTravelMap(data, this, req.TargetMapId)))
             result = ErrorCodes.FeatureUnavailable;
         if (result == 0 && options.Value.StoryOptionalSpawnScene == 0 && !TravelPasses(s, TravelAllowed(s, req.TargetMapId),
             $"30012 scene {s.SceneEntry} -> {req.TargetMapId}, reason {req.TeleportReason?.EType}"))
