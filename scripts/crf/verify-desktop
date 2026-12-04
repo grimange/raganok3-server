@@ -44,7 +44,24 @@ git -C "$tmp" -c user.name=Test -c user.email=test@localhost commit -q --allow-e
 git -C "$tmp" branch deploy/utcp-dev01
 git -C "$tmp" -c user.name=Test -c user.email=test@localhost commit -q --allow-empty -m next
 install -m 755 scripts/crf/hooks/reference-transaction "$tmp/.git/hooks/"
-git -C "$tmp" branch crf/allowed
-if git -C "$tmp" update-ref "$ap" HEAD; then echo 'Unexpected local AP update' >&2; exit 1; fi
-test "$(git -C "$tmp" rev-parse "$ap")" = "$(git -C "$tmp" rev-parse HEAD^)"
+fixture_pin=$(git -C "$tmp" rev-parse HEAD^)
+refuse_ap_change() {
+    if output=$(git -C "$tmp" "$@" 2>&1); then
+        printf 'Unexpected local AP permission for git %s\n' "$*" >&2
+        exit 1
+    fi
+    case "$output" in
+        *'CRF desktop checkout protects the local AP deployment branch'*) ;;
+        *) printf '%s\n' "$output" >&2; exit 1 ;;
+    esac
+    test "$(git -C "$tmp" rev-parse --verify "$ap")" = "$fixture_pin"
+    printf 'AP guard refused git %s\n' "$*"
+}
+refuse_ap_change update-ref "$ap" HEAD
+refuse_ap_change branch -d "${ap#refs/heads/}"
+refuse_ap_change branch -D "${ap#refs/heads/}"
+refuse_ap_change update-ref -d "$ap"
+git -C "$tmp" branch crf/allowed "$fixture_pin"
+git -C "$tmp" branch -f crf/allowed HEAD
+git -C "$tmp" branch -d crf/allowed
 echo 'Verified fork defaults, tracking, hook routing and AP ref protection.'

@@ -2,8 +2,11 @@
 set -eu
 [ "$1" = prepared ] || exit 0
 while read -r old new ref; do
-    if [ "$ref" = refs/heads/deploy/utcp-dev01 ] && [ "$old" != "$new" ]; then
-        echo 'CRF desktop checkout protects the local AP deployment branch' >&2
-        exit 1
-    fi
+    [ "$ref" = refs/heads/deploy/utcp-dev01 ] || continue
+    # Git can report zero for both OIDs when deleting a ref.
+    case "$new" in
+        *[!0]*) [ "$old" = "$new" ] && continue ;;
+    esac
+    echo 'CRF desktop checkout protects the local AP deployment branch' >&2
+    exit 1
 done
