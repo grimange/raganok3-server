@@ -8,6 +8,10 @@ Resolve the active identity with whoami and discover the existing RO3 Custom RPG
 its owner, description, comments and dependency relations. When planning new work, search all project
 pages for an existing objective. Keep its native ticket through implementation, review and rework.
 
+Use the [CRF strategic vision](../../../docs/systems/crf-vision.md) to interpret milestones and the assigned
+ticket to scope delivery and review. CRF-7 qualifies the Phase 1A MVP. Defer detailed post-MVP planning until
+that qualification. Phase 2 requires operator acceptance of SCE v1.0 and a qualified reconstruction baseline.
+
 - **Planner** records the deliverable, boundaries, dependencies and measurable acceptance in the ticket.
   Queue scoped candidates in In Ready. A queued ticket needs an authorized assignment and satisfied prerequisites.
 - **Worker** claims the assignment under their own identity, moves it to In Progress and reads back owner and

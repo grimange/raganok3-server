@@ -4,7 +4,7 @@
 
 Use our RO3Emu fork as the runtime for an opt-in desktop RPG sandbox. Keep exported RO3 data as the compatibility catalogue and load original CRF content from validated, versioned JSON packs. Reuse existing gameplay services and give CRF quests independent durable state. An author should be able to change the encounter and its rewards by editing the pack and restarting the desktop host.
 
-**Phase 1** qualifies the server-authoritative content engine using a synthetic desktop host, normal server routes and durable evidence. CRF-2 verifies desktop readiness and records a bounded compatibility probe of the unchanged client. The probe informs presentation choices and can finish with failed or unavailable client surfaces. **Phase 2** integrates and transforms the reconstructed RO3 client and owns full player-visible acceptance.
+This assessment covers the **Phase 1A Server Content Engine MVP**. CRF-7 qualifies the quest lifecycle using a synthetic desktop host, normal server routes and durable evidence. CRF-2 verifies desktop readiness and records a bounded compatibility probe of the unchanged client. Failed or unavailable client surfaces can be recorded for Phase 2. Client transformation requires operator acceptance of the integrated SCE v1.0 campaign in Phase 1D and a qualified reconstruction baseline. [CRF strategic vision](crf-vision.md)
 
 The reference is `grimange/raganok3-server` branch `deploy/utcp-dev01` at `8237991900b45cd546e380ceb46caa86c7b9d858`. The checked-out HEAD, local remote-tracking ref and GitHub's advertised branch ref agreed. The merge's diff against its upstream-side parent adds deployment and panel material, which is outside CRF. The reference establishes the code under review. The assessment used static source inspection, checked-in client evidence and test inventory. No server or client session was run. `dotnet` was unavailable on the assessment host, so there is no new baseline test result. Live AP behavior and the exact desktop client/export pair remain runtime qualification items. [Fork baseline](https://github.com/grimange/raganok3-server/commit/8237991900b45cd546e380ceb46caa86c7b9d858)
 
@@ -69,6 +69,8 @@ One original solo quest in a known outdoor area, exercised by a fresh non-GM rol
 Use the existing `SyntheticHost` or protocol harness and invented fixture data. Add the minimum invented original task definitions needed for the standard-profile comparison if using synthetic data. Export-backed tests supply extra coverage. Keep client exports and logs outside version control. [Testing guide](../guide/testing.md)
 
 ## Dependency-ordered roadmap
+
+CRF-7 is the Phase 1A MVP acceptance milestone. CRF-6, CRF-8 and CRF-9 retain their existing post-MVP scope and dependencies. Detailed planning for the rest of Phase 1 follows MVP qualification.
 
 | Kaneo | Depends on | Work and exit evidence |
 | --- | --- | --- |

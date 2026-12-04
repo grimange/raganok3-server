@@ -4,6 +4,11 @@ Use the existing **RO3 Custom RPG Foundation** Kaneo project. Git holds the impl
 guidance. Kaneo holds assignments, dependencies, evidence handoffs, verdicts and operator acceptance. CRF-10
 gates desktop readiness (CRF-2) and the first implementation (CRF-3). CRF-1 owns the assessment and roadmap.
 
+Use the [CRF strategic vision](../systems/crf-vision.md) for milestone scope and the
+[MVP assessment](../systems/custom-rpg-foundation.md) for M1–M6. Operator acceptance of CRF-7 qualifies
+the Phase 1A MVP. Plan Alpha, Beta and v1.0 in detail after MVP qualification. Operator acceptance of
+SCE v1.0 completes Phase 1. Phase 2 also requires a qualified reconstruction baseline.
+
 ## Delivering Phase 1
 
 Prefer a working server slice through the normal host and protocol entry points. Reuse the game loop, durable

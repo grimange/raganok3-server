@@ -74,8 +74,8 @@ client cannot establish is marked `(inferred)` where it is implemented. Never pr
 
 ## CRF desktop assignments
 
-For RO3 Custom RPG Foundation work, start with the assigned CRF Kaneo ticket and
-[desktop operating model](docs/guide/crf-desktop.md). Use the repository's
+For RO3 Custom RPG Foundation work, read the assigned CRF Kaneo ticket in the context of the
+[strategic vision](docs/systems/crf-vision.md) and [desktop operating model](docs/guide/crf-desktop.md). Use the repository's
 [kaneo-pmp-workflow skill](.agents/skills/kaneo-pmp-workflow/SKILL.md) for task transitions and QA handoffs.
 CRF Phase 1 delivers opt-in server behavior on the desktop. Identify authored rules as CRF rules and keep the
 1:1 evidence requirements for original behavior. Work on `crf/desktop` or its scoped `crf/` topic branches.
