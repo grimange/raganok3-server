@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
@@ -24,10 +25,10 @@ public sealed partial class StoryOptionalSandboxTests
         catalogue.Write("config/BaseLvConfig.json", """{"1":{"_iID":1,"_iBaseExp":12},"2":{"_iID":2,"_iBaseExp":20}}""");
         // Isolate one kill worth 7 Base EXP and 1 Job EXP. The story quest must not complete on standard.
         var tasks = ReadTable(catalogue, "TaskConfig");
-        tasks[TaskService.FirstTask.ToString()]!["_kProgressTarget"] = JsonNode.Parse("[[104002,777771,1]]");
+        tasks[TaskService.FirstTask.ToString(CultureInfo.InvariantCulture)]!["_kProgressTarget"] = JsonNode.Parse("[[104002,777771,1]]");
         catalogue.Write("config/TaskConfig.json", tasks.ToJsonString());
         var npcs = ReadTable(catalogue, "NPCConfig");
-        npcs[Monster.ToString()]!["_iLevel"] = 2;
+        npcs[Monster.ToString(CultureInfo.InvariantCulture)]!["_iLevel"] = 2;
         catalogue.Write("config/NPCConfig.json", npcs.ToJsonString());
         await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox));
         long role;
@@ -116,8 +117,8 @@ public sealed partial class StoryOptionalSandboxTests
         const int Group = 10000, Unknown = 987654;
         using var catalogue = new Catalogue();
         var skills = ReadTable(catalogue, "SkillConfig");
-        skills[Attack.ToString()]!["_iQueue"] = 1;
-        skills[Attack.ToString()]!["_iInitialLevel"] = 1;
+        skills[Attack.ToString(CultureInfo.InvariantCulture)]!["_iQueue"] = 1;
+        skills[Attack.ToString(CultureInfo.InvariantCulture)]!["_iInitialLevel"] = 1;
         catalogue.Write("config/SkillConfig.json", skills.ToJsonString());
         catalogue.Write("config/JobConfig.json", """{"1000":{"_iID":1000,"_iJobRank":1,"_kSkillNormalID":[1000001]}}""");
         catalogue.Write("config/SkillTreeConfig.json", """{"1":{"_iID":1,"_iJob":1000,"_iY":1,"_iX1":10000}}""");
@@ -166,9 +167,9 @@ public sealed partial class StoryOptionalSandboxTests
         catalogue.Write("config/JobResonanceActiveConfig.json", """{"1":{"_iId":1,"_iJob":1000,"_iJobResonanceId":2,"_iJobResonanceSkills":[]}}""");
         catalogue.Write("config/JobResonanceConfig.json", """{"2":{"_iJobResonanceId":2,"_kAttribute":[[88888,37]]}}""");
         var items = ReadTable(catalogue, "ItemConfig");
-        items[Gear.ToString()]!["_iEquipId"] = 3990002;
-        items[Timed.ToString()]!["_iTimeBoundEnum"] = 1;
-        items[Timed.ToString()]!["_kTimeBoundPara"] = JsonNode.Parse("[60]");
+        items[Gear.ToString(CultureInfo.InvariantCulture)]!["_iEquipId"] = 3990002;
+        items[Timed.ToString(CultureInfo.InvariantCulture)]!["_iTimeBoundEnum"] = 1;
+        items[Timed.ToString(CultureInfo.InvariantCulture)]!["_kTimeBoundPara"] = JsonNode.Parse("[60]");
         catalogue.Write("config/ItemConfig.json", items.ToJsonString());
         await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox), CreateFakeClock());
         long role, bare;

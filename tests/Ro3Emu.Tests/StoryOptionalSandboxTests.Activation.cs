@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
@@ -100,7 +101,7 @@ public sealed partial class StoryOptionalSandboxTests
     {
         JsonObject Read(string path) => JsonNode.Parse(File.ReadAllText(Path.Combine(catalogue.Root, path)))!.AsObject();
         var npcs = Read("config/NPCConfig.json");
-        npcs[Monster.ToString()]!["_kBornEventBuff"] = JsonNode.Parse("[[97911,-1,1,10000]]");
+        npcs[Monster.ToString(CultureInfo.InvariantCulture)]!["_kBornEventBuff"] = JsonNode.Parse("[[97911,-1,1,10000]]");
         catalogue.Write("config/BuffConfig.json", """{"97911":{"_iID":97911,"_iBuffID":97911,"_iTime":-1}}""");
         npcs["97912"] = JsonNode.Parse("""{"_iID":97912,"_iNPCType":2}""");
         npcs["97913"] = JsonNode.Parse("""{"_iID":97913,"_iNPCType":2}""");

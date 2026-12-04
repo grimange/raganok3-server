@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Google.Protobuf;
@@ -44,8 +45,8 @@ public sealed partial class StoryOptionalSandboxTests
         using var catalogue = new Catalogue();
         const string itemsPath = "config/ItemConfig.json";
         var definitions = JsonNode.Parse(File.ReadAllText(Path.Combine(catalogue.Root, itemsPath)))!.AsObject();
-        definitions[Voucher.ToString()] = JsonNode.Parse("""{"_iID":1255010,"_iType":9,"_iSubType":900,"_iBagTab":1}""");
-        definitions[Card.ToString()] = JsonNode.Parse("""{"_iID":990001,"_iType":4,"_iSubType":400,"_iQuality":3,"_iStackLimit":999,"_iBagTab":3}""");
+        definitions[Voucher.ToString(CultureInfo.InvariantCulture)] = JsonNode.Parse("""{"_iID":1255010,"_iType":9,"_iSubType":900,"_iBagTab":1}""");
+        definitions[Card.ToString(CultureInfo.InvariantCulture)] = JsonNode.Parse("""{"_iID":990001,"_iType":4,"_iSubType":400,"_iQuality":3,"_iStackLimit":999,"_iBagTab":3}""");
         catalogue.Write(itemsPath, definitions.ToJsonString());
         catalogue.Write("config/DropGroupConfig.json", """{"203000":[{"_iID":203000,"_iSerial":1,"_kDropItem":990001,"_iWeights":1,"_iMinNumber":1,"_iMaxNumber":1,"_iMaxLevelLimit":999}]}""");
         await using var host = await StartSyntheticAsync(o => Configure(o, catalogue, sandbox));
