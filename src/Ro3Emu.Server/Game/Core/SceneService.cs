@@ -241,6 +241,8 @@ public sealed partial class SceneService(
     {
         if (map == null && data.Table("MapConfig").Count > 0) return "there is no such scene";
         if (instanceId == 0 && Data.Config.DungeonConfig.Get(data, scene) != null) return "it is a dungeon scene, entered only through its dungeon";
+        if (options.Value.StoryOptionalSpawnScene > 0 && (instanceId != 0 || !StoryOptionalSandbox.IsPublicScene(data, scene)))
+            return "the CRF desktop permits only public cities, fields and caves";
         return map == null ? null : worldData.WhyClientCannotEnter(scene);
     }
 
@@ -511,8 +513,8 @@ public sealed partial class SceneService(
     private bool SandboxTravelInteraction(WorldNpc npc, NpcInteractionReq req) =>
         req.InteractionId switch
         {
-            InteractPortal when npc.Target is { } target => StoryOptionalSandbox.IsTravelMap(data, this, target.Map),
-            InteractKafraTeleport when npc.Kind == WorldNpcKind.Kafra => StoryOptionalSandbox.IsTravelMap(data, this, req.TargetSceneEntry),
+            InteractPortal when npc.Target is { } target => Unplaceable(target.Map) == null,
+            InteractKafraTeleport when npc.Kind == WorldNpcKind.Kafra => Unplaceable(req.TargetSceneEntry) == null,
             _ => false,
         };
 
@@ -544,7 +546,7 @@ public sealed partial class SceneService(
         int result = !known ? ErrorCodes.SceneMissing : s.Dead && !RescueTarget(s, req.TargetMapId) ? ErrorCodes.TeleportDead : 0;
         if (result == 0 && options.Value.StoryOptionalSpawnScene is > 0 and var spawn
             && ((req.TargetMapId != s.SceneEntry && req.TargetMapId != spawn)
-                || !StoryOptionalSandbox.IsTravelMap(data, this, req.TargetMapId)))
+                || Unplaceable(req.TargetMapId) != null))
             result = ErrorCodes.FeatureUnavailable;
         if (result == 0 && options.Value.StoryOptionalSpawnScene == 0 && !TravelPasses(s, TravelAllowed(s, req.TargetMapId),
             $"30012 scene {s.SceneEntry} -> {req.TargetMapId}, reason {req.TeleportReason?.EType}"))

@@ -113,16 +113,6 @@ internal static class StoryOptionalSandbox
 
     internal static bool AllowsFunction(long id) => Functions.Contains(id);
 
-    // CRF: selection, restart and clock callbacks are admissions too. Only the shared role, world,
-    // combat and inventory work can run automatically. Task and daily services enforce their mixed ownership.
-    internal static bool AllowsAutomaticWork(ServerOptions options, object service) => options.StoryOptionalSpawnScene == 0 || service is
-        WorldRoleLifecycle or SceneService or WorldCoreService or WorldInteractionService or TeamService
-        or CharacterService or SkillService or FunctionService or GuideService or TaskService or DailyActivityService
-        or SeasonService or WildAfkService or PowerService or MailService or MarketStore
-        or CombatService or BuffService or MonsterService or PassiveSkills or StealthEffects or KillBagSync
-        or NightCycleService or Deadlines or Game.Persistence.PositionPersistence or Game.Persistence.SettingsPersistence
-        or Game.Persistence.WildAfkPersistence or Diagnostics.SessionCensus;
-
     internal static bool AllowsMessage(uint id) => id switch
     {
         CombatService.UseSkill or CombatService.LockEnemy or CombatService.SkillInterrupt or CombatService.Relive
@@ -136,8 +126,7 @@ internal static class StoryOptionalSandbox
         _ => false,
     };
 
-    internal static bool IsTravelMap(GameData data, SceneService scenes, long scene) =>
-        MapConfig.Get(data, scene)?.SceneType is City or Field or Cave && scenes.Unplaceable(scene) == null;
+    internal static bool IsPublicScene(GameData data, long scene) => MapConfig.Get(data, scene)?.SceneType is City or Field or Cave;
 
     internal static bool AllowsMicroCall(string service, string method) => (service, method) is
         ("LoginService", "verifySdk" or "getRoleInfo") or ("PhonestGate", "bind" or "unbind" or "refreshAuth")
@@ -150,7 +139,7 @@ internal sealed class StoryOptionalPreload(
     public Task StartAsync(CancellationToken cancellationToken)
     {
         long scene = options.Value.StoryOptionalSpawnScene;
-        if (!StoryOptionalSandbox.IsTravelMap(data, scenes, scene)
+        if (!StoryOptionalSandbox.IsPublicScene(data, scene) || scenes.Unplaceable(scene) != null
             || world.Map(scene) is not { Nav: not null, Born: { } born } map || !WalkableBorn(map, born))
             throw new InvalidOperationException($"StoryOptionalSpawnScene {scene} needs an enterable city, field or cave with a walkable born point and nav data.");
         int attackId = skills.NormalAttack(RoleSessionService.NoviceCareer);

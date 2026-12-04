@@ -18,6 +18,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     private readonly GameLoop _loop;
     private readonly ILogger<MonsterService> _log;
     private readonly ReconstructedDungeons? _reconstructed;
+    private readonly bool _ordinaryFieldOnly;
     private readonly BossSkillOptions _bossOptions;
     private readonly Dictionary<(long Scene, int Npc), int> _spawnLimits;
 
@@ -25,6 +26,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         ReconstructedDungeons? reconstructed = null, Microsoft.Extensions.Options.IOptions<ServerOptions>? options = null)
     {
         this._reconstructed = reconstructed;
+        _ordinaryFieldOnly = options?.Value.StoryOptionalSpawnScene > 0;
         _bossOptions = options?.Value.BossSkills ?? new BossSkillOptions();
         _ro1Aggressive = Ro1Aggressive(options?.Value); // MonsterService.Ro1Aggression
         _ro1MaxLevelGap = options?.Value.Ro1AggressiveMaxLevelGap ?? 0;
@@ -124,9 +126,23 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         return attr;
     }
 
+    internal void BindBirthBuffs(BuffService buffs) => Born.Subscribe(async unit =>
+    {
+        unit.EntityExtras = entity => buffs.PopulateEntity(unit, entity);
+        if (Data.Config.NPCConfig.Get(_data, unit.Template.NpcId) is not { } npc) return;
+        foreach (var (buff, ms, chance) in npc.BirthBuffs)
+        {
+            if (unit.Dead || _random.Next(10000) >= chance) continue;
+            if (ms < 0) await buffs.AddPermanentAsync(unit, buff, unit.Uid);
+            else await buffs.AddSupportAsync(unit, buff, ms, unit.Uid);
+        }
+    });
+
     private MonsterTemplate? Build(int npcId, bool machine)
     {
         if (_data.Row("NPCConfig", npcId) is not { } npc || !machine && GameData.Int(npc, "_iNPCType") != 1) return null;
+        var config = new Data.Config.NPCConfig(npc);
+        if (_ordinaryFieldOnly && (machine || !config.IsOrdinaryMonster)) return null;
         int level = (int)GameData.Int(npc, "_iLevel");
         var attr = TemplateAttributes(_data, npc, level);
         long A(long id) => (long)Math.Round(attr.GetValueOrDefault(id));
@@ -174,7 +190,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             SurroundDistance = SurroundSpacing(_data, ai),
             BattleCallRange = aiRow is { } call && new Data.Config.AIConfig(call).BattleCallType == 1 ? new Data.Config.AIConfig(call).BattleCallDistance / 100f : 0,
             DamageRadius = DamageRadiusOf(npc),
-            IsBoss = new Data.Config.NPCConfig(npc).NPCSubType is 3 or 4 or 6,
+            IsBoss = config.NPCSubType is 3 or 4 or 6,
             AnswersBattleCall = aiRow is { } answer && new Data.Config.AIConfig(answer).BattleCallResponse == 1,
             HealsOnReturn = aiRow is not { } heal || new Data.Config.AIConfig(heal).UnFightBUFF.Contains(ResetHealBuff),
             HatredDeclineSpeed = aiRow is { } hds ? (int)new Data.Config.AIConfig(hds).HatredDeclineSpeed : 0,
@@ -361,7 +377,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         state.UsedPoints.Clear();
     }
 
-    /// <summary>After a monster joined its map, from a spawn group or alone (MvpService: NPCConfig _kBornEventBuff).</summary>
+    /// <summary>After a monster joined its map, from a spawn group or alone (NPCConfig _kBornEventBuff).</summary>
     public AsyncHook<MonsterUnit> Born { get; } = new("MonsterService.Born");
 
     /// <summary>

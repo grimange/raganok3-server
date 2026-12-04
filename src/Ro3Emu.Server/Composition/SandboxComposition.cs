@@ -1,0 +1,79 @@
+using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Game;
+using Ro3Emu.Server.Micro;
+
+namespace Ro3Emu.Server;
+
+/// <summary>CRF-3 gameplay owners. Constructing a feature can subscribe to scene, combat and clock events,
+/// so the desktop registers its producers before DI builds the graph and never imports the standard feature modules.</summary>
+internal static class SandboxComposition
+{
+    internal static void AddGameplay(IServiceCollection services)
+    {
+        CombatComposition.AddCombat(services);
+        void Role<T>() where T : class, IRoleLifecycle
+        {
+            services.AddSingleton<T>();
+            services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<T>());
+        }
+        Role<CharacterService>();
+        Role<FunctionService>();
+        Role<GuideService>();
+        Role<SkillService>();
+        Role<TaskService>();
+        services.AddSingleton<TeamService>();
+        Role<DailyActivityService>();
+        services.AddSingleton<ICombatRule>(sp => sp.GetRequiredService<TeamService>());
+        services.AddSingleton<CharacterInventoryService>();
+        services.AddSingleton<CharacterStatsService>();
+        services.AddSingleton<KillBagSync>();
+        services.AddSingleton<PassiveSkills>();
+        services.AddSingleton<StealthEffects>();
+        services.AddSingleton<RewardService>();
+        services.AddSingleton<AwardService>();
+        services.AddSingleton<SeasonService>();
+        services.AddSingleton<TestingSwitches>();
+        services.AddSingleton<ActivityClock>();
+        services.AddSingleton<TimedTodoSchedule>();
+        services.AddSingleton<Game.MailService>();
+        services.AddSingleton<ChatService>();
+        services.AddSingleton<FeedbackService>();
+        services.AddSingleton<ChatFloodGuard>();
+        services.AddSingleton<FriendStore>();
+        services.AddSingleton<GuildStore>();
+        services.AddSingleton<AuctionStore>();
+        services.AddSingleton<NightCycleService>();
+    }
+
+    internal static void AddTickers(IServiceProvider services, GameLoop loop)
+    {
+        void Add<T>() where T : class, IGameTicker => loop.Add(services.GetRequiredService<T>());
+        Add<Deadlines>();
+        Add<MonsterService>();
+        Add<BuffService>();
+        Add<CombatService>();
+        Add<StealthEffects>();
+        Add<PassiveSkills>();
+        Add<TeamService>();
+        Add<DailyActivityService>();
+        Add<KillBagSync>();
+        Add<WorldCoreService>();
+        Add<NightCycleService>();
+        Add<Game.Persistence.PositionPersistence>();
+        Add<Game.Persistence.SettingsPersistence>();
+        Add<Diagnostics.SessionCensus>();
+    }
+
+    internal static void WireGameplay(WebApplication app)
+    {
+        var services = app.Services;
+        services.GetRequiredService<RewardService>();
+        CombatComposition.WireCombat(app);
+        services.GetRequiredService<WorldCoreService>().WireWorldHooks(
+            services.GetRequiredService<MonsterService>(), services.GetRequiredService<ChatService>());
+        services.GetRequiredService<SkillService>().Learned.Subscribe(services.GetRequiredService<CharacterService>().NotifyCareerCapacityAsync);
+        CoreComposition.WireReconnectAndCrypto(app);
+        services.GetRequiredService<PassiveSkills>();
+        services.GetRequiredService<StealthEffects>();
+    }
+}

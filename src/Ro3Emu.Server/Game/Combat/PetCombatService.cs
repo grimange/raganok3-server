@@ -29,12 +29,12 @@ public sealed partial class PetCombatService
     private readonly SessionRegistry _sessions;
     private readonly GameData _data;
     private readonly GameLoop _loop;
-    private readonly PetService _pets;
+    private readonly PetService? _pets;
     private readonly ILogger<PetCombatService> _log;
 
     public PetCombatService(CombatService combat, World world, MonsterService monsters, CharacterService character,
         SkillService skills, SceneService scene, BuffService buffs, SessionRegistry sessions, GameData data,
-        GameLoop loop, PetService pets, ILogger<PetCombatService> log)
+        GameLoop loop, ILogger<PetCombatService> log, PetService? pets = null)
     {
         _combat = combat;
         _world = world;
@@ -48,9 +48,10 @@ public sealed partial class PetCombatService
         _loop = loop;
         _pets = pets;
         _log = log;
+        if (pets == null) return;
         _monsters.AttackPet = MonsterAttackPetAsync;
         _buffs.UnitChanged.Subscribe(PublishTowerPetStatsAsync);
-        WireGuardians();
+        WireGuardians(pets);
         WireCompanions();
     }
 

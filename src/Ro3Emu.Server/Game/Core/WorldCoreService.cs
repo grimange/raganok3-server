@@ -95,11 +95,11 @@ public sealed partial class WorldCoreService : IGameTicker
     private readonly CombatService _combat;
     private readonly BuffService _buffs;
     private readonly TeamService _teams;
-    private readonly DungeonService _dungeons;
+    private readonly DungeonService? _dungeons;
     private readonly DailyActivityService _daily;
-    private readonly SeasonRefineService _seasonRefine;
-    private readonly FirstHeartService _firstHeart;
-    private readonly PersonalService _personal;
+    private readonly SeasonRefineService? _seasonRefine;
+    private readonly FirstHeartService? _firstHeart;
+    private readonly PersonalService? _personal;
     private readonly TimeProvider _clock;
     private readonly GameLoop _loop;
     private readonly PublicLineManager _lines;
@@ -109,8 +109,9 @@ public sealed partial class WorldCoreService : IGameTicker
 
     public WorldCoreService(World world, WorldData worldData, GameData data, RoleStore roles, SessionRegistry sessions,
         SceneService scene, CharacterService character, CombatService combat, BuffService buffs, TeamService teams,
-        GameLoop loop, TimeProvider clock, DungeonService dungeons, SeasonService seasons,
-        DailyActivityService daily, SeasonRefineService seasonRefine, FirstHeartService firstHeart, PersonalService personal, PublicLineManager lines)
+        GameLoop loop, TimeProvider clock, SeasonService seasons,
+        DailyActivityService daily, PublicLineManager lines, DungeonService? dungeons = null,
+        SeasonRefineService? seasonRefine = null, FirstHeartService? firstHeart = null, PersonalService? personal = null)
     {
         this._world = world; this._worldData = worldData; this._data = data; this._roles = roles; this._sessions = sessions;
         this._scene = scene; this._character = character; this._combat = combat; this._buffs = buffs; this._teams = teams; this._clock = clock;
@@ -125,8 +126,11 @@ public sealed partial class WorldCoreService : IGameTicker
         scene.AddOwnedAfterLoaded(LoadedAsync);
         scene.Leaving.Subscribe(LeavingAsync);
         combat.ReviveOffer = OfferReviveAsync;
-        combat.ReviveCheck = dungeons.ExternalReviveError;
-        dungeons.SetCustomData = SetCustomAsync;
+        if (dungeons != null)
+        {
+            combat.ReviveCheck = dungeons.ExternalReviveError;
+            dungeons.SetCustomData = SetCustomAsync;
+        }
         combat.ReviveItemSkill = ReviveItemSkillAsync;
         combat.MountFlightSwitch = MountFlightSwitchAsync;
         character.WingJump = WingJumpAsync;
@@ -135,10 +139,10 @@ public sealed partial class WorldCoreService : IGameTicker
         scene.PreferredLine = PreferredLine;
     }
 
-    internal void WireWorldHooks(MonsterService monsters, ChatService chat, MountService mounts)
+    internal void WireWorldHooks(MonsterService monsters, ChatService chat, MountService? mounts = null)
     {
         monsters.TargetChanged.Subscribe(TargetChangedAsync);
-        mounts.LandFlyingRider = ForceLandAsync;
+        if (mounts != null) mounts.LandFlyingRider = ForceLandAsync;
         _lines.HasPendingWork.Subscribe(monsters.HasPendingWork);
         _lines.HasPendingWork.Subscribe(_combat.HasPendingMapWork);
         _lines.Retiring.Subscribe(monsters.RetireRuntimeAsync);
@@ -213,9 +217,9 @@ public sealed partial class WorldCoreService : IGameTicker
                 present = true;
                 if (!emitted.Add(id)) continue;
                 if (id == DailyActivityService.StageSync) { await _daily.ReplayClaimsAsync(s); continue; }
-                if (id == SeasonRefineService.SeasonRefineSync) { await _seasonRefine.ReplayAsync(s); continue; }
-                if (id == FirstHeartService.Sync) { await _firstHeart.ReplayAsync(s); continue; }
-                if (id == PersonalService.Sync) { await _personal.ReplayAsync(s); continue; }
+                if (_seasonRefine != null && id == SeasonRefineService.SeasonRefineSync) { await _seasonRefine.ReplayAsync(s); continue; }
+                if (_firstHeart != null && id == FirstHeartService.Sync) { await _firstHeart.ReplayAsync(s); continue; }
+                if (_personal != null && id == PersonalService.Sync) { await _personal.ReplayAsync(s); continue; }
                 s.Synced.Remove(id); // Force the existing AUTO_SYNC encoder's full-state path.
                 await CharacterService.SyncAsync(s, id, snapshot);
             }

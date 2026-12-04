@@ -19,6 +19,7 @@ internal static class CharacterComposition
         services.AddSingleton<FunctionService>();
         services.AddSingleton<RewardService>();
         services.AddSingleton<KillBagSync>();
+        services.AddSingleton<TaskService.QuestServices>();
         services.AddSingleton<TaskService>();
         services.AddSingleton<TaskDomainService>();
         services.AddSingleton<AwardService>();
@@ -87,10 +88,11 @@ internal static class CharacterComposition
         AddLifecycle<PowerService>();
     }
 
-    public static void WireCharacterCore(WebApplication app)
+    public static void WireCharacterCore(WebApplication app, ServerOptions options)
     {
         // Mount energy meters (EnergyConfig._iBelongMount): BuffService cannot take MountService (MountService -> SceneService -> BuffService).
-        app.Services.GetRequiredService<MountService>().Changed.Subscribe(app.Services.GetRequiredService<BuffService>().MountsChangedAsync);
+        if (options.StoryOptionalSpawnScene == 0)
+            app.Services.GetRequiredService<MountService>().Changed.Subscribe(app.Services.GetRequiredService<BuffService>().MountsChangedAsync);
         app.Services.GetRequiredService<CharacterService>().ExpCredited.Subscribe(app.Services.GetRequiredService<CheatMonitor>().ExpGained);
         // Stats memoize across short tick windows on hot combat/ticker paths (CharacterService.Stats).
         var loop = app.Services.GetRequiredService<GameLoop>();

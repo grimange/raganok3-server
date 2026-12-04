@@ -34,7 +34,7 @@ public sealed partial class PetCombatService
                 TargetPos = source.Position.Clone(), Face = parent.Request.Face
             },
             StartMs = Now, ChantMs = 0, ActionMs = Math.Max(1, (int)GameData.Int(effect, "_iActionTime")),
-            SourceEligible = () => CurrentCastMap(source, parent) && _pets.GuardianEquipped(source, pet),
+            SourceEligible = () => CurrentCastMap(source, parent) && GuardianEquipped(source, pet),
         };
     }
 

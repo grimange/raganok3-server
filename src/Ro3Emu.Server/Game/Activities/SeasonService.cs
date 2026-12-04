@@ -89,6 +89,17 @@ public sealed partial class SeasonService : IGameTicker
         this._sessions = sessions;
         this._log = log;
         OpenContent = options.Value.OpenContent;
+        // CRF needs the server-open date for role selection. Its clock never recovers an original season.
+        if (options.Value.StoryOptionalSpawnScene > 0)
+        {
+            _history = [];
+            _playBook = options.Value.PlayBook;
+            _seasonId = 1;
+            Start = options.Value.SeasonStart is { Length: > 0 } start
+                ? DateTime.ParseExact(start, "yyyy-MM-dd", CultureInfo.InvariantCulture) : FirstStart("crf_server_open_date");
+            _clocks = new ClockSet(Start, 0);
+            return;
+        }
         _playBook = int.TryParse(Get("playbook"), CultureInfo.InvariantCulture, out int saved) ? saved : options.Value.PlayBook;
         _seasonId = int.TryParse(Get("season_id"), CultureInfo.InvariantCulture, out int savedId) && savedId > 0 ? savedId : 1;
         _history = JsonSerializer.Deserialize<Dictionary<int, Season>>(Get("season_history") ?? "{}") ?? [];
@@ -335,12 +346,15 @@ public sealed partial class SeasonService : IGameTicker
             }, "season reconcile", discarded: Done);
     }
 
-    private DateTime FirstStart()
+    private DateTime FirstStart(string key = "season_start")
     {
-        if (DateTime.TryParseExact(Get("season_start"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var saved)) return saved;
-        var today = _clock.GetLocalNow().Date;
-        Set("season_start", today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        return today;
+        if (DateTime.TryParseExact(Get(key), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var saved)) return saved;
+        var start = _clock.GetLocalNow().Date;
+        // Upgrade an existing CRF database with the same public server-open date it previously advertised.
+        if (key != "season_start" && DateTime.TryParseExact(Get("season_start"), "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var original)) start = original;
+        Set(key, start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        return start;
     }
 
     private string? Get(string key) => _accounts.ReadSync<string?>(new SeasonStateReadPlan(key));

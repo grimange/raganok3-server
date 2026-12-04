@@ -406,6 +406,7 @@ public sealed partial class WorldData(IOptions<ServerOptions> options, GameData 
                     map.OffGroundPoints.Add(id);
             }
 
+        bool standard = options.Value.StoryOptionalSpawnScene == 0;
         var npcs = new List<WorldNpc>();
         if (se.TryGetProperty("kNpcList", out var list2) && list2.ValueKind == JsonValueKind.Object)
         {
@@ -415,7 +416,7 @@ public sealed partial class WorldData(IOptions<ServerOptions> options, GameData 
                 var kind = (WorldNpcKind)GameData.Int(e, "NpcTag");
                 bool server = kind switch
                 {
-                    WorldNpcKind.Npc => e.TryGetProperty("IsServerNpc", out var s) && s.ValueKind == JsonValueKind.True,
+                    WorldNpcKind.Npc => standard && e.TryGetProperty("IsServerNpc", out var s) && s.ValueKind == JsonValueKind.True,
                     WorldNpcKind.Portal or WorldNpcKind.Kafra => true,
                     _ => false,
                 };
@@ -439,7 +440,7 @@ public sealed partial class WorldData(IOptions<ServerOptions> options, GameData 
                     data.TextOf(npcRow, "_kName"), (int)GameData.Int(npcRow, "_iCamp"), x, y, z, face, e));
             }
         }
-        if (_pointNpcs.TryGetValue(sceneEntry, out var placed)
+        if (standard && _pointNpcs.TryGetValue(sceneEntry, out var placed)
             && se.TryGetProperty("m_kMonsterSpawnPoints", out var spawnPoints) && spawnPoints.ValueKind == JsonValueKind.Object)
             foreach (var (npcId, pointId) in placed)
             {
@@ -456,7 +457,7 @@ public sealed partial class WorldData(IOptions<ServerOptions> options, GameData 
         {
             SceneEntry = sceneEntry, Born = born, Revive = revive, Npcs = npcs, Points = points, OffGroundPoints = map.OffGroundPoints,
             Nav = map.Nav, SpawnGroups = spawnGroups,
-            GatheringPoints = LoadGatheringPoints(se, sceneEntry), DungeonGroups = LoadDungeonGroups(se), SceneGroups = LoadSceneGroups(se),
+            GatheringPoints = standard ? LoadGatheringPoints(se, sceneEntry) : [], DungeonGroups = LoadDungeonGroups(se), SceneGroups = LoadSceneGroups(se),
             Regions = LoadRegions(se),
             GuideRoutes = SceneEditorGuides.RouteIds(se), GuidePaths = SceneEditorGuides.Paths(se), PatrolPaths = SceneEditorGuides.Patrols(se),
             AirWalls = SceneEditorAirWalls.Read(se)

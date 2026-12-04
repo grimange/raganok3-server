@@ -14,8 +14,6 @@ internal sealed class BotFields(WorldData world, PublicLineManager lines, GameDa
 {
     /// <summary>MapConfig _iSceneType: OutSide 1 and the hunting caves 6 (Lua_GameDefine enum_SceneType).</summary>
     private const long OutSide = 1, Cave = 6;
-    /// <summary>NPCConfig _iNPCType 1 (a monster) and its ordinary _iNPCSubType rows (1 normal, 2 elite).</summary>
-    private const long MonsterType = 1, Normal = 1, Elite = 2;
     /// <summary>
     /// A field holds one bot per this many of its monsters, at least <see cref="MinRoom"/> and at most half its line's soft
     /// limit (MapConfig _iRoleAlert), so a small cave is not crowded (inferred).
@@ -79,7 +77,7 @@ internal sealed class BotFields(WorldData world, PublicLineManager lines, GameDa
             if (Ordinary(point.ConfigId) is { } level) levels.Add(level);
     }
 
-    private int? Ordinary(int npc) => NPCConfig.Get(data, npc) is { NPCType: MonsterType, NPCSubType: Normal or Elite, Level: > 0 } row
+    private int? Ordinary(int npc) => NPCConfig.Get(data, npc) is { IsOrdinaryMonster: true, Level: > 0 } row
         ? (int)row.Level : null;
 
     /// <summary>The ordinary monsters' spawn points a bot reaches from the born point (some points sit on a cut-off strip,

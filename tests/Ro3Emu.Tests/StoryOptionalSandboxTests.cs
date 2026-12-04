@@ -14,7 +14,7 @@ using static Ro3Emu.Tests.TestServer;
 
 namespace Ro3Emu.Tests;
 
-public sealed class StoryOptionalSandboxTests
+public sealed partial class StoryOptionalSandboxTests
 {
     private const int Field = 10112, Attack = 1000001, Monster = 16320099, Guide = 7001;
     private const int Bag = 26, BagItems = 2601, Map = 57, Excluded = 47;
@@ -688,7 +688,7 @@ public sealed class StoryOptionalSandboxTests
                 }
                 """);
             Write("config/NPCConfig.json", $$"""
-                { "9830": { "_iID": 9830 }, "{{Monster}}": { "_iID": {{Monster}}, "_iNPCType": 1, "_iLevel": 1, "_iAttribute": 9812, "_iCamp": 2, "_iSpeed": 0, "_iDrop": 9813 } }
+                { "9830": { "_iID": 9830 }, "{{Monster}}": { "_iID": {{Monster}}, "_iNPCType": 1, "_iNPCSubType": 1, "_iLevel": 1, "_iAttribute": 9812, "_iCamp": 2, "_iSpeed": 0, "_iDrop": 9813 } }
                 """);
             Write("config/AttriMonsterConfig.json", """{ "9812": { "_iID": 9812, "_kAttri": [ [ 101, 10 ] ] } }""");
             Write("sceneeditor/MapLinkData.json", $$"""{ "Capra": { "{{SyntheticData.Town}}": {} } }""");

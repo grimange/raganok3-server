@@ -64,7 +64,7 @@ public sealed partial class PetCombatService
         for (double second = interval; second <= duration + .000001; second += interval)
             ScheduleRuntime(parent.WorldScene, TimeSpan.FromSeconds(second), async () =>
             {
-                if (!CurrentCastMap(source, parent) || !_pets.GuardianEquipped(source, pet)) return;
+                if (!CurrentCastMap(source, parent) || !GuardianEquipped(source, pet)) return;
                 var proc = GuardianProcAction(source, pet, parent, effect);
                 await ApplyEffectsAsync(source, proc, source.Position);
             });
@@ -73,7 +73,7 @@ public sealed partial class PetCombatService
     private async Task GuardianAreaHealAsync(GameSession source, GuardianPetRules.Skill pet, ActiveSkillCast action,
         float radius, int maximum, double coefficient)
     {
-        bool Current() => CurrentCastMap(source, action) && _pets.GuardianEquipped(source, pet);
+        bool Current() => CurrentCastMap(source, action) && GuardianEquipped(source, pet);
         if (!Current()) return;
         var stats = _character.Stats(source);
         long amount = (long)Math.Floor(Math.Max(stats[AttributeId.Atk], stats[AttributeId.Matk]) * coefficient / 100);
@@ -90,7 +90,7 @@ public sealed partial class PetCombatService
         foreach (var ally in GuardianReactionAllies(source, radius, maximum))
             foreach (var tuple in Tuples(effect, "_kBuff1"))
             {
-                if (!CurrentCastMap(source, action) || !_pets.GuardianEquipped(source, pet)) return;
+                if (!CurrentCastMap(source, action) || !GuardianEquipped(source, pet)) return;
                 if (ally.Dead || ally.SceneLoading || ally.WorldScene != action.WorldScene
                     || !RollBuff(tuple, out int id, out int duration) || _data.Row("BuffConfig", id) is not { } buff) continue;
                 long amount = PetCombatRules.AttributeAmount(buff, _character.Stats(source), _character.Stats(ally));

@@ -58,7 +58,7 @@ public sealed partial class FlyingDragonService : IGameTicker, IStartupInitializ
         this._data = data; this._character = character; this._mail = mail; this._accounts = accounts;
         this._sessions = sessions; this._loop = loop; this._world = world;
         mvps.LordsManePercent = Math.Clamp(options.Value.LordsManePercent, 0, 100);
-        if (StoryOptionalSandbox.AllowsAutomaticWork(options.Value, this)) loop.Add(this);
+        loop.Add(this);
         gm.Register("dragon", "info | start [packet 0-3] | progress <0-10000> | complete | end | timeout (Starshatter ritual test aid)", GmAsync);
     }
 

@@ -11,7 +11,7 @@ public sealed partial class WorldCoreService
     private async Task<bool> ReviveItemSkillAsync(GameSession source, GameSession target, JsonElement skill)
     {
         if (!Ready(source) || !Ready(target) || source.Dead || source.WorldScene != target.WorldScene
-            || _dungeons.ExternalReviveError(target) != 0 || !_combat.TryClaimRevive(target)) return false;
+            || (_dungeons?.ExternalReviveError(target) ?? 0) != 0 || !_combat.TryClaimRevive(target)) return false;
         try
         {
             long hp = 1000, sp = 1000;
@@ -23,9 +23,9 @@ public sealed partial class WorldCoreService
                         if (GameData.Number(row[2]) == 102) sp = (long)(GameData.Number(row[1]) ?? 1000);
                     }
             if (!_combat.CommitReviveClaim(target, hp, sp)) return false;
-            _dungeons.RecordExternalRevive(target);
+            _dungeons?.RecordExternalRevive(target);
             await _combat.PublishReviveAsync(target, null);
-            await _dungeons.PublishExternalReviveAsync(target);
+            if (_dungeons != null) await _dungeons.PublishExternalReviveAsync(target);
             return true;
         }
         finally { _combat.ReleaseReviveClaim(target); }
@@ -69,7 +69,7 @@ public sealed partial class WorldCoreService
 
     private async Task OfferReviveAsync(GameSession source, GameSession target, JsonElement skill)
     {
-        if (!target.Dead || !Ready(source) || !Ready(target) || source.WorldScene != target.WorldScene || _dungeons.ExternalReviveError(target) != 0) return;
+        if (!target.Dead || !Ready(source) || !Ready(target) || source.WorldScene != target.WorldScene || (_dungeons?.ExternalReviveError(target) ?? 0) != 0) return;
         var state = target.WorldState;
         state.ReviveSource = source.Role!.Id;
         state.ReviveExpiresMs = Now + 30000; // Inferred invitation timeout; wire uses absolute milliseconds.
@@ -88,14 +88,14 @@ public sealed partial class WorldCoreService
         int error = !s.Dead ? ErrorCodes.TargetAlive : state.ReviveSource != req.SourceEntityID || state.ReviveSource == 0 ? ErrorCodes.ReviveNotAwaited
             : state.ReviveExpiresMs <= Now ? ErrorCodes.ReviveInvitationExpired
             : source == null || source.Dead || !Ready(source) || !Ready(s) || source.WorldScene != s.WorldScene
-                ? ErrorCodes.SkillReviveNotAllowed : _dungeons.ExternalReviveError(s);
+                ? ErrorCodes.SkillReviveNotAllowed : (_dungeons?.ExternalReviveError(s) ?? 0);
         long hp = state.ReviveHpRate, sp = state.ReviveSpRate;
         bool claimed = false;
         if (error == 0 && req.IsAccept)
         {
             claimed = _combat.TryClaimRevive(s);
             if (!claimed || !_combat.CommitReviveClaim(s, hp, sp)) error = s.Dead ? ErrorCodes.FeatureUnavailable : ErrorCodes.TargetAlive;
-            else _dungeons.RecordExternalRevive(s);
+            else _dungeons?.RecordExternalRevive(s);
         }
         if (error == 0 && !req.IsAccept) { state.ReviveSource = 0; state.ReviveExpiresMs = 0; }
         try
@@ -109,7 +109,7 @@ public sealed partial class WorldCoreService
             if (req.IsAccept)
             {
                 await _combat.PublishReviveAsync(s, null);
-                await _dungeons.PublishExternalReviveAsync(s);
+                if (_dungeons != null) await _dungeons.PublishExternalReviveAsync(s);
             }
         }
         finally { if (claimed) _combat.ReleaseReviveClaim(s); }
@@ -118,7 +118,7 @@ public sealed partial class WorldCoreService
     /// <summary>Map-owned item revive is separate from the ordinary return-to-resurrection-point request.</summary>
     public async Task ItemReviveAsync(GameSession s)
     {
-        int error = !s.Dead ? ErrorCodes.TargetAlive : !Ready(s) ? ErrorCodes.SwitchingScenes : _dungeons.ExternalReviveError(s);
+        int error = !s.Dead ? ErrorCodes.TargetAlive : !Ready(s) ? ErrorCodes.SwitchingScenes : (_dungeons?.ExternalReviveError(s) ?? 0);
         int item = 0; long count = 0;
         if (_data.Row("MapConfig", s.SceneEntry) is { } map && map.TryGetProperty("_kItemRevive", out var cost)
             && cost.ValueKind == JsonValueKind.Array && cost.GetArrayLength() == 2)
@@ -148,7 +148,7 @@ public sealed partial class WorldCoreService
                             if (!_combat.CommitReviveClaim(s))
                                 throw new InvalidOperationException("Paid revive lost its exclusive claim after commit.");
                             committed = true;
-                            _dungeons.RecordExternalRevive(s);
+                            _dungeons?.RecordExternalRevive(s);
                         },
                     });
                     if (paid == null) error = ErrorCodes.ItemsShort;
@@ -170,7 +170,7 @@ public sealed partial class WorldCoreService
                         if (!_combat.CommitReviveClaim(s))
                             throw new InvalidOperationException("Committed paid revive lost its exclusive claim.");
                         committed = true;
-                        _dungeons.RecordExternalRevive(s);
+                        _dungeons?.RecordExternalRevive(s);
                     }
                 }
             }
@@ -182,7 +182,7 @@ public sealed partial class WorldCoreService
             if (committed && s.Role != null)
             {
                 await _combat.PublishReviveAsync(s, null);
-                await _dungeons.PublishExternalReviveAsync(s);
+                if (_dungeons != null) await _dungeons.PublishExternalReviveAsync(s);
             }
         }
         finally { if (claimed) _combat.ReleaseReviveClaim(s); }

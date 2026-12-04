@@ -327,7 +327,7 @@ LifeJobService.ProjectedRestrictions (2)
   ExplorationNoteDrops.Remaining
   RiftBattleService.RiftRestriction
 MonsterService.Born (1)
-  MvpService.ApplyBornBuffsAsync
+  MonsterService.<BindBirthBuffs> lambda
 MonsterService.TargetChanged (3)
   CombatEffectsService.MoveTopHatredBuffAsync
   WorldEffectsService.TargetChangedAsync

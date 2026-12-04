@@ -14,13 +14,13 @@ internal static class CombatComposition
         services.AddSingleton<PetCombatService>();
         services.AddSingleton<CombatEffectsService>();
         services.AddSingleton<SkillCastingService>();
-        services.AddSingleton<CombatGmCommands>();
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<CombatService>());
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<BuffService>());
     }
 
     public static void WireCombat(WebApplication app)
     {
+        app.Services.GetRequiredService<MonsterService>().BindBirthBuffs(app.Services.GetRequiredService<BuffService>());
         var combat = app.Services.GetRequiredService<CombatService>();
         combat.BindPets(app.Services.GetRequiredService<PetCombatService>());
         combat.BindEffects(app.Services.GetRequiredService<CombatEffectsService>());

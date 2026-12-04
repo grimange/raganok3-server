@@ -21,67 +21,26 @@ public static class ServerHost
         var httpConnections = new HttpConnectionReaper();
 
         CoreComposition.AddCoreInfrastructure(builder, options, clock, httpConnections);
-        CharacterComposition.AddCharacter(builder.Services);
-        CombatComposition.AddCombat(builder.Services);
-        ActivitiesComposition.AddActivities(builder.Services);
-        GuildComposition.AddGuild(builder.Services);
-        MarketComposition.AddMarket(builder.Services, options);
-        DungeonComposition.AddDungeon(builder.Services);
-        TerritoryComposition.AddTerritory(builder.Services);
-        SocialComposition.AddSocial(builder.Services, options);
+        if (options.StoryOptionalSpawnScene > 0) SandboxComposition.AddGameplay(builder.Services);
+        else StandardComposition.AddGameplay(builder.Services, options);
         PanelComposition.AddPanel(builder.Services, options);
-        BotComposition.AddBots(builder.Services, options);
+
+        if (options.StoryOptionalSpawnScene == 0) BotComposition.AddBots(builder.Services, options);
 
         var app = builder.Build();
         CoreComposition.WireCore(app, options, httpConnections);
-        CharacterComposition.WireCharacterCore(app);
-        SocialComposition.WireChatChannelRule(app);
+        CharacterComposition.WireCharacterCore(app, options);
+        if (options.StoryOptionalSpawnScene == 0) SocialComposition.WireChatChannelRule(app);
         CoreComposition.MapServerEndpoints(app, options);
-        WireFeatures(app);
-        RegisterGmModules(app);
+        if (options.StoryOptionalSpawnScene > 0) SandboxComposition.WireGameplay(app);
+        else
+        {
+            StandardComposition.WireFeatures(app);
+            StandardComposition.RegisterGmModules(app);
+        }
         PanelComposition.WirePanel(app, options);
         CoreComposition.LogStartup(app, options, builder.Environment.EnvironmentName);
         return app;
-    }
-
-    private static void WireFeatures(WebApplication app)
-    {
-        CharacterComposition.WireCharacterHooks(app);
-        ActivitiesComposition.WireActivities(app);
-        GuildComposition.WireGuildEvents(app);
-        CharacterComposition.WireWildAfk(app);
-        SocialComposition.WireTeamService(app);
-        ActivitiesComposition.WireMvp(app);
-        TerritoryComposition.WireTerritoryCore(app);
-        GuildComposition.WireGuildLeague(app);
-        CombatComposition.WireCombat(app);
-        CoreComposition.WireWorld(app);
-        CharacterComposition.WireCharacterTaskHooks(app);
-        DungeonComposition.WireDungeonTaskHooks(app);
-        GuildComposition.WireGuildTaskHooks(app);
-        TerritoryComposition.WireTerritoryTaskHooks(app);
-        DungeonComposition.WireDungeonRunAndTowerTaskHooks(app);
-        CharacterComposition.WireCharacterProgressionTaskHooks(app);
-        ActivitiesComposition.WireActivityTaskHooks(app);
-        GuildComposition.WireGuildSocialHooks(app);
-        MarketComposition.WireMarketTaskHooks(app);
-        SocialComposition.WireSocialTaskAndAchievementHooks(app);
-        CharacterComposition.WireCharacterMountTaskHook(app);
-        CoreComposition.WireReconnectAndCrypto(app);
-        CharacterComposition.WireCharacterEffects(app);
-    }
-
-    private static void RegisterGmModules(WebApplication app)
-    {
-        CoreComposition.RegisterWorldGm(app);
-        CharacterComposition.RegisterCharacterGm(app);
-        CombatComposition.RegisterCombatGm(app);
-        ActivitiesComposition.RegisterActivitiesGm(app);
-        GuildComposition.RegisterGuildGm(app);
-        MarketComposition.RegisterMarketGm(app);
-        DungeonComposition.RegisterDungeonGm(app);
-        TerritoryComposition.RegisterTerritoryGm(app);
-        SocialComposition.RegisterSocialGm(app);
     }
 
     /// <summary>The options a server started with these arguments would use (offline tools such as --restore-backup).</summary>

@@ -12,9 +12,9 @@ public sealed partial class PetCombatService
             foreach (long target in hit.GuardianDamage.Keys.ToArray())
                 await GuardianTargetBuffAsync(source, primary, parent, target, GuardianPetRules.KnockUpBuff, 100,
                     (int)(Numbers(primary.Active, "_kDescData").ElementAtOrDefault(6) * 1000));
-        foreach (var pet in _pets.Guardians(source).Where(p => !p.IsPrimary).ToArray())
+        foreach (var pet in Guardians(source).Where(p => !p.IsPrimary).ToArray())
         {
-            if (!CurrentCastMap(source, parent) || !_pets.GuardianEquipped(source, pet)) return;
+            if (!CurrentCastMap(source, parent) || !GuardianEquipped(source, pet)) return;
             bool offense = GuardianPetRules.Category(primary.Effect, GuardianPetRules.OffensiveCategory);
             bool control = GuardianPetRules.Category(primary.Effect, GuardianPetRules.ControlCategory);
             bool debuff = GuardianPetRules.Category(primary.Effect, GuardianPetRules.DebuffCategory);
@@ -32,7 +32,7 @@ public sealed partial class PetCombatService
             if (pet.Reactive == GuardianPetRules.Reaction.MummyCurse && parent.GuardianOnce?.Add(pet.PetId) != true) continue;
             foreach (long targetId in hit.GuardianDamage.Keys.ToArray())
             {
-                if (!CurrentCastMap(source, parent) || !_pets.GuardianEquipped(source, pet)) break;
+                if (!CurrentCastMap(source, parent) || !GuardianEquipped(source, pet)) break;
                 await GuardianExtraReactionOnTargetAsync(source, pet, parent, targetId);
                 if (pet.Reactive == GuardianPetRules.Reaction.MummyCurse) break;
             }
@@ -91,14 +91,14 @@ public sealed partial class PetCombatService
     {
         count = Math.Clamp(count, 1, GuardianPetRules.MaxRepeats);
         var row = GuardianPetRules.PulseRow(effect, new(0, Numbers(effect, "_kDamageParam1").FirstOrDefault() / count));
-        for (int i = 0; i < count && CurrentCastMap(source, parent) && _pets.GuardianEquipped(source, pet); i++)
+        for (int i = 0; i < count && CurrentCastMap(source, parent) && GuardianEquipped(source, pet); i++)
             await ApplyEffectsAsync(source, GuardianProcAction(source, pet, parent, row, targetId), source.Position);
     }
 
     private async Task GuardianTargetBuffAsync(GameSession source, GuardianPetRules.Skill pet, ActiveSkillCast parent,
         long targetId, int buffId, double chance, int duration)
     {
-        if (!CurrentCastMap(source, parent) || !_pets.GuardianEquipped(source, pet) || buffId <= 0) return;
+        if (!CurrentCastMap(source, parent) || !GuardianEquipped(source, pet) || buffId <= 0) return;
         var monster = FindMonster(source.WorldScene, targetId);
         var player = EventTarget(source, targetId);
         var tuple = JsonSerializer.SerializeToElement(new[] { (double)buffId, chance * 100, duration });

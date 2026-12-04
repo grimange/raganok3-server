@@ -34,7 +34,7 @@ public sealed partial class SkillCastingService
 
     public SkillCastingService(CombatService combat, World world, MonsterService monsters, CharacterService character,
         SkillService skills, SceneService scene, BuffService buffs, SessionRegistry sessions, GameData data,
-        GameLoop loop, SeasonTalentService talents, EmblemService emblems, ILogger<SkillCastingService> log)
+        GameLoop loop, ILogger<SkillCastingService> log, SeasonTalentService? talents = null, EmblemService? emblems = null)
     {
         _combat = combat;
         _world = world;
@@ -50,8 +50,8 @@ public sealed partial class SkillCastingService
         skills.Learned.Subscribe(RefreshSkillParametersAsync, order: -10);
         buffs.Changed.Subscribe(RefreshSkillParametersOnBuffsAsync, order: -10);
         character.JobChanged.Subscribe(RefreshSkillParametersAsync); // the new line's passives (LearnedPassive gates on the career)
-        talents.EffectsChanged.Subscribe(RefreshSkillParametersAsync);
-        emblems.EffectsChanged.Subscribe(RefreshSkillParametersAsync);
+        talents?.EffectsChanged.Subscribe(RefreshSkillParametersAsync);
+        emblems?.EffectsChanged.Subscribe(RefreshSkillParametersAsync);
         scene.Loaded.Subscribe(RefreshSkillParametersAsync);
         scene.Leaving.Subscribe(ClearSceneSkillProtocolAsync, order: SceneService.LeaveOrderCombat);
         skills.QueueEligibility = CanQueueSkill;

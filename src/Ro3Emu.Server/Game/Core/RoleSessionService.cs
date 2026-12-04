@@ -6,14 +6,15 @@ namespace Ro3Emu.Server.Game;
 
 /// <summary>
 /// A role's session: create and select, the login -> world sequence, position and
-/// settings persistence, the handover cleanup and role switching. Its messages are mapped by CoreMessages.
+/// settings persistence, the handover cleanup and role switching. Its messages are mapped by SessionMessages.
 /// </summary>
 public sealed partial class RoleSessionService(
-    RoleStore roles, Data.GameData data, BuffService buffs, SceneService scene, Micro.FriendService friends,
-    SeasonService seasons, GuildService guilds, WildAfkService afk, TimeProvider clock, Deadlines deadlines,
+    RoleStore roles, Data.GameData data, BuffService buffs, SceneService scene,
+    SeasonService seasons, TimeProvider clock, Deadlines deadlines,
     Ownership.RoleHandover handover, SessionRegistry sessions, Persistence.PositionPersistence positions,
     Persistence.SettingsPersistence settings, ReconnectService reconnects, RoleSystems systems,
-    ILogger<RoleSessionService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options)
+    ILogger<RoleSessionService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options,
+    Micro.FriendService? friends = null, GuildService? guilds = null, WildAfkService? afk = null)
 {
     /// <summary>Novice; JobConfig[1000] picks the male/female unit.</summary>
     internal const int NoviceCareer = 1000;
@@ -81,7 +82,8 @@ public sealed partial class RoleSessionService(
             }
         }
         // Read before leaving the scene, written after the position: the position barrier goes first.
-        byte[]? offlineBuffs = session.OfflineBuffsLoaded ? buffs.OfflineState(session) : null;
+        byte[]? offlineBuffs = session.OfflineBuffsLoaded ? buffs.OfflineState(session, options.Value.StoryOptionalSpawnScene > 0) : null;
+        session.SandboxOfflineCheckpoint = null;
         session.OfflineBuffsLoaded = false;
         await systems.LeaveAsync(session, Step, () =>
         {
@@ -191,8 +193,8 @@ public sealed partial class RoleSessionService(
         while (true)
         {
             var scope = await owners.EnterAsync("scene online publication",
-                [.. guilds.OwnGuildKeys(session), .. session.Role is { } role ? new[] { Ownership.ReservationKey.Lifecycle(role.Id) } : []]);
-            if (owners.Reservations.Covers(scope.Context.Operation, guilds.OwnGuildKeys(session))) return scope;
+                [.. guilds?.OwnGuildKeys(session) ?? [], .. session.Role is { } role ? new[] { Ownership.ReservationKey.Lifecycle(role.Id) } : []]);
+            if (owners.Reservations.Covers(scope.Context.Operation, guilds?.OwnGuildKeys(session) ?? [])) return scope;
             scope.Dispose();
         }
     }
@@ -302,7 +304,10 @@ public sealed partial class RoleSessionService(
         session.Combat.SkillModeCds.Clear();
         session.Combat.SkillCds.Clear();
         session.Buffs.Clear();
-        buffs.RestoreOffline(session, roles.LoadOfflineBuffs(role.Id));
+        var checkpoint = roles.LoadOfflineBuffs(role.Id);
+        bool sandbox = options.Value.StoryOptionalSpawnScene > 0;
+        session.SandboxOfflineCheckpoint = sandbox ? checkpoint : null;
+        buffs.RestoreOffline(session, checkpoint, sandbox);
         session.OfflineBuffsLoaded = true;
         session.Combat.BuffEffectCds.Clear();
         session.Combat.ImmuneDeathOffer = null;
@@ -358,7 +363,7 @@ public sealed partial class RoleSessionService(
         EnsureSelection(session, lease);
         await systems.LoginAsync(session, () => EnsureSelection(session, lease));
 
-        await friends.OnlineChangedAsync(role.Id, online: true);
+        if (friends != null) await friends.OnlineChangedAsync(role.Id, online: true);
         EnsureSelection(session, lease);
 
         // The world is entered by a server push of 70010 with reason Login.
@@ -450,7 +455,7 @@ public sealed partial class RoleSessionService(
             }
             MergeSettings(stored, wire);
             bool repaired = RepairClassicMovement(stored);
-            if (req.Type.Contains(SettingType.WildAfk) && stored.WildAFKInfo != null)
+            if (afk != null && req.Type.Contains(SettingType.WildAfk) && stored.WildAFKInfo != null)
             {
                 // AFK accounting follows this preference: durable now, together with its reconciliation.
                 roles.SaveSettings(role.Id, stored.ToByteArray());

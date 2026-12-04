@@ -102,7 +102,7 @@ public sealed partial class MvpService
     {
         int blast = (int)GameData.Int(npcRow, "_kRespawnSkill");
         var blastRow = blast > 0 ? data.Row("SkillConfig", blast) : null;
-        int life = BornBuffs(npcRow).Where(b => b.Buff == SelfDestructBuff && b.Ms > 0).Select(b => b.Ms).FirstOrDefault();
+        int life = new Data.Config.NPCConfig(npcRow).BirthBuffs.Where(b => b.Buff == SelfDestructBuff && b.Ms > 0).Select(b => b.Ms).FirstOrDefault();
         if (life == 0 && blastRow is { } described && DescParam(described, 1) is double seconds && seconds > 0) life = (int)(seconds * 1000);
         return new MinionPlan(npc, SummonCount, life > 0 ? life : DefaultMinionLifeMs, blastRow != null ? blast : 0,
             blastRow is { } b ? Ints(b, "_kRange").FirstOrDefault() / 100f : 0,
@@ -353,20 +353,6 @@ public sealed partial class MvpService
         return (index >= 0 && index < param.Length ? param[index] : 5000, Ints(ai, "_iUnFightBUFF"));
     }
 
-    /// <summary>NPCConfig _kBornEventBuff [buff, ms (-1 permanent), count, chance/10000]. The MVP rows (900901, 904301,
-    /// 904101) carry no _kChangeAttri: they are sent so the client has them; their effects are server-only.</summary>
-    private async Task ApplyBornBuffsAsync(MonsterUnit unit)
-    {
-        unit.EntityExtras = entity => _buffs.PopulateEntity(unit, entity);
-        if (_data.Row("NPCConfig", unit.Template.NpcId) is not { } npcRow) return;
-        foreach (var (buff, ms, chance) in BornBuffs(npcRow))
-        {
-            if (unit.Dead || _random.Next(10000) >= chance) continue;
-            if (ms < 0) await _buffs.AddPermanentAsync(unit, buff, unit.Uid);
-            else await _buffs.AddSupportAsync(unit, buff, ms, unit.Uid);
-        }
-    }
-
     internal async Task CastForTest(MonsterUnit boss, int skill)
     {
         if (Owner(boss) is { } st && Plans(st.Def.NpcId).FirstOrDefault(p => p.Skill == skill) is { } plan)
@@ -417,14 +403,6 @@ public sealed partial class MvpService
         row.TryGetProperty(field, out var list) && list.ValueKind == JsonValueKind.Array
             ? list.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.Array && t.GetArrayLength() >= 3)
                 .Select(t => ((int)(GameData.Number(t[0]) ?? 0), (int)(GameData.Number(t[2]) ?? 0))).ToArray()
-            : [];
-
-    private static IEnumerable<(int Buff, int Ms, int Chance)> BornBuffs(JsonElement npcRow) =>
-        npcRow.TryGetProperty("_kBornEventBuff", out var list) && list.ValueKind == JsonValueKind.Array
-            ? list.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.Array && t.GetArrayLength() >= 2)
-                .Select(t => ((int)(GameData.Number(t[0]) ?? 0), (int)(GameData.Number(t[1]) ?? 0),
-                    t.GetArrayLength() >= 4 ? (int)(GameData.Number(t[3]) ?? 10000) : 10000))
-                .Where(t => t.Item1 > 0).ToArray()
             : [];
 
     /// <summary>The n-th _iDescription parameter (the text's @{n}).</summary>

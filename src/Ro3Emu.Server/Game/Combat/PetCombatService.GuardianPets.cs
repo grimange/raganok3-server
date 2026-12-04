@@ -5,11 +5,15 @@ namespace Ro3Emu.Server.Game;
 
 public sealed partial class PetCombatService
 {
+    private IEnumerable<GuardianPetRules.Skill> Guardians(GameSession player) => _pets?.Guardians(player) ?? [];
+
+    private bool GuardianEquipped(GameSession player, GuardianPetRules.Skill skill) => _pets?.GuardianEquipped(player, skill) == true;
+
     /// <summary>Hooks the guardian rules into the shared services: the pet wheel, hit and damage callbacks, and reactions.</summary>
-    private void WireGuardians()
+    private void WireGuardians(PetService pets)
     {
-        _skills.PetWheel = _pets.GuardianWheel;
-        _pets.Changed.Subscribe(SyncGuardianWheelAsync);
+        _skills.PetWheel = pets.GuardianWheel;
+        pets.Changed.Subscribe(SyncGuardianWheelAsync);
         _scene.Loaded.Subscribe(SyncGuardianWheelAsync);
         DealtAsync.Subscribe(GuardianDamageReactionAsync, order: CombatService.GuardianHookOrder);
         DealtAsync.Subscribe(GuardianWindowMonsterHitAsync, order: CombatService.GuardianHookOrder);
@@ -26,7 +30,7 @@ public sealed partial class PetCombatService
 
     internal async Task CastGuardianAsync(GameSession s, CastSkillReq req)
     {
-        var skill = _pets.Guardians(s).FirstOrDefault(g => g.IsPrimary && g.Id == req.SkillId && g.Kind != GuardianPetRules.Kind.Unsupported);
+        var skill = Guardians(s).FirstOrDefault(g => g.IsPrimary && g.Id == req.SkillId && g.Kind != GuardianPetRules.Kind.Unsupported);
         int error = skill == null ? ErrorCodes.SkillNotLearned : GuardianError(s, skill, req);
         if (error != 0)
         {
@@ -40,7 +44,7 @@ public sealed partial class PetCombatService
     {
         if (s.Role == null || s.Progress == null || s.Dead || s.SceneLoading || s.WorldState.SceneRecoveryRequired
             || !_sessions.Contains(s) || s.Attachment?.Cancelled == true) return ErrorCodes.SkillBadState;
-        if (!_pets.GuardianEquipped(s, skill)) return ErrorCodes.SkillNotLearned;
+        if (!GuardianEquipped(s, skill)) return ErrorCodes.SkillNotLearned;
         if (req.OpUnitId != 0 && req.OpUnitId != s.Role.Id) return ErrorCodes.SkillRequirements;
         if (!float.IsFinite(req.Face) || req.TargetPos is { } pos && !Finite(pos)) return ErrorCodes.Parameter;
         // (inferred) A family whose effect removes control, or Shinobi with a control to cleanse, may still be cast while
@@ -61,7 +65,7 @@ public sealed partial class PetCombatService
 
     private async Task BeginGuardianAsync(GameSession s, GuardianPetRules.Skill skill, CastSkillReq req)
     {
-        skill = GuardianPetRules.Prepare(_data, skill, _pets.Guardians(s));
+        skill = GuardianPetRules.Prepare(_data, skill, Guardians(s));
         var action = GuardianAction(s, skill, req);
         await StartCooldownAsync(s, skill.Active); // Reserve before publication can yield to another request.
         if (!await PrepareGuardianOwnerAsync(s, skill, action)) return;
@@ -90,7 +94,7 @@ public sealed partial class PetCombatService
             },
             Origin = s.Position.Clone(), StartMs = Now, ChantMs = 0,
             ActionMs = (int)Math.Max(1, GameData.Int(skill.Effect, "_iActionTime")),
-            SourceEligible = () => _pets.GuardianEquipped(s, skill),
+            SourceEligible = () => GuardianEquipped(s, skill),
             GuardianDamage = [],
             GuardianGate = new(1, 1),
             GuardianOnce = [],
@@ -126,7 +130,7 @@ public sealed partial class PetCombatService
         {
             if (!CurrentCastMap(s, action)) return false;
             await _buffs.DispelControlsAsync(s);
-            if (CurrentCastMap(s, action) && _pets.GuardianEquipped(s, shinobi))
+            if (CurrentCastMap(s, action) && GuardianEquipped(s, shinobi))
                 await _buffs.AddGuardianAsync(s, GuardianPetRules.ControlImmunityBuff,
                     (int)(GuardianPetRules.Description(shinobi, 0) * 1000), action.OwnerId);
         }
@@ -158,7 +162,7 @@ public sealed partial class PetCombatService
     }
 
     private IEnumerable<GuardianPetRules.Skill> GuardianShinobiDispel(GameSession source, GuardianPetRules.Skill primary) =>
-        _pets.Guardians(source).Where(p => !p.IsPrimary && p.Reactive == GuardianPetRules.Reaction.ShinobiDispel
+        Guardians(source).Where(p => !p.IsPrimary && p.Reactive == GuardianPetRules.Reaction.ShinobiDispel
             && GuardianPetRules.ReactionTriggered(p.Reactive, primary.Effect));
 
     private async Task ResolveGuardianAsync(GameSession s, GuardianPetRules.Skill skill, ActiveSkillCast action, GuardianPetRules.Pulse pulse, bool first, bool last)

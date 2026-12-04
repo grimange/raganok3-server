@@ -76,10 +76,13 @@ internal static partial class CoreComposition
         services.AddSingleton<WorldData>();
         services.AddSingleton<SceneService>();
         services.AddSingleton<Game.Messaging.INpcInteractionHandler>(sp => sp.GetRequiredService<SceneService>());
-        services.AddSingleton<WorldEffectsService>();
         services.AddSingleton<WorldCoreService>();
-        services.AddSingleton<WorldCommonService>();
-        services.AddSingleton<WorldInteractionService>();
+        if (options.StoryOptionalSpawnScene == 0)
+        {
+            services.AddSingleton<WorldEffectsService>();
+            services.AddSingleton<WorldCommonService>();
+            services.AddSingleton<WorldInteractionService>();
+        }
         services.AddSingleton<GmCommands>();
         services.AddSingleton<GameData>();
         services.AddSingleton<SessionRegistry>();
@@ -94,18 +97,49 @@ internal static partial class CoreComposition
         services.AddHostedService(sp => sp.GetRequiredService<ReceiptRetention>());
         services.AddSingleton<Game.Persistence.PositionPersistence>();
         services.AddSingleton<Game.Persistence.SettingsPersistence>();
+        // Metrics reads its counters on both profiles. Only the standard clock can schedule saves.
         services.AddSingleton<Game.Persistence.WildAfkPersistence>();
 
         services.AddSingleton<IRoleLifecycle, WorldRoleLifecycle>();
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<SceneService>());
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<WorldCoreService>());
-        services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<WorldInteractionService>());
+        if (options.StoryOptionalSpawnScene == 0) services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<WorldInteractionService>());
         services.AddSingleton<IRoleLifecycle>(sp => sp.GetRequiredService<Game.Persistence.SettingsPersistence>());
-        services.AddSingleton(sp => new RoleSystems(sp.GetServices<IRoleLifecycle>().Where(service =>
-            StoryOptionalSandbox.AllowsAutomaticWork(options, service)), sp.GetRequiredService<ILogger<RoleSystems>>()));
+        services.AddSingleton<RoleSystems>();
         services.AddSingleton<RoleSessionService>();
 
         // Message modules in this order: it is the order of their interceptors (World before Economy before Character).
+        services.AddSingleton<Game.Messaging.IMessageModule, SessionMessages>();
+        services.AddSingleton<Game.Messaging.IMessageModule, PublicGameplayMessages>();
+        if (options.StoryOptionalSpawnScene == 0) AddStandardMessages(services);
+        else services.AddSingleton<Game.Messaging.IMessageModule, SandboxMessages>();
+        services.AddSingleton<GameMessageHandler>();
+        services.AddSingleton(sp => GateCrypto.LoadOrCreate(options.DataDir, sp.GetRequiredService<ILogger<GateCrypto>>()));
+        services.AddSingleton(_ => OperatorToken.LoadOrCreate(options.DataDir, options.OperatorToken));
+
+        services.AddSingleton<IMicroService, LoginService>();
+        services.AddSingleton<IMicroService, ClusterRecommendService>();
+        services.AddSingleton<IMicroService, PhonestGateService>();
+        if (options.StoryOptionalSpawnScene == 0) services.AddSingleton<IMicroService, PlatformProxyService>();
+        services.AddSingleton<MicroSessions>();
+        if (options.StoryOptionalSpawnScene == 0) services.AddSingleton<IMicroService, NameService>();
+        services.AddSingleton<MicroServiceRouter>();
+        services.AddHostedService<MicroGateServer>();
+        services.AddHostedService<GameGateServer>();
+        // Hosted services stop in reverse order: close ordinary admission before either gate begins teardown.
+        services.AddHostedService<GameLoopQuiesceService>();
+        // Stops before the quiesce: roles waiting for a reconnect are logged out while cleanup is still admitted.
+        services.AddHostedService<ReconnectShutdownService>();
+
+        if (options.StoryOptionalSpawnScene == 0)
+        {
+            services.AddSingleton<GiftCodeLimiter>();
+            services.AddSingleton<GiftCodeService>();
+        }
+    }
+
+    private static void AddStandardMessages(IServiceCollection services)
+    {
         services.AddSingleton<Game.Messaging.IMessageModule, CoreMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, WorldMessages>();
         services.AddSingleton<Game.Messaging.IMessageModule, EconomyMessages>();
@@ -118,26 +152,6 @@ internal static partial class CoreComposition
         services.AddSingleton<Game.Messaging.IMessageModule, Voice.VoiceTicketService>();
         services.AddSingleton<Game.Messaging.IMessageModule>(sp => sp.GetRequiredService<GuildVoiceService>());
         services.AddSingleton<Game.Messaging.IMessageModule>(sp => sp.GetRequiredService<TavernService>());
-        services.AddSingleton<GameMessageHandler>();
-        services.AddSingleton(sp => GateCrypto.LoadOrCreate(options.DataDir, sp.GetRequiredService<ILogger<GateCrypto>>()));
-        services.AddSingleton(_ => OperatorToken.LoadOrCreate(options.DataDir, options.OperatorToken));
-
-        services.AddSingleton<IMicroService, LoginService>();
-        services.AddSingleton<IMicroService, ClusterRecommendService>();
-        services.AddSingleton<IMicroService, PhonestGateService>();
-        services.AddSingleton<IMicroService, PlatformProxyService>();
-        services.AddSingleton<MicroSessions>();
-        services.AddSingleton<IMicroService, NameService>();
-        services.AddSingleton<MicroServiceRouter>();
-        services.AddHostedService<MicroGateServer>();
-        services.AddHostedService<GameGateServer>();
-        // Hosted services stop in reverse order: close ordinary admission before either gate begins teardown.
-        services.AddHostedService<GameLoopQuiesceService>();
-        // Stops before the quiesce: roles waiting for a reconnect are logged out while cleanup is still admitted.
-        services.AddHostedService<ReconnectShutdownService>();
-
-        services.AddSingleton<GiftCodeLimiter>();
-        services.AddSingleton<GiftCodeService>();
     }
 
     public static void WireCore(WebApplication app, ServerOptions options, HttpConnectionReaper httpConnections)
@@ -352,12 +366,11 @@ internal static partial class CoreComposition
     private static partial void LogNoSignUp(ILogger logger);
 }
 
-internal sealed class RealmStartupService(IEnumerable<IStartupInitializer> initializers, IOptions<ServerOptions> options) : IHostedService
+internal sealed class RealmStartupService(IEnumerable<IStartupInitializer> initializers) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        foreach (var initializer in initializers)
-            if (StoryOptionalSandbox.AllowsAutomaticWork(options.Value, initializer)) initializer.Initialize();
+        foreach (var initializer in initializers) initializer.Initialize();
         return Task.CompletedTask;
     }
 
@@ -374,11 +387,12 @@ internal sealed class GameLoopTickers(IServiceProvider services, IOptions<Server
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var loop = services.GetRequiredService<GameLoop>();
-        void Add<T>() where T : IGameTicker
+        if (options.Value.StoryOptionalSpawnScene > 0)
         {
-            var service = services.GetRequiredService<T>();
-            if (StoryOptionalSandbox.AllowsAutomaticWork(options.Value, service)) loop.Add(service);
+            SandboxComposition.AddTickers(services, loop);
+            return Task.CompletedTask;
         }
+        void Add<T>() where T : class, IGameTicker => loop.Add(services.GetRequiredService<T>());
         Add<Deadlines>();
         Add<MonsterService>();
         Add<BuffService>();

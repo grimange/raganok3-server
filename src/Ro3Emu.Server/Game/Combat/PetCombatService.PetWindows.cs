@@ -33,7 +33,7 @@ public sealed partial class PetCombatService
     {
         var windows = _guardianWindows.GetOrCreateValue(source);
         windows.RemoveAll(w => w.Expires <= Now || w.Remaining <= 0 || !CurrentCastMap(source, w.Cast)
-            || !_pets.GuardianEquipped(source, w.Pet));
+            || !GuardianEquipped(source, w.Pet));
         return [.. windows];
     }
 
@@ -153,7 +153,7 @@ public sealed partial class PetCombatService
 
     private async Task ExecuteGuardianWindowAsync(GameSession source, long targetId, GuardianWindow window)
     {
-        if (!CurrentCastMap(source, window.Cast) || !_pets.GuardianEquipped(source, window.Pet)) return;
+        if (!CurrentCastMap(source, window.Cast) || !GuardianEquipped(source, window.Pet)) return;
         switch (window.Kind)
         {
             case GuardianWindowKind.ExtraHit when window.Effect is { } effect:
@@ -198,7 +198,7 @@ public sealed partial class PetCombatService
             window.Remaining--;
             long amount = (long)Math.Floor(stats[AttributeId.MaxHp] * window.Coefficient / 100);
             await GuardianHealAsync(target, target, window.Pet.EffectId, window.Cast.Id, amount,
-                () => CurrentCastMap(target, window.Cast) && _pets.GuardianEquipped(target, window.Pet));
+                () => CurrentCastMap(target, window.Cast) && GuardianEquipped(target, window.Pet));
         }
     }
 

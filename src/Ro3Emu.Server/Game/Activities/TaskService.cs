@@ -80,8 +80,9 @@ public sealed partial class TaskService
     private readonly AwardService _awards;
     private readonly SessionRegistry _sessions;
     private readonly ILogger<TaskService> _log;
-    private readonly SeasonTalentService _talents;
-    private readonly MountService _mounts;
+    public sealed record QuestServices(EquipmentService Equipment, CardService Cards, SeasonTalentService Talents, MountService Mounts);
+    private readonly QuestServices? _questServices;
+    private QuestServices Original => _questServices ?? throw new InvalidOperationException("Quest execution requires an original content owner.");
     private readonly SceneService _scene;
     private readonly TimeProvider _clock;
     internal bool StoryEnabled { get; }
@@ -96,8 +97,8 @@ public sealed partial class TaskService
 
     public TaskService(GameData data, CharacterService character, SkillService skills, FunctionService functions, CombatService combat,
         RoleStore roles, WorldData worldData, GameLoop loop, AwardService awards, SessionRegistry sessions,
-        EquipmentService equipment, CardService cards, SeasonTalentService talents, SceneService scene, MountService mounts, TimeProvider clock,
-        ILogger<TaskService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options)
+        SceneService scene, TimeProvider clock,
+        ILogger<TaskService> log, Microsoft.Extensions.Options.IOptions<ServerOptions> options, QuestServices? original = null)
     {
         this._data = data;
         this._character = character;
@@ -109,8 +110,7 @@ public sealed partial class TaskService
         this._awards = awards;
         this._sessions = sessions;
         this._log = log;
-        this._talents = talents;
-        this._mounts = mounts;
+        _questServices = original;
         this._scene = scene;
         this._clock = clock;
         StoryEnabled = options.Value.StoryOptionalSpawnScene == 0;
@@ -127,10 +127,10 @@ public sealed partial class TaskService
         character.WatchStateEntries(() => Defs().Values.SelectMany(def => def.Targets)
             .Where(t => t.Length >= 2 && t[0] is TCollect or TSubmit).Select(t => t[1]).Append(ActivityPassService.Liveness));
         character.ItemUsed.Subscribe((s, entry, count) => loop.PostOwned(s, () => OnItemUsedAsync(s, entry, count)));
-        equipment.Crafted.Subscribe(OnCraftedAsync);
-        equipment.Refined.Subscribe(s => ProgressAsync(s, TRefineCount, _ => 1));
+        Original.Equipment.Crafted.Subscribe(OnCraftedAsync);
+        Original.Equipment.Refined.Subscribe(s => ProgressAsync(s, TRefineCount, _ => 1));
         // CardService releases the character lock before this callback and awaits it before the 82404 reply.
-        cards.RequiredCollectionRefresh = RefreshCollectionRequiredAsync;
+        Original.Cards.RequiredCollectionRefresh = RefreshCollectionRequiredAsync;
         character.GetKillTaskParticipantKeys = GetKillTaskParticipantKeys;
         character.StageKillTaskObligations = StageKillTaskObligations;
         _loop.Add(new PlotRegionTicker(this)); // TaskService.PlotRegions.cs
@@ -695,7 +695,7 @@ public sealed partial class TaskService
         }
         if (!fanOut) return;
         if (session.Activities.DailyReady && RefreshDailyTracking is { } refresh) await refresh(session);
-        await _talents.SyncAsync(session); // 5050 before 5056 when quest 10103160 opens function 1003
+        await Original.Talents.SyncAsync(session); // 5050 before 5056 when quest 10103160 opens function 1003
         await _functions.SyncAsync(session);
     }
 
@@ -739,15 +739,15 @@ public sealed partial class TaskService
                 $"{session.Activities.Daily?.DailyEpoch ?? 0}/{session.Activities.Daily?.WeeklyEpoch ?? 0}";
             if (!await _character.ApplyAwardAsync(session, plan, def.Exp, costs, next.ToByteArray(),
                 JsonSerializer.SerializeToUtf8Bytes(runtime), expectedDaily: daily?.Before, nextDaily: daily?.After,
-                expectedTasks: expectedTasks, persist: questMount is { } ride ? tx => _mounts.PersistQuestRide(session, ride, tx) : null,
-                committed: questMount is { } appliedRide ? () => _mounts.ApplyQuestRideCore(session, context, appliedRide) : null,
+                expectedTasks: expectedTasks, persist: questMount is { } ride ? tx => Original.Mounts.PersistQuestRide(session, ride, tx) : null,
+                committed: questMount is { } appliedRide ? () => Original.Mounts.ApplyQuestRideCore(session, context, appliedRide) : null,
                 ownedAward: new CharacterService.OwnedAwardSource("cd13e/quest-award", awardSource,
                     new { Version = 1, Task = id, Count = next.CompleteTaskNum[id], plan.AwardId })))
                 return daily == null ? ErrorCodes.ItemsShort : ErrorCodes.Unknown;
             session.Activities.TaskRuntime = runtime;
             deliveredPlan = plan;
             if (questMount is { } selectedRide && attachment?.Cancelled != true && ReferenceEquals(session.Attachment, attachment))
-                await _mounts.PublishQuestRideAsync(session, selectedRide);
+                await Original.Mounts.PublishQuestRideAsync(session, selectedRide);
         }
         catch (AwardResolutionException e)
         {

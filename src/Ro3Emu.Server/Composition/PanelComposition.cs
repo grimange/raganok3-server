@@ -11,13 +11,14 @@ internal static class PanelComposition
     {
         services.AddSingleton<CredentialLimiter>();
         services.AddSingleton(options.Panel);
-        services.AddSingleton<PanelBackend>();
-        services.AddSingleton<Ro3Emu.Panel.IPanelBackend>(sp => sp.GetRequiredService<PanelBackend>());
-        services.AddSingleton<Ro3Emu.Panel.IPanelAdminTools, PanelAdminTools>();
         services.AddSingleton<StaffRoles>();
         services.AddSingleton<MaintenanceMode>();
         services.AddSingleton<PanelOperations>();
         services.AddSingleton<Ro3Emu.Panel.IPanelOperations>(sp => sp.GetRequiredService<PanelOperations>());
+        if (options.StoryOptionalSpawnScene > 0) return;
+        services.AddSingleton<PanelBackend>();
+        services.AddSingleton<Ro3Emu.Panel.IPanelBackend>(sp => sp.GetRequiredService<PanelBackend>());
+        services.AddSingleton<Ro3Emu.Panel.IPanelAdminTools, PanelAdminTools>();
         services.AddSingleton<Updates.UpdateManager>();
         services.AddSingleton<Ro3Emu.Panel.IPanelUpdates>(sp => sp.GetRequiredService<Updates.UpdateManager>());
         services.AddHostedService(sp => sp.GetRequiredService<Updates.UpdateManager>());

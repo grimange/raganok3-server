@@ -38,7 +38,7 @@ public sealed partial class PetCombatService
                 for (int i = 1; i <= (int)Math.Clamp(Desc(3), 0, GuardianPetRules.MaxRepeats); i++)
                     ScheduleRuntime(action.WorldScene, TimeSpan.FromSeconds(i * Desc(0)), async () =>
                     {
-                        if (!CurrentCastMap(source, action) || !_pets.GuardianEquipped(source, pet)) return;
+                        if (!CurrentCastMap(source, action) || !GuardianEquipped(source, pet)) return;
                         long target = GuardianRandomEnemy(source, pet, action, source.Position, Desc(2));
                         if (target != 0) await ApplyEffectsAsync(source, GuardianProcAction(source, pet, action, row, target), source.Position);
                     });
@@ -61,7 +61,7 @@ public sealed partial class PetCombatService
         // Cat's next instances of OWNER damage. Pet primaries and auxiliary chains never consume this charge.
         var buff = source.Buffs.FirstOrDefault(b => b.IsGuardianOwned && b.ExpireMs > Now && b.ConfigId / 100 == GuardianGroup.WildcatCharge);
         if (buff == null) return Task.CompletedTask;
-        var pet = _pets.Guardians(source).FirstOrDefault(p => p.IsPrimary && GuardianPetRules.Script(p.Effect) == "PetSkill_2_2_KuangBaoYueYeMao");
+        var pet = Guardians(source).FirstOrDefault(p => p.IsPrimary && GuardianPetRules.Script(p.Effect) == "PetSkill_2_2_KuangBaoYueYeMao");
         int maximum = pet == null ? 1 : (int)Numbers(pet.Active, "_kDescData").ElementAtOrDefault(3);
         var charges = _guardianDamageCharges.GetOrCreateValue(source);
         int used = charges.GetValueOrDefault(buff.Guid) + 1;

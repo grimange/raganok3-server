@@ -24,9 +24,9 @@ public sealed partial class PetCombatService
     /// Bobo's HP threshold is sampled after the shield; description duration overrides the conflicting candidate tuple.</summary>
     private async Task GuardianReactionsAsync(GameSession s, GuardianPetRules.Skill cast, ActiveSkillCast action)
     {
-        foreach (var passive in _pets.Guardians(s).Where(g => !g.IsPrimary).ToArray())
+        foreach (var passive in Guardians(s).Where(g => !g.IsPrimary).ToArray())
         {
-            bool Current() => CurrentCastMap(s, action) && _pets.GuardianEquipped(s, passive);
+            bool Current() => CurrentCastMap(s, action) && GuardianEquipped(s, passive);
             if (!Current() || passive.Passive == null || !GuardianPetRules.ReactionTriggered(passive.Reactive, cast.Effect)) continue;
             var stats = _character.Stats(s);
             if (passive.Reactive is GuardianPetRules.Reaction.Heal or GuardianPetRules.Reaction.DispelHeal)
@@ -63,13 +63,13 @@ public sealed partial class PetCombatService
         if (target.Dead || target.Hp <= 0 || !GuardianPetRules.OffensiveOrControl(row)) return;
         long role = s.Role.Id, generation = s.SceneGeneration, worldScene = s.WorldScene;
         var attachment = s.Attachment;
-        foreach (var passive in _pets.Guardians(s).Where(p => !p.IsPrimary
+        foreach (var passive in Guardians(s).Where(p => !p.IsPrimary
             && GuardianHitReactionMatches(p.Reactive, row)).ToArray())
         {
             if (s.Role?.Id != role || s.Dead || s.SceneLoading || s.SceneGeneration != generation || s.WorldScene != worldScene
                 || !ReferenceEquals(s.Attachment, attachment) || attachment?.Cancelled == true) break;
             int buff = passive.Reactive == GuardianPetRules.Reaction.Stun ? GuardianPetRules.StunBuff : GuardianPetRules.ReactiveBuff(_data, passive);
-            if (!_pets.GuardianEquipped(s, passive) || buff <= 0) continue;
+            if (!GuardianEquipped(s, passive) || buff <= 0) continue;
             int chance = passive.Reactive == GuardianPetRules.Reaction.Stun ? (int)(GuardianPetRules.Description(passive, 0) * 100) : 10000;
             int durationIndex = passive.Reactive == GuardianPetRules.Reaction.MarionetteDebuff ? 2 : 1;
             var tuple = JsonSerializer.SerializeToElement(new[] { buff, chance, (int)(GuardianPetRules.Description(passive, durationIndex) * 1000) });
@@ -79,7 +79,7 @@ public sealed partial class PetCombatService
                 // (inferred) Reuse the existing timed monster slow policy, not only the cosmetic buff icon.
                 if (passive.Reactive == GuardianPetRules.Reaction.Slow && s.Role?.Id == role && s.SceneGeneration == generation && s.WorldScene == worldScene
                     && !s.Dead && !s.SceneLoading && ReferenceEquals(s.Attachment, attachment)
-                    && attachment?.Cancelled != true && _pets.GuardianEquipped(s, passive))
+                    && attachment?.Cancelled != true && GuardianEquipped(s, passive))
                     await _monsters.ApplySlowAsync(target, (int)(GuardianPetRules.Description(passive, 0) * 100),
                         _buffs.UnitBuffRemainingMs(target, id, role));
             }
@@ -91,10 +91,10 @@ public sealed partial class PetCombatService
         var owner = s.Role;
         long generation = s.SceneGeneration;
         var attachment = s.Attachment;
-        foreach (var passive in _pets.Guardians(s).Where(p => !p.IsPrimary && p.Reactive == GuardianPetRules.Reaction.KillHeal).ToArray())
+        foreach (var passive in Guardians(s).Where(p => !p.IsPrimary && p.Reactive == GuardianPetRules.Reaction.KillHeal).ToArray())
         {
             bool Current() => ReferenceEquals(s.Role, owner) && !s.Dead && !s.SceneLoading && s.SceneGeneration == generation
-                && ReferenceEquals(s.Attachment, attachment) && attachment?.Cancelled != true && _pets.GuardianEquipped(s, passive);
+                && ReferenceEquals(s.Attachment, attachment) && attachment?.Cancelled != true && GuardianEquipped(s, passive);
             if (!Current() || passive.Passive is not { } effect) continue;
             var stats = _character.Stats(s);
             long amount = (long)Math.Floor(Math.Max(stats[AttributeId.Atk], stats[AttributeId.Matk])
@@ -114,11 +114,11 @@ public sealed partial class PetCombatService
             return;
         }
         if (!GuardianPetRules.OffensiveOrControl(row)) return;
-        foreach (var passive in _pets.Guardians(source).Where(p => !p.IsPrimary
+        foreach (var passive in Guardians(source).Where(p => !p.IsPrimary
             && GuardianHitReactionMatches(p.Reactive, row)).ToArray())
         {
             int buff = passive.Reactive == GuardianPetRules.Reaction.Stun ? GuardianPetRules.StunBuff : GuardianPetRules.ReactiveBuff(_data, passive);
-            if (!current() || !_pets.GuardianEquipped(source, passive) || buff <= 0) continue;
+            if (!current() || !GuardianEquipped(source, passive) || buff <= 0) continue;
             int chance = passive.Reactive == GuardianPetRules.Reaction.Stun ? (int)(GuardianPetRules.Description(passive, 0) * 100) : 10000;
             int durationIndex = passive.Reactive == GuardianPetRules.Reaction.MarionetteDebuff ? 2 : 1;
             var tuple = JsonSerializer.SerializeToElement(new[] { buff, chance, (int)(GuardianPetRules.Description(passive, durationIndex) * 1000) });

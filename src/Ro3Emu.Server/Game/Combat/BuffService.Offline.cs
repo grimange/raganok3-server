@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Ro3Emu.Server.Data.Config;
 
 namespace Ro3Emu.Server.Game;
@@ -18,25 +19,38 @@ public sealed partial class BuffService
     /// <summary>role.offline_buffs: an object, as every role JSON blob the economy snapshot reads.</summary>
     private sealed record OfflineBuffState(OfflineBuff[] Buffs);
 
+    private sealed record SandboxOfflineBuffState(OfflineBuff[]? SandboxBuffs);
+
     private BuffConfig? SurvivesLogout(int configId) =>
         _data.Row("BuffConfig", configId) is { } row && new BuffConfig(row) is { Offline: 2, SceneClear: 0, Time: > 0 } config ? config : null;
 
     /// <summary>What the role's logout commit keeps. A buff with a live shield is not kept: its amount came from its caster.</summary>
-    internal byte[] OfflineState(GameSession p)
+    internal byte[]? OfflineState(GameSession p, bool sandbox = false)
     {
         long now = _loop.NowMs;
         OfflineBuff[] kept = [.. p.Buffs
             .Where(b => !b.IsPassive && !b.IsTotemOwned && !b.IsGuardianOwned && b.ShieldRemaining == 0 && b.ExpireMs > now && SurvivesLogout(b.ConfigId) != null)
             .Select(b => new OfflineBuff(b.ConfigId, b.ExpireMs, b.DurationMs, b.SourceId, b.PileCount, [.. b.Changes.Select(c => new OfflineChange(c.Attr, c.Value))]))];
-        return JsonSerializer.SerializeToUtf8Bytes(new OfflineBuffState(kept));
+        if (!sandbox) return JsonSerializer.SerializeToUtf8Bytes(new OfflineBuffState(kept));
+        // Legacy Buffs do not record their granting feature. Preserve them alongside this profile's checkpoint.
+        JsonObject? state;
+        try { state = p.SandboxOfflineCheckpoint is { } bytes ? JsonNode.Parse(bytes) as JsonObject : []; }
+        catch (JsonException) { return null; }
+        if (state == null || kept.Length == 0 && !state.ContainsKey(nameof(SandboxOfflineBuffState.SandboxBuffs))) return null;
+        state[nameof(SandboxOfflineBuffState.SandboxBuffs)] = JsonSerializer.SerializeToNode(kept);
+        return JsonSerializer.SerializeToUtf8Bytes(state);
     }
 
     /// <summary>Puts the kept buffs back on a role being selected; entering the scene sends them (ResendAsync).</summary>
-    internal void RestoreOffline(GameSession p, byte[]? state)
+    internal void RestoreOffline(GameSession p, byte[]? state, bool sandbox = false)
     {
         if (state == null) return;
         OfflineBuff[]? saved;
-        try { saved = JsonSerializer.Deserialize<OfflineBuffState>(state)?.Buffs; }
+        try
+        {
+            saved = sandbox ? JsonSerializer.Deserialize<SandboxOfflineBuffState>(state)?.SandboxBuffs
+                : JsonSerializer.Deserialize<OfflineBuffState>(state)?.Buffs;
+        }
         catch (JsonException) { return; }
         long now = _loop.NowMs;
         foreach (var kept in saved ?? [])

@@ -15,8 +15,6 @@ public sealed class CharacterMessages(
     GatheringService gathering,
     TimedBattleService timedBattles,
     NewActivityService activities,
-    SceneService scene,
-    Microsoft.Extensions.Options.IOptions<ServerOptions> options,
     IEnumerable<INpcInteractionHandler> npcHandlers) : IMessageModule
 {
     private readonly INpcInteractionHandler[] _npcHandlers = [.. npcHandlers.OrderBy(h => h.Order)];
@@ -46,28 +44,18 @@ public sealed class CharacterMessages(
         // An item whose use action changes a guild or Adventure Group record reserves it in its own item-use scope.
         routes.Map<ItemUseReq>(CharacterService.ItemUse, "character", RouteAdmission.Role, character.UseItemAsync,
             economicWhen: (session, _, body) => character.ItemUseWidens(session, body));
-        routes.Map<ArrangeItemReq>(CharacterService.PackItems, "character", RouteAdmission.Role, character.SortAsync);
         routes.Map<PlayerTransformJobReq>(CharacterService.PlayerTransformJob, "character", RouteAdmission.Role, character.TransformJobAsync);
     }
 
     private void MapSkillsAndCombat(MessageRoutes routes)
     {
-        routes.Map<SwitchPlanReq>(SkillService.SwitchPlan, "skills", RouteAdmission.Role, skills.SwitchPlanAsync);
-        routes.Map<SkillPlanChangeNameReq>(SkillService.RenamePlan, "skills", RouteAdmission.Role, skills.RenamePlanAsync);
-        routes.Map<SkillGrowthSkillPlanUpdateReq>(SkillService.PlanUpdate, "skills", RouteAdmission.Role, skills.PlanUpdateAsync);
         routes.Map<SkillLoadReq>(SkillService.SkillLoad, "skills", RouteAdmission.Role, skills.LoadAsync);
         routes.Map<SkillResetReq>(SkillService.SkillReset, "skills", RouteAdmission.Role, skills.ResetAsync);
-        routes.Map<SkillQueueUpdateReq>(SkillService.QueueUpdate, "skills", RouteAdmission.Role, skills.QueueUpdateAsync);
         routes.Map<SkillSwitchGenreReq>(SkillService.SwitchGenre, "skills", RouteAdmission.Role, skills.SwitchGenreAsync);
         // The cast takes its own role admission (SkillCastingService.CastAsync) after landing the running cast's shown hit
         // outside it: a killing hit's reward reserves every contributor's role, which this request's role could not widen.
         routes.Map<CastSkillReq>(CombatService.UseSkill, "gathering", RouteAdmission.Economic, async (session, cast) =>
         {
-            if (options.Value.StoryOptionalSpawnScene > 0)
-            {
-                await combat.CastAsync(session, cast);
-                return;
-            }
             bool pickedUp = false;
             await AsRoleAsync(session, "dispatcher/31102", async () =>
             {
@@ -81,11 +69,6 @@ public sealed class CharacterMessages(
         });
         routes.Map<NpcInteractionReq>(SceneService.NpcInteraction, "gathering", RouteAdmission.Role, async (session, npcInteraction) =>
         {
-            if (options.Value.StoryOptionalSpawnScene > 0)
-            {
-                await scene.InteractAsync(session, npcInteraction);
-                return;
-            }
             foreach (var handler in _npcHandlers)
                 if (await handler.TryInteractAsync(session, npcInteraction)) return;
         });
@@ -114,7 +97,6 @@ public sealed class CharacterMessages(
         routes.Map<GetAchievementPointRewardReq>(AchievementService.GetPointReward, "achievements", RouteAdmission.Role, achievements.ClaimTierAsync);
         routes.Map(AchievementService.UpdateHintLevel, "achievements", RouteAdmission.Role, achievements.HintSeenAsync);
         routes.Map<GetAchievementAllRewardReq>(AchievementService.GetAllReward, "achievements", RouteAdmission.Role, achievements.ClaimAllAsync);
-        routes.Map<UpdateGuideReq>(GuideService.UpdateGuide, "guides", RouteAdmission.Default, guides.UpdateAsync);
         routes.Map<ClientCompleteGuideReq>(GuideService.CompleteGuide, "guides", RouteAdmission.Role, async (session, guideReq) =>
         {
             await guides.CompleteAsync(session, guideReq);

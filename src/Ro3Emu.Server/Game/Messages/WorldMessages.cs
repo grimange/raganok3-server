@@ -24,7 +24,7 @@ public sealed class WorldMessages(
     GuildLeagueService league,
     CasualBattleService casual) : IMessageModule
 {
-    private const uint ChangeViewCfg = 30007, SyncMiniMapStatus = 31043, SceneGetLineInfo = 70009;
+    private const uint ChangeViewCfg = 30007, SyncMiniMapStatus = 31043;
     private const string ReliveOrigin = "dispatcher/31013";
 
     /// <summary>
@@ -159,26 +159,12 @@ public sealed class WorldMessages(
             await worldCore.ViewAsync(session, view.NameBoardMaxCount);
         });
         routes.Map<MiniMapStatus>(SyncMiniMapStatus, "worldCore", RouteAdmission.Role, worldCore.MiniMapAsync);
-        routes.Map<GetSceneLineInfoReq>(SceneGetLineInfo, "scene", RouteAdmission.Default, scene.LineInfoAsync);
-        routes.Map<SwitchSceneLineReq>(MsgId.SwitchSceneLine, "scene", RouteAdmission.Default, scene.SwitchLineAsync);
         routes.Map(MvpService.BriefInfo, "mvps", RouteAdmission.Economic, mvps.BriefAsync);
         routes.Map(MvpService.AwardNum, "mvps", RouteAdmission.Economic, mvps.AwardNumAsync);
         routes.Map<MVPReportRankReq>(MvpService.ReportRank, "mvps", RouteAdmission.Economic, mvps.ReportAsync);
-        routes.Map<ChangeFaceReq>(MsgId.ChangeFace, "world", RouteAdmission.Role, async (session, req) =>
-        {
-            if (session.Role != null)
-            {
-                session.Face = req.Angle;
-                await world.TurnAsync(session, session.Face);
-            }
-        });
-        routes.Map<LockEnemyReq>(CombatService.LockEnemy, "combat", RouteAdmission.Role, combat.Lock);
-        // Like 31102: InterruptAsync takes its own role admission after landing a shown hit outside it.
-        routes.Map<SkillInterruptReq>(CombatService.SkillInterrupt, "combat", RouteAdmission.Economic, combat.InterruptAsync);
         routes.Map<BossAllSkillShowCdReq>(CombatService.BossAllSkillCds, "combat", RouteAdmission.Default, combat.BossCooldownSnapshotAsync);
         routes.Map<BattleTrainingGroundOpReq>(CombatService.TrainingOperation, "combat", RouteAdmission.Default, combat.TrainingOperationAsync);
         routes.Map<EntityReliveReq>(CombatService.Relive, "territory", RouteAdmission.Economic, ReliveAsync);
-        routes.Map<SceneTeleportReq>(SceneService.SceneTeleport, "scene", RouteAdmission.Role, scene.SceneTeleportAsync);
         routes.Map<ClientCustomJumpMapReq>(SceneService.CustomJumpMap, "scene", RouteAdmission.Default, scene.CustomJumpAsync);
     }
 }

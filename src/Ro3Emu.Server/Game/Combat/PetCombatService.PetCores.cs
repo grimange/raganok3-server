@@ -20,7 +20,7 @@ public sealed partial class PetCombatService
     private async Task GuardianCoreDamageAsync(GameSession s, ActiveSkillCast action)
     {
         if (action.GuardianDamage == null) return;
-        foreach (var passive in _pets.Guardians(s).Where(g => !g.IsPrimary && g.Core != null
+        foreach (var passive in Guardians(s).Where(g => !g.IsPrimary && g.Core != null
             && g.Reactive == GuardianPetRules.Reaction.DamageBuff).ToArray())
         {
             if (passive.Core is not { } core) continue;
@@ -29,7 +29,7 @@ public sealed partial class PetCombatService
             foreach (var (targetId, total) in action.GuardianDamage.ToArray())
                 for (int i = 0; i < (int)literals[0]; i++)
                 {
-                    if (!CurrentCastMap(s, action) || !_pets.GuardianEquipped(s, passive)) return;
+                    if (!CurrentCastMap(s, action) || !GuardianEquipped(s, passive)) return;
                     long amount = (long)Math.Clamp(Math.Floor(total * literals[1] / 100), 0, long.MaxValue);
                     var proc = GuardianFixedAction(s, passive, core, action, targetId, amount);
                     await ApplyEffectsAsync(s, proc, action.Origin);
@@ -53,7 +53,7 @@ public sealed partial class PetCombatService
             Attachment = parent.Attachment, Row = JsonSerializer.SerializeToElement(row), Origin = parent.Origin,
             Request = new CastSkillReq { SkillId = (int)GameData.Int(core, "_iID"), TargetId = targetId, Face = parent.Request.Face },
             StartMs = Now, ChantMs = 0, ActionMs = 1,
-            SourceEligible = () => CurrentCastMap(s, parent) && _pets.GuardianEquipped(s, passive),
+            SourceEligible = () => CurrentCastMap(s, parent) && GuardianEquipped(s, passive),
         };
     }
 

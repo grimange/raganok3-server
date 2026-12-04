@@ -59,14 +59,14 @@ public sealed partial class TaskService
                     break;
                 case 412 when action.Length == 2
                     && int.TryParse(action[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ride)
-                    && _mounts.IsConfigured(ride):
+                    && Original.Mounts.IsConfigured(ride):
                     questMount = ride;
                     break;
                 case 54 when action.Length == 3
                     && long.TryParse(action[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long originTask)
                     && _data.Row("TaskConfig", originTask) != null
                     && int.TryParse(action[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int recycle)
-                    && _mounts.IsConfigured(recycle):
+                    && Original.Mounts.IsConfigured(recycle):
                     if ((questMount ?? session.Profile.MountState.QuestMount) == recycle) questMount = 0;
                     break;
                 case 621 when action.Length == 1: cutScene = true; break;

@@ -139,9 +139,6 @@ public sealed partial class MvpService : IGameTicker
         this._data = data;
         this._accounts = accounts;
         this._monsters = monsters;
-        // Every monster carries its NPCConfig _kBornEventBuff from birth, not only the field MVPs (the MVPs' 900801 /
-        // 900901 control immunity also stands on dungeon and story bosses).
-        monsters.Born.Subscribe(ApplyBornBuffsAsync);
         this._worldData = worldData;
         this._character = character;
         this._rewards = rewards;
@@ -157,7 +154,6 @@ public sealed partial class MvpService : IGameTicker
         _awardObligations = new RoleObligations<MvpObligationRow>("MVP award", accounts, loop, loop.Time,
             sessions.ByRole, s => s.Progress != null, PayAsync,
             ObligationRetry.NextRecovery, log);
-        if (!tasks.StoryEnabled) return; // CRF keeps ordinary monster birth buffs above.
         combat.EventDamageRecorded.Subscribe((s, m, damage) => { OnDealt(s, m, damage); return Task.CompletedTask; });
         combat.Taken.Subscribe(OnTaken);
         combat.HealedRecipient.Subscribe(OnHealed);

@@ -50,6 +50,30 @@ redemption endpoints. The GM account list must be empty.
   client can parse both maps. Those placeholders exist only in the wire dataset. 5055 uses the standard guide
   dataset and preserves recorded guides. 5056 contains the admitted function set.
 
+## Activation and ownership matrix
+
+Constructing an original service can subscribe it to monster deaths, scene entry or clock changes.
+`ServerHost` therefore chooses the profile before registering gameplay services. The standard host
+installs the original feature modules. The desktop's owners, tickers and event connections are
+listed in `SandboxComposition`. Both hosts use the same game loop, role reservations, persistence,
+world and AOI publisher. A shared service that reads a historical record can have different
+authority to project, update or settle that record.
+
+| Activation path | Enabled in CRF | Disabled in CRF and point of enforcement | Regression evidence |
+|---|---|---|---|
+| Host construction and startup recovery | Local gates, shared storage, session ownership, public server-open date | Original gameplay modules and startup initializers are absent. Auction storage can be inspected, while the dungeon auction recovery worker has no registration. The public clock does not load original season history. | Seed an unfinished auction and season history, restart both profiles and inspect the stored and recovered state. |
+| Role selection, movement and logout | Role, stats, inventory, skills, guides, task history, public world, position and settings | Only the registered lifecycle participants run. Selection cannot recover frozen battle awards, guild/dungeon sessions, pets, or Bonus Time. Typed AFK settings have no clock owner. | Inspect the sandbox lifecycle roster, enter with saved claims and AFK time, send a settings update, relog and compare the records. |
+| Scene selection and transitions | Public city, field or cave with navigation, Kafra and portal travel | Scene admission rejects private, dungeon and other unsupported destinations. A saved unsupported scene returns to the configured spawn. | Verify startup refusals, Kafra responses, scene handoff and recovery from a saved activity map. |
+| World population and AOI | Players, travel NPCs, and ordinary normal or elite monsters with their configured combat buffs | Gathering has no scene subscriber or refresh ticker. The shared map loader excludes original static and point NPCs. The monster template owner admits ordinary monster subtypes before spawning or respawning. | Inspect live world units and decode 31037 on entry, travel, relog and restart. Standard publishes the gathering point, generic NPC, boss and special monster. Both profiles publish Kafra, the portal and the ordinary monster with its configured combat effect. |
+| Combat, rewards and subscriptions | Ordinary attacks, shared combat effects, field XP and loot, bag operations and skill loadouts | Original feature constructors and event wiring are absent. Quest, MVP, companion, AFK and activity owners cannot attach riders to an ordinary kill. Shared monster birth buffs are wired by combat. | Kill a field monster on each profile and verify ordinary XP and loot. Check sandbox task bytes and progress after restart. |
+| Timers, heartbeat, day and week | Shared deadlines, combat, day/week clocks, position and settings flushes | Only the explicit desktop tickers run. Daily rollover advances the shared epoch, retaining original quest and activity rows, ring selection and debt. No original payout, mail, AFK charge or season tick runs. | Advance the clock online and offline across reset boundaries with ending liveness, debt and saved AFK time. Check storage and mail against standard. |
+| Protocol and projections | Session, movement, allowed skills and bag, guide reports, task/function wire projections | Game and micro gates enforce the profile. Shared cast, revive, guide and NPC messages route to their ordinary owners. Original interceptors, dialogue, decomposition, activity claims and GM/gift endpoints are excluded. | Send admitted and closed messages on loopback, inspect 5027/5055/5056 and compare standard enrollment and gates. |
+| Persistent combat effects | Effects earned during sandbox play that satisfy shared logout rules | Legacy offline buffs lack a granting-feature identity. The sandbox preserves that field, restores only its own checkpoint and merges new effects at logout. Standard retains its original restore path. | Seed a legacy timed effect, grant a new one in play, restart and compare active effects and original stored data. |
+
+The profile applies CRF rules at server entry points. Catalogue data and stored history remain
+available for inspection. New content producers need an explicit desktop registration or a rule
+at the shared producer that creates their actors, effects or rewards.
+
 ## Reproduce the server qualification
 
 ```sh

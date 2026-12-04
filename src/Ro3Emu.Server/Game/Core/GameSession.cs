@@ -224,6 +224,8 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
 
     /// <summary>Active buffs (BuffService).</summary>
     public List<ActiveBuff> Buffs { get; } = [];
+    // The CRF logout checkpoint must retain the other profile's offline effects.
+    internal byte[]? SandboxOfflineCheckpoint { get; set; }
     /// <summary>The role's kept buffs are on it, so a logout may save over them (BuffService.Offline).</summary>
     internal bool OfflineBuffsLoaded { get; set; }
 
