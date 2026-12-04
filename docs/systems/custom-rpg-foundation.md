@@ -1,5 +1,18 @@
 # RO3 Custom RPG Foundation
 
+## Operator-approved project vision
+
+| Phase | Outcome |
+| --- | --- |
+| 1A | SCE MVP |
+| 1B | SCE Alpha — comprehensive content engine expansion |
+| 1C | SCE Beta — content authoring and administration |
+| 1D | SCE v1.0 — integrated server qualification |
+| 2 | Reconstructed client transformation |
+| 3 | RPG gameplay experiments |
+
+Operator acceptance of CRF-7 completes the SCE MVP in Phase 1A. Phase 1 concludes with integrated server qualification in Phase 1D. Detailed post-MVP roadmap planning will use evidence from the implemented and qualified MVP.
+
 ## Phase 1 assessment
 
 Use our RO3Emu fork as the runtime for an opt-in desktop RPG sandbox. Keep exported RO3 data as the compatibility catalogue and load original CRF content from validated, versioned JSON packs. Reuse existing gameplay services and give CRF quests independent durable state. An author should be able to change the encounter and its rewards by editing the pack and restarting the desktop host.
@@ -77,7 +90,7 @@ Use the existing `SyntheticHost` or protocol harness and invented fixture data. 
 | CRF-3 | CRF-1 | Establish the local runtime prerequisites as needed. Introduce the opt-in realm profile, original story suppression, safe task/guide sync and the essential capability allowlist. Deliver M1 on separate sandbox and standard DBs. |
 | CRF-4 | CRF-3 | Load and validate the first pack and integrate one NPC and one bounded spawn group through the existing world lifecycle. Deliver M2 actor/input evidence and the placement and validation portions of M4. |
 | CRF-5 | CRF-4 | Connect the NPC and durable kill settlement to one quest, authored text at the service boundary and a once-only direct reward. Deliver M2 text evidence, M3, the remainder of M4 and M5. |
-| CRF-7 | CRF-5 | Qualify the server engine on a clean desktop DB through the protocol harness. Attach M1–M6 evidence and submit for independent QA and operator acceptance. Carry client observations forward to Phase 2. |
+| CRF-7 | CRF-5 | Qualify the Phase 1A SCE MVP on a clean desktop DB through the protocol harness. Attach M1–M6 evidence and submit for independent QA and operator acceptance. Carry client observations forward to Phase 2. |
 | CRF-6 | CRF-7 | Optional stock-shop bridge after the engine MVP. Use a known commodity and enforce access on the purchase route. Prove charge and grant consistency and refusal behavior server-side. Qualify displayed price, currency and controls in Phase 2 if selected. |
 | CRF-8 | CRF-7 | Add one opt-in timed world encounter using the game calendar, normal spawn lifecycle and a bounded reward. Show start, teardown and one payout on the desktop server under a test clock. |
 | CRF-9 | CRF-7 | Add one private two-wave encounter using a known scene and existing room/settlement path. Show valid entry, invalid-entry refusal, isolation, one clear/reward and return over normal server routes. Qualify the player-visible entry and return in Phase 2 if selected. |
