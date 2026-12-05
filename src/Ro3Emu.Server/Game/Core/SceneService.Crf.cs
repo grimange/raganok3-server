@@ -10,6 +10,20 @@ public sealed partial class SceneService
 
     internal static bool IsTravelInteraction(int id) => id is InteractPortal or InteractKafraTeleport;
 
+    internal Task CrfWalkedAsync(GameSession session)
+    {
+        if (CrfQuests is not { } quests || !quests.TracksExploration(session.SceneEntry)
+            || session.RuntimeMap.Kind != RuntimeMapKind.PublicLine || WalkOnRide?.Invoke(session) == true
+            || worldData.Map(session.SceneEntry)?.Nav is not { } nav) return Task.CompletedTask;
+        var from = session.WorldState.PreviousPosition;
+        var to = session.Position;
+        if (from.X == to.X && from.Z == to.Z || WalkBridged?.Invoke(session, from, to) == true
+            || nav.Layer(from.X, from.Y, from.Z) is not { } start || nav.Layer(to.X, to.Y, to.Z) is not { } end)
+            return Task.CompletedTask;
+        return quests.ExploreAsync(session, new Vec3 { X = from.X, Y = start.Height, Z = from.Z },
+            new Vec3 { X = to.X, Y = end.Height, Z = to.Z });
+    }
+
     private async Task InteractCrfAsync(GameSession session, NpcInteractionReq request, WorldNpc npc, CrfNpcInput input)
     {
         var quests = CrfQuests;

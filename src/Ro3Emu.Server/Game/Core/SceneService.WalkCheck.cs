@@ -8,7 +8,7 @@ public sealed partial class SceneService
     /// <summary>The anti-cheat counter the walk and flight checks report to.</summary>
     internal CheatMonitor Cheats => cheats;
 
-    /// <summary>A walk this short is a stop or a turn where the server has the player: never checked.</summary>
+    /// <summary>Ordinary walks within this distance count as a stop or turn.</summary>
     private const float StandStill = 0.05f;
 
     /// <summary>Cells A* may expand looking for a way around a corner the straight leg grazes (inferred bound).</summary>
@@ -23,11 +23,12 @@ public sealed partial class SceneService
     /// </summary>
     public async Task<bool> AcceptWalkAsync(GameSession s, WalkReq walk)
     {
-        var mode = options.Value.WalkCheck;
+        bool crf = s.RuntimeMap.Kind == RuntimeMapKind.PublicLine && CrfQuests?.RequiresVerifiedWalk(s.SceneEntry) == true;
+        var mode = crf ? "enforce" : options.Value.WalkCheck;
         if (mode == "off") return true;
         var now = s.UtcNow;
         var from = s.Position;
-        string? problem = WalkProblem(s, from, walk.Pos, now, out float spend);
+        string? problem = WalkProblem(s, from, walk.Pos, now, crf, out float spend);
         double speed = WalkSpeed(s);
         if (problem == null)
         {
@@ -54,17 +55,23 @@ public sealed partial class SceneService
     internal static double WalkSpeed(GameSession s) => Math.Max(1, s.Speed / 100.0);
 
     /// <summary>Why the walk cannot be real, or null; <paramref name="spend"/> is the distance it costs.</summary>
-    private string? WalkProblem(GameSession s, Vec3 from, Vec3 to, DateTime now, out float spend)
+    private string? WalkProblem(GameSession s, Vec3 from, Vec3 to, DateTime now, bool crf, out float spend)
     {
         spend = 0;
         if (!Finite(to)) return "position is not a number";
         float dx = to.X - from.X, dz = to.Z - from.Z, dist = MathF.Sqrt(dx * dx + dz * dz);
-        if (dist <= StandStill) return null;
+        if (!crf && dist <= StandStill) return null;
+        var nav = worldData.Map(s.SceneEntry)?.Nav;
+        if (dist == 0)
+        {
+            float floor = nav?.WalkHeight(from.X, from.Z, from.Y) ?? from.Y;
+            return MathF.Abs(to.Y - floor) > NavGrid.WalkHeightTolerance ? "vertical change without a walk" : null;
+        }
         spend = dist;
         if (WalkOnRide?.Invoke(s) == true) return null;
         double speed = WalkSpeed(s), available = s.WalkAllowance.Available(now, speed);
         bool bridged = WalkBridged?.Invoke(s, from, to) == true;
-        if (!bridged && worldData.Map(s.SceneEntry)?.Nav is { } nav && NavProblem(nav, from, to, available, ref spend) is { } blocked)
+        if (!bridged && nav != null && NavProblem(nav, from, to, available, crf, ref spend) is { } blocked)
             return blocked;
         if (WalkBlocked?.Invoke(s, from, to) == true) return "path crosses an air wall";
         return spend > available + 1e-3 ? $"too fast ({spend:F1} m, {available:F1} m allowed at {speed:F1} m/s)" : null;
@@ -75,15 +82,17 @@ public sealed partial class SceneService
     /// cells, or A* must find a way round within the allowance (a leg that grazes a corner). A player who stands off the
     /// grid (an arrival in scenery) is not held to it until it is back on.
     /// </summary>
-    private static string? NavProblem(NavGrid nav, Vec3 from, Vec3 to, double available, ref float spend)
+    private static string? NavProblem(NavGrid nav, Vec3 from, Vec3 to, double available, bool crf, ref float spend)
     {
         // Off the grid first: a scene whose nav covers only part of what the client walks (the Ant Queen's Nest 1000301
         // starts the player and Bobo outside its 303 cells) must not snap every step of a player who is still out there.
         if (nav.NearestWalkable(from.X, from.Z, from.Y) is not { } start) return null;
         if (nav.NearestWalkable(to.X, to.Z, to.Y) is not { } end) return "unwalkable cell";
-        if (nav.CanWalk(from.X, start.Y, from.Z, to.X, to.Z) || nav.CanWalk(start.X, start.Y, start.Z, end.X, end.Z)) return null;
+        if (crf && MathF.Abs(to.Y - end.Y) > NavGrid.WalkHeightTolerance) return "destination is above or below its walkable floor";
+        if (nav.CanWalk(from.X, start.Y, from.Z, to.X, to.Z, out float floor) && (!crf || floor == end.Y)
+            || nav.CanWalk(start.X, start.Y, start.Z, end.X, end.Z, out floor) && (!crf || floor == end.Y)) return null;
         var route = nav.FindPath(start.X, start.Y, start.Z, end.X, end.Z, maxNodes: DetourNodes);
-        if (route == null) return "path crosses unwalkable cells";
+        if (route == null || crf && route[^1].Y != end.Y) return "path crosses unwalkable cells";
         spend = Math.Max(spend, NavGrid.RouteLength(start.X, start.Z, route));
         return spend > available + 1e-3 ? "path crosses unwalkable cells (no way round within the allowance)" : null;
     }

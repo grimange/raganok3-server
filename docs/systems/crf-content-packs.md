@@ -1,6 +1,6 @@
 # CRF content packs
 
-The story-optional desktop host can load a catalogue of external JSON packs at startup. Packs place NPCs and groups of ordinary monsters in existing, enterable public scenes. The active catalogue can also define concurrent solo quests, chains and repeatable hunts. The game catalogue provides scene navigation, NPC presentation, monster combat templates and reward items. Authored definitions and identities belong to CRF. The standard profile uses the original catalogue and rejects content pack options.
+The story-optional desktop host can load a catalogue of external JSON packs at startup. Packs place NPCs and groups of ordinary monsters in existing, enterable public scenes. The active catalogue can also define concurrent solo quests, chains and repeatable attempts. The game catalogue provides scene navigation, NPC presentation, monster combat templates and items. Authored definitions and identities belong to CRF. The standard profile uses the original catalogue and rejects content pack options.
 
 ## Activate content packs
 
@@ -49,7 +49,7 @@ Version 3 retains `id`, `dependencies`, `npcs` and `spawns`. Use a required `que
 | Field | Meaning |
 | --- | --- |
 | `quests[].id`, `npcId`, `briefing` | Stable local quest ID, local or qualified actor ID, and plain text of up to 1,000 characters. |
-| `objectives` | One to eight entries, each with a stable `id` unique within that quest, `"type": "kill"`, a local or qualified `spawnId` in the NPC's scene, and a `killCount` from 1 to 1,000. |
+| `objectives` | One to eight entries. Each has a stable `id` unique within that quest, a `type` and the fields for that type. All objectives must be satisfied at turn-in. |
 | `prerequisites` | Optional object. Supply `minimumLevel` from `BaseLvConfig` and `completedQuests`, an array of up to 16 distinct local or qualified quest IDs. The default is level 1 with no completion requirements. All listed conditions must hold. |
 | `repeatable` | Optional boolean, false by default. The role can immediately accept the next attempt after committed turn-in. Completing any attempt permanently satisfies a completion prerequisite for this quest. |
 | `reward` | A known `itemId` and a `count` from 1 to 1,000. Experience entries are reserved. |
@@ -58,6 +58,20 @@ Version 3 retains `id`, `dependencies`, `npcs` and `spawns`. Use a required `que
 Qualified NPC, spawn and quest references require the current pack or an explicitly declared direct dependency, with the expected definition kind. The loader rejects prerequisite cycles, even between quests in the same pack.
 
 Activate the following invented manifests together against the synthetic compatibility catalogue. [Trail Crossing hunt](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-quest/manifest.json) provides the unchanged v1 pack and the shared patrol. [Crossing Survey](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/crossing-quests/manifest.json) credits a quick check and a two-kill objective from that patrol. [Ridge Quests](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/ridge-quests/manifest.json) adds a repeatable patrol and a follow-up available at level 2 after survey turn-in. The fixtures reuse the same local NPC and objective IDs under different owners.
+
+### Objective definitions
+
+| `type` | Additional fields | Requirement |
+| --- | --- | --- |
+| `kill` | `spawnId`, `killCount` | Defeat 1–1,000 monsters from the referenced authored spawn group in the issuing NPC's scene. |
+| `collect` | `itemId`, `count` | Hold 1–1,000 eligible units of a catalogue bag item. |
+| `deliver` | `npcId`, `action`, `itemId`, `count` | Hand over 1–1,000 eligible units to the referenced authored NPC. The exchange consumes the full quantity in one settlement. |
+| `interact` | `npcId`, `action` | Perform the authored NPC's action once in the active attempt. |
+| `explore` | `scene`, `position`, `radius` | Walk into the area around a grounded position in an enterable public scene. The radius is greater than zero and at most 100 metres. |
+
+Use a local or qualified `npcId` and the referenced actor's authored `action` string, such as `confirm-route`. The actor's default numeric `interactionId` supplies the wire adapter. Reserve each actor and interaction pair for one quest command or objective across the selected catalogue. A delivery or interaction target can be in a different public scene from the issuing NPC. Currency and virtual experience are excluded from item objectives. Equipped and reserved units are excluded from eligible holdings.
+
+The [Waystation manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/waystation/manifest.json) combines all five types in a repeatable quest and adds a chained quest that can be active during the next attempt. Select it with the [Trail Crossing hunt](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-quest/manifest.json) against the invented test catalogue. Its objective array is a complete authoring example.
 
 ## Catalogue validation and limits
 
@@ -71,19 +85,33 @@ Monster groups use public-line occupancy and the existing combat, corpse, respaw
 
 ## Quest requests, credit and rewards
 
-On the v3 NPC adapter, send the normal `NpcInteractionReq` (32700) with the live actor UID and authored action. Briefing includes the qualified quest ID, the current `Attempt N.` if one exists, each objective's count, and `Accept attempt N.` when acceptance is available. For accept and turn-in set the request's signed 64-bit `Timestamp` field to the positive attempt number from the notice. Briefing can leave this field unset. Acceptance checks the expected attempt and re-evaluates authoritative level and committed prerequisites. Turn-in requires the exact active attempt and all its objectives; replaying the completed attempt before the next begins returns the settled state without another award. After the next attempt begins, requests for the previous attempt are refused. A duplicate accept for the current active attempt preserves progress. This wire mapping is exercised by the protocol harness. Client display and adapter integration depend on the matched client and catalogue.
+On the v3 NPC adapter, send the normal `NpcInteractionReq` (32700) with the live actor UID and authored action. Briefing includes the qualified quest ID, the current `Attempt N.` if one exists, each objective's count, and `Accept attempt N.` when acceptance is available. For accept, turn-in, delivery and interaction objectives, set the request's signed 64-bit `Timestamp` field to the positive attempt number from the notice. Briefing can leave this field unset. Acceptance checks the expected attempt and re-evaluates authoritative level and committed prerequisites. Turn-in requires the exact active attempt and all its objectives. Replaying a settled request for that attempt returns its state without another charge or award. After the next attempt begins, requests for the previous attempt are refused. A duplicate accept for the current active attempt preserves progress. This wire mapping is exercised by the protocol harness. Client display and adapter integration depend on the matched client and catalogue.
 
-Quest state follows the role across sessions and public lines. A single committed death increments each unfinished objective whose qualified spawn matches, across and within all the recipient's eligible active quests. Each objective receives one credit up to its required count. The owner is the role receiving the existing solo kill settlement, on the same public runtime line as the monster. The role book and the normal kill reward commit under one kill-source claim. A write failure leaves every count unchanged. Re-admission of the same death uses the attempts eligible at first admission, and a committed death cannot credit again when its settlement is replayed.
+Quest state follows the role across sessions and public lines. A single committed death increments each unfinished kill objective whose qualified spawn matches, across and within all the recipient's eligible active quests. Each objective receives one credit up to its required count. The owner is the role receiving the existing solo kill settlement, on the same public runtime line as the monster. The role book and the normal kill reward commit under one kill-source claim. A write failure leaves every count unchanged. Re-admission of the same death uses the attempts eligible at first admission, and a committed death cannot credit again when its settlement is replayed.
+
+Collect objectives read committed bag holdings when reporting progress and again at turn-in. Items already held when the attempt begins count. Concurrent collect objectives can check the same holdings. If an objective delivers the same item, the remaining or replenished bag quantity must satisfy collection at turn-in. Only delivery consumes objective items. The server records the settled collect count with completed quest progress.
+
+Delivery commits the bag deduction, objective progress and one economy receipt under `crf-quest-delivery/<role>/<pack>/<quest>/attempt/<number>/<objective>`. A short stack leaves the bag and progress intact. The same authored actor and validated input path serves interaction objectives and records one completion per attempt. NPC targets are present on each public line of the actor's scene. A private room cannot use those public targets.
+
+Exploration uses a server-accepted ground walk from outside to inside the authored area on a public line. The server measures distance in 3D from the authored centre to a nav-grounded position. Entering a scene, teleporting, standing still and movements that use a ride or bypass the normal nav path do not give exploration credit. A role already in the area can leave and walk back in. One entry can satisfy all matching objectives in concurrent active attempts. Scenes with delivery, interaction or exploration objectives enforce the existing walk budget and navigation checks for public ground movement even if the optional walk diagnostics are disabled.
 
 Successful turn-in commits completion and the reward in one transaction. One-shot quests retain the source `crf-quest/<role>/<pack>/<quest>`. Repeatable quests append `/attempt/<number>` from the durable role book. Reconnect or restart preserves progress, the current attempt, completion and source claims. V1 and v2 hunts use their original request and reply behavior, stored completion/count format and one-shot source. An upgraded host reads their role book directly and leaves existing receipts intact.
 
 ## Quest compatibility across restarts
 
-Before publishing the catalogue or opening listeners, the host checks each selected quest against its previously activated definition and existing role progress. The qualified quest ID identifies its state format, repeatability and objective IDs, each with its fully qualified spawn target. A different owner changes the target even when the local spawn ID stays the same. The host refuses the entire activation on a mismatch and reports the manifest, quest and reason. Failed activation leaves progress, completions, reward receipts and previously registered definitions intact.
+Before publishing the catalogue or opening listeners, the host checks each selected quest against its previously activated definition and existing role progress. The stable shape includes its state format, repeatability, objective IDs and the persistent meaning of each objective.
 
-Briefing, required counts, rewards, placement and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format and can move between those manifest versions when the qualified target stays the same and all pack dependencies still resolve. Moving between that format and v3 requires a new quest ID.
+| Objective | Persistent meaning under the same objective ID |
+| --- | --- |
+| Kill | Fully qualified spawn group. A different pack owner changes the target. |
+| Collect | Item ID. The required holding threshold can change. |
+| Deliver | Fully qualified NPC, authored action, item ID and amount handed over. |
+| Interact | Fully qualified NPC and authored action. |
+| Explore | Scene, grounded centre and radius. |
 
-Use a new quest ID for a change in repeatability, objective IDs, target ownership or state format. Leave the older definition selected if players still need to finish it. Removing a quest from the selected catalogue leaves its data and recorded definition dormant. Returning to the same ID requires the earlier shape. A prerequisite can use a completion only while its quest is selected and the stored progress is compatible. For repeatable quests that includes a completed earlier attempt while the next attempt is in progress.
+The host refuses activation if this shape changes, including a change to an objective's type. It reports the manifest, quest and reason while preserving progress, completions, receipts and previously registered definitions. Use a new quest ID for an incompatible edit. Leave the older definition selected if players still need to finish it. Removing a quest leaves its stored progress and definition dormant. Reactivating the same ID requires the earlier shape. A prerequisite can use a completion only while its quest is selected and the stored progress is compatible. For repeatable quests that includes a completed earlier attempt while the next attempt is in progress.
+
+Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format and can move between those manifest versions when the qualified target stays the same and all pack dependencies still resolve. Moving between that format and v3 requires a new quest ID.
 
 For the first startup with this check, use the last active manifests before editing or retiring their quests. The host can check the attempt format, repeatability and objective targets recorded by existing v3 progress. Legacy MVP and v1/v2 records contain only a count and completion flag for their hunt, so the first successful activation records the qualified target from the supplied manifest. The check leaves those role books and receipts in their original format.
 
@@ -100,7 +128,11 @@ The synthetic fixtures start local hosts with separate mutable state. Use `--fil
 
 Use `--filter 'FullyQualifiedName~QuestCompatibility'` to run the compatibility cases. The CRF-13 reproduction completes `crossing-quests/survey`, then restarts the same database with `repeatable` flipped. On revision `95bb9a333fdeda97f5f1d80ef50b00eafd3124a0`, the survey briefing returned error 105 while `ridge-quests/ridge-finish` still accepted attempt 1. The corrected host refuses activation before publishing the catalogue or opening ports. The cases compare the stored role book and original reward receipt byte-for-byte, then restore the original manifest and exercise the follow-up. They also cover same-local-ID spawn ownership changes, objective ID changes, state format changes, compatible JSON edits, and retiring and replacing an older quest.
 
-Use the same environment with `--filter 'FullyQualifiedName~GeneralizedQuests|FullyQualifiedName~GeneralizedCatalogue'` for concurrent quest, chain, repeat, catalogue and settlement tests. The normal test run skips the executable upgrade case when no MVP data path is supplied. Run it with the disposable fixture generator:
+Use the same environment with `--filter 'FullyQualifiedName~GeneralizedQuests|FullyQualifiedName~GeneralizedCatalogue'` for concurrent quest, chain, repeat, catalogue and settlement tests.
+
+For the Waystation routes, item accounting, rollback, reconnect, repeat attempts and authored revisions, use `--filter 'FullyQualifiedName~MixedObjectivesUseOwnedRoutes|FullyQualifiedName~DeliveryRollsBackAndRecovers|FullyQualifiedName~CollectionRechecksCommittedHoldings|FullyQualifiedName~ObjectiveCompatibility|FullyQualifiedName~AdditionalObjectiveDefinitions'`. The mixed fixture earns its items through ordinary kills, consumes two supply units per attempt, preserves the specimens, and records two delivery receipts and three quest rewards across a restart and the chained follow-up.
+
+The normal test run skips the executable upgrade case when no MVP data path is supplied. Run it with the disposable fixture generator.
 
 ```sh
 scripts/crf/verify-quest-upgrade

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Ro3Emu.Server.Data.Config;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Maps;
@@ -8,9 +9,8 @@ internal sealed partial class CrfPackLoader
 {
     private const int MaxObjectives = 8, MaxPrerequisites = 16;
 
-    private sealed record AuthoredQuest(string Id, string NpcId, string Briefing, AuthoredObjective?[] Objectives,
+    private sealed record AuthoredQuest(string Id, string NpcId, string Briefing, JsonElement[] Objectives,
         QuestReward Reward, AuthoredPresentation Presentation, Prerequisites? Prerequisites = null, bool Repeatable = false);
-    private sealed record AuthoredObjective(string Id, string Type, string SpawnId, int KillCount);
     private sealed record AuthoredPresentation(int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId);
     private sealed record Prerequisites(int MinimumLevel, string?[] CompletedQuests);
     private sealed record LoadedQuest(CrfQuestDefinition Definition, CrfPackLoader Loader, string Key);
@@ -45,19 +45,16 @@ internal sealed partial class CrfPackLoader
             Legacy: false, Source: QuestSource(key));
     }
 
-    private CrfKillObjective[] LoadObjectives(Pack pack, AuthoredObjective?[] entries, Dictionary<string, Pack> catalogue, long scene, string path)
+    private CrfQuestObjective[] LoadObjectives(Pack pack, JsonElement[] entries, Dictionary<string, Pack> catalogue, long scene, string path)
     {
         HashSet<string> ids = new(StringComparer.Ordinal);
-        var objectives = new CrfKillObjective[entries.Length];
+        var objectives = new CrfQuestObjective[entries.Length];
         for (int i = 0; i < entries.Length; i++)
         {
             string key = Key(path, i);
-            var objective = entries[i] ?? throw Invalid(key, "expected an objective definition");
+            var objective = LoadObjective(pack, entries[i], catalogue, scene, key);
             AddId(pack.Manifest.Id, objective.Id, key, ids);
-            if (objective.Type != "kill") throw Invalid(key + ".type", "expected a kill objective");
-            var spawn = QuestSpawn(pack, objective.SpawnId, catalogue, scene, key + ".spawnId");
-            CheckKillCount(objective.KillCount, key + ".killCount");
-            objectives[i] = new CrfKillObjective(objective.Id, spawn, objective.KillCount);
+            objectives[i] = objective;
         }
         return objectives;
     }
@@ -142,6 +139,12 @@ internal sealed partial class CrfPackLoader
             foreach (int interaction in interactions)
                 if (!actions.TryAdd((quest.Npc, interaction), quest.Id))
                     throw loader.Invalid(key + ".presentation", $"NPC '{quest.Npc.Qualified}' interaction {interaction} is already bound to '{actions[(quest.Npc, interaction)].Qualified}'");
+            foreach (var objective in quest.Objectives.OfType<CrfNpcObjective>())
+            {
+                var binding = (objective.Input.Action.Npc, objective.Input.InteractionId);
+                if (!actions.TryAdd(binding, quest.Id))
+                    throw loader.Invalid(key + ".objectives", $"objective '{objective.Id}' NPC action is already bound to '{actions[binding].Qualified}'");
+            }
             quests.Add(quest.Id, new LoadedQuest(quest, loader, key));
         }
     }

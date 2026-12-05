@@ -183,11 +183,13 @@ public sealed class NavGrid
     /// Whether the straight 2D segment from a to b crosses only walkable cells (sampled every half metre, heights
     /// followed cell by cell like the client's direct-walk check).
     /// </summary>
-    public bool CanWalk(float ax, float ay, float az, float bx, float bz)
+    public bool CanWalk(float ax, float ay, float az, float bx, float bz) => CanWalk(ax, ay, az, bx, bz, out _);
+
+    internal bool CanWalk(float ax, float ay, float az, float bx, float bz, out float y)
     {
         float dx = bx - ax, dz = bz - az;
         int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Sqrt(dx * dx + dz * dz) / 0.5f));
-        float y = ay;
+        y = ay;
         for (int i = 1; i <= steps; i++)
         {
             float t = (float)i / steps, x = ax + dx * t, z = az + dz * t;

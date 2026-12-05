@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 3,
+  "id": "waystation",
+  "dependencies": [{ "id": "trail-crossing", "schemaVersion": 1 }],
+  "npcs": [
+    {
+      "id": "warden", "name": "Waystation Warden", "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 10 },
+      "action": "brief", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    },
+    {
+      "id": "quartermaster", "name": "Waystation Quartermaster", "scene": 10112,
+      "position": { "x": 10, "y": 0, "z": 11 },
+      "action": "hand-over-supplies", "presentation": { "npcTemplateId": 9831, "interactionId": 9833 }
+    },
+    {
+      "id": "lookout", "name": "Waystation Lookout", "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 11 },
+      "action": "confirm-route", "presentation": { "npcTemplateId": 9831, "interactionId": 9834 }
+    },
+    {
+      "id": "recorder", "name": "Waystation Recorder", "scene": 10112,
+      "position": { "x": 12, "y": 0, "z": 10 },
+      "action": "take-notes", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [
+    {
+      "id": "open-route", "npcId": "warden", "repeatable": true,
+      "briefing": "Clear a patrol, carry three specimens, deliver supplies, confirm the route, and reach the cairn.",
+      "objectives": [
+        { "id": "patrol", "type": "kill", "spawnId": "trail-crossing/trail-patrol", "killCount": 1 },
+        { "id": "specimens", "type": "collect", "itemId": 3990004, "count": 3 },
+        { "id": "supplies", "type": "deliver", "npcId": "quartermaster", "action": "hand-over-supplies", "itemId": 3990001, "count": 2 },
+        { "id": "instructions", "type": "interact", "npcId": "lookout", "action": "confirm-route" },
+        { "id": "cairn", "type": "explore", "scene": 10112, "position": { "x": 17, "y": 0, "z": 10 }, "radius": 1 }
+      ],
+      "reward": { "itemId": 3990003, "count": 4 },
+      "presentation": { "briefInteractionId": 9832, "acceptInteractionId": 9833, "turnInInteractionId": 9834 }
+    },
+    {
+      "id": "field-report", "npcId": "recorder",
+      "briefing": "Bring the recorder a record of the specimens and revisit the cairn.",
+      "prerequisites": { "minimumLevel": 1, "completedQuests": ["open-route"] },
+      "objectives": [
+        { "id": "record", "type": "collect", "itemId": 3990004, "count": 5 },
+        { "id": "observation", "type": "explore", "scene": 10112, "position": { "x": 17, "y": 0, "z": 10 }, "radius": 1 }
+      ],
+      "reward": { "itemId": 3990003, "count": 1 },
+      "presentation": { "briefInteractionId": 9832, "acceptInteractionId": 9833, "turnInInteractionId": 9834 }
+    }
+  ]
+}

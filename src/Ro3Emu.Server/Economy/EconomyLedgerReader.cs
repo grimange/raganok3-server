@@ -566,6 +566,7 @@ public static class EconomyLedgerReader
             "dungeon-obligation-earn" when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
             "dungeon-reward" when kind == EconomyLegKind.Transfer => EconomyReason.DungeonRewardDelivery,
             "world-revive" when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,
+            EconomyMutation.CrfQuestDelivery when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,
             "npc-shop-buy" when kind == EconomyLegKind.Source => EconomyReason.NpcShopGoods,
             "npc-shop-buy" when kind == EconomyLegKind.Sink => EconomyReason.NpcShopPayment,
             "cd13e/tower-milestone" when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
@@ -1080,7 +1081,7 @@ public static class EconomyLedgerReader
             "gather-yield" => ["inventory", "progress", "lifejob", "life_restrict", "life_runtime"],
             "dungeon-reward" => ["inventory", "progress", "dungeons"],
             "tower-reward" => ["inventory", "progress", "tower"],
-            EconomyMutation.CrfQuestTurnIn => ["inventory", "progress", RoleStore.CrfQuestColumn],
+            EconomyMutation.CrfQuestTurnIn or EconomyMutation.CrfQuestDelivery => ["inventory", "progress", RoleStore.CrfQuestColumn],
             "cd13e/tower-milestone" => ["inventory", "progress", "tower"],
             "cd13e/quest-award" => ["inventory", "progress", "tasks", "task_runtime"],
             "cd13e/achievement-award" => ["inventory", "progress", "achievements"],
@@ -1335,6 +1336,8 @@ public static class EconomyLedgerReader
             property.ValueKind != JsonValueKind.Null ? property.Deserialize<EconomyRewardEvidence>() : null;
         if (reward != (evidence is not null)) throw new InvalidDataException("Missing or unexpected reward evidence.");
         if (earned && costs.Length != 0) throw new InvalidDataException("Earned obligation has unexpected cost.");
+        if (command == EconomyMutation.CrfQuestDelivery && !EconomyMutation.IsDeliveryCost(costs, goods))
+            throw new InvalidDataException("Quest delivery must consume a single bag item denomination.");
         if (command == "cd13e/daily-reset" &&
             (goods.Length != 0 || costs.Length > 1 ||
              costs.Any(x => x.Asset != new EconomyAsset(EconomyAssetKind.Currency, 5))))

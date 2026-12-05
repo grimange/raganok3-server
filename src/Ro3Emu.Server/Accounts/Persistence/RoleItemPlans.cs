@@ -455,7 +455,8 @@ public sealed class RoleItemPlanBuilder
         if (_escrowSinks.Count != 0) throw new InvalidOperationException("Deferred E03 sinks require an E03 envelope.");
         if (_asyncSubmitted) throw new InvalidOperationException("An owner plan can only be submitted once.");
         if (_economy is not null && !_economy.IsFamily && !_economy.IsProgression && _economy.RewardEvidence is null &&
-            _economy.CommandKind != "npc-shop-buy" && !_economy.CommandKind.StartsWith("cd13e/", StringComparison.Ordinal))
+            _economy.CommandKind != "npc-shop-buy" && !EconomyMutation.IsOwnedExchangeCommand(_economy.CommandKind) &&
+            !_economy.CommandKind.StartsWith("cd13e/", StringComparison.Ordinal))
             throw new NotSupportedException("The economic command has no asynchronous owner adapter.");
         _asyncSubmitted = true;
         var blobSaves = BeginBlobSaves(accounts);

@@ -18,7 +18,7 @@ public sealed partial class CharacterInventoryService
         IReadOnlyList<(int Entry, long Count)> costs, IReadOnlyList<(int Entry, int Count)> goods, object outcome)
     {
         if (!EconomyMutation.IsOwnedExchangeCommand(kind))
-            throw new ArgumentException("Expected a C/D 13e owned exchange.", nameof(kind));
+            throw new ArgumentException("Expected an owned economic exchange.", nameof(kind));
         EconomyAsset Asset(int entry) => data.Row("ItemConfig", entry) is { } row
             ? new(GameData.Int(row, "_iType") == ItemTypeCurrency ? EconomyAssetKind.Currency : EconomyAssetKind.Item, entry)
             : throw new InvalidOperationException("Missing economy item configuration: " + entry);

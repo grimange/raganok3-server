@@ -237,7 +237,7 @@ public sealed partial class StoryOptionalSandboxTests
     [InlineData("crossing-quests/survey", "crossing-quests/trail-guide", "does not name a quest")]
     [InlineData("crossing-quests/survey", "another-pack/survey", "undeclared dependency")]
     [InlineData("\"minimumLevel\": 2", "\"minimumLevel\": 0", ".minimumLevel")]
-    [InlineData("\"type\": \"kill\"", "\"type\": \"explore\"", ".type")]
+    [InlineData("\"type\": \"kill\"", "\"type\": \"unknown\"", ".type")]
     [InlineData("\"npcId\": \"ridge-guide\"", "\"npcId\": \"trail-guide\"", "already bound")]
     public async Task GeneralizedCatalogueRefusesInvalidQuestGraphsAndActions(string from, string to, string diagnostic)
     {

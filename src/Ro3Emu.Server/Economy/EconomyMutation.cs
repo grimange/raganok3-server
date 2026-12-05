@@ -94,6 +94,8 @@ public sealed class EconomyMutation
             Costs.Concat(Goods).Any(q => q.Quantity <= 0 || q.Asset.Id <= 0 || q.Asset.Epoch != "" ||
                 q.Asset.Kind is not (EconomyAssetKind.Item or EconomyAssetKind.Currency)))
             throw new ArgumentException("Economy quantities must be bounded, positive catalog item/currency amounts.");
+        if (commandKind == CrfQuestDelivery && !IsDeliveryCost(Costs, Goods))
+            throw new ArgumentException("Quest delivery must consume a single bag item denomination.");
         RewardEvidence = rewardEvidence is null ? null : Freeze(rewardEvidence);
         if (RewardEvidence is not null) ValidateRewardEvidence(RewardEvidence, Goods);
         this.outcome = (byte[])(outcome ?? throw new ArgumentNullException(nameof(outcome))).Clone();
@@ -129,6 +131,10 @@ public sealed class EconomyMutation
     }
 
     internal const string CrfQuestTurnIn = "crf-quest-turn-in";
+    internal const string CrfQuestDelivery = "crf-quest-delivery";
+
+    internal static bool IsDeliveryCost(IReadOnlyList<EconomyQuantity> costs, IReadOnlyList<EconomyQuantity> goods) =>
+        costs.Count == 1 && costs[0].Asset.Kind == EconomyAssetKind.Item && goods.Count == 0;
 
     public static bool IsRewardCommand(string command) => command is
         "monster-kill" or "gather-yield" or "dungeon-reward" or "tower-reward" or "world-revive" or CrfQuestTurnIn or
@@ -138,7 +144,7 @@ public sealed class EconomyMutation
         "cd13e/character-exp" or "cd13e/grant" or "cd13e/gm-grant";
 
     public static bool IsOwnedExchangeCommand(string command) => command is
-        "cd13e/tower-milestone" or "cd13e/grant" or "cd13e/character-exp" or
+        CrfQuestDelivery or "cd13e/tower-milestone" or "cd13e/grant" or "cd13e/character-exp" or
         "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award"
             or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award"
             or "cd13e/daily-stage" or "cd13e/journey-victory" or

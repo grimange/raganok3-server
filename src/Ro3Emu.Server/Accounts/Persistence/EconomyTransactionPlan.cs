@@ -203,6 +203,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
     {
         string[] sourceColumns = mutation.CommandKind switch
         {
+            EconomyMutation.CrfQuestDelivery => [RoleStore.CrfQuestColumn],
             "cd13e/tower-milestone" => ["tower"],
             "cd13e/grant" or "cd13e/gm-grant" or "cd13e/character-exp" => [],
             "cd13e/quest-award" => ["tasks", "task_runtime"],
@@ -411,7 +412,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                     ? commandKind switch
                     {
                         "gather-yield" => EconomyReason.LifeCost,
-                        "world-revive" or "cd13e/tower-milestone" => EconomyReason.ItemUse,
+                        "world-revive" or "cd13e/tower-milestone" or EconomyMutation.CrfQuestDelivery => EconomyReason.ItemUse,
                         "cd13e/quest-award" or "cd13e/achievement-award" or "cd13e/advguild-award" or "cd13e/monsterhunt-award"
                             or "cd13e/guild-award" or "cd13e/growthclass-award" or "cd13e/library-award" or "cd13e/firstheart-award"
                             or "cd13e/daily-stage" or

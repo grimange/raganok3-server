@@ -15,13 +15,12 @@ internal sealed record CrfNpcAction(CrfContentId Npc, string Action);
 internal sealed record CrfNpcInput(CrfNpcAction Action, int InteractionId);
 internal sealed record CrfPlacement(long Scene, IReadOnlyList<WorldNpc> Npcs, IReadOnlyList<SpawnGroup> Spawns);
 internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition[] Quests);
-internal sealed record CrfKillObjective(string Id, CrfContentId Spawn, int Count);
-internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfKillObjective[] Objectives,
+internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfQuestObjective[] Objectives,
     int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId,
     int MinimumLevel, CrfContentId[] Requires, bool Repeatable, bool Legacy, string Source)
 {
     internal CrfQuestStateShape StateShape { get; } = new(Legacy, Repeatable,
-        Objectives.ToDictionary(objective => objective.Id, objective => objective.Spawn.Qualified, StringComparer.Ordinal));
+        Objectives.ToDictionary(objective => objective.Id, objective => objective.StateTarget, StringComparer.Ordinal));
 }
 
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
@@ -134,7 +133,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         CheckBriefingAndReward(quest.Briefing, quest.Reward, "quest");
         var adapter = quest.Presentation;
         CheckQuestActions(template, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, "quest.presentation");
-        return new CrfQuestDefinition(id, npcId, quest.Briefing, [new(LegacyObjectiveId, spawn, quest.Objective.KillCount)],
+        return new CrfQuestDefinition(id, npcId, quest.Briefing, [new CrfKillObjective(LegacyObjectiveId, spawn, quest.Objective.KillCount)],
             quest.Reward.ItemId, quest.Reward.Count, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId,
             1, [], Repeatable: false, Legacy: true, Source: QuestSource("quest"));
     }

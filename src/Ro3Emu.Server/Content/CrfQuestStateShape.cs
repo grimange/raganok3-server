@@ -31,7 +31,11 @@ internal sealed record CrfQuestStateShape(bool Legacy, bool Repeatable, Dictiona
         {
             if (!previous.TryGetValue(id, out var value)) return $"objective IDs changed (new ID '{id}')";
             string? oldTarget = targetOf(value);
-            if (target != oldTarget) return $"objective '{id}' changed spawn ownership from '{oldTarget}' to '{target}'";
+            if (target != oldTarget)
+            {
+                string change = !target.Contains(':') && oldTarget?.Contains(':') == false ? "spawn ownership" : "state meaning";
+                return $"objective '{id}' changed {change} from '{oldTarget}' to '{target}'";
+            }
         }
         return null;
     }

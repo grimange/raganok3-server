@@ -37,7 +37,7 @@ internal sealed partial class CrfQuestService
     {
         Dictionary<CrfContentId, long> accepted = [];
         foreach (var quest in Definitions)
-            if (quest.Objectives.Any(o => o.Spawn == spawn) && Eligible(quest, level, book)
+            if (quest.Objectives.OfType<CrfKillObjective>().Any(o => o.Spawn == spawn) && Eligible(quest, level, book)
                 && book.GetValueOrDefault(quest.Id.Qualified) is { Completed: false } progress && Matches(quest, progress))
                 accepted.Add(quest.Id, progress.Attempt);
         return accepted;
@@ -47,14 +47,11 @@ internal sealed partial class CrfQuestService
     // multiple objectives of one attempt. The existing reward-source claim covers the whole book write.
     private static CrfQuestProgress? CreditObjectives(CrfContentId spawn, CrfQuestDefinition quest, CrfQuestProgress progress)
     {
-        var matches = quest.Objectives.Where(o => o.Spawn == spawn && Kills(progress, o) < o.Count).ToArray();
+        var matches = quest.Objectives.OfType<CrfKillObjective>().Where(o => o.Spawn == spawn && StoredCount(progress, o) < o.Count).ToArray();
         if (matches.Length == 0) return null;
-        if (progress.Objectives is not { } objectives) return progress with { Kills = progress.Kills + 1 };
+        if (progress.Objectives == null) return progress with { Kills = progress.Kills + 1 };
         foreach (var objective in matches)
-        {
-            var current = objectives[objective.Id];
-            objectives[objective.Id] = current with { Kills = current.Kills + 1 };
-        }
+            SetCount(progress, objective, StoredCount(progress, objective) + 1);
         return progress;
     }
 }

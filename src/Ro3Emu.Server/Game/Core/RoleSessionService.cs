@@ -407,6 +407,7 @@ public sealed partial class RoleSessionService(
         (session.WorldState.WalkFromX, session.WorldState.WalkFromZ) = (walk.Pos.X, walk.Pos.Z);
         session.WorldState.WalkSpeedMps = float.IsFinite(walk.SpeedRate) ? session.Speed / 100f * Math.Clamp(walk.SpeedRate, 0, 1) : 0;
         positions.MarkDirty(session, urgent: walk.BStop); // Written lazily, never on the loop
+        await scene.CrfWalkedAsync(session);
         await systems.MovedAsync(session, walk);
     }
 
