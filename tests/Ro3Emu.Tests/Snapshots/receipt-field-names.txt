@@ -574,6 +574,13 @@ Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_floor
 Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_record
 Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<expectedCount>P
 Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<sellerId>P
+Ro3Emu.Server.Content.CrfQuestActivationPlan/<definitions>P
+Ro3Emu.Server.Content.CrfQuestStateShape#Legacy
+Ro3Emu.Server.Content.CrfQuestStateShape#Repeatable
+Ro3Emu.Server.Content.CrfQuestStateShape#Targets
+Ro3Emu.Server.Content.CrfQuestStateShape/<Legacy>k__BackingField
+Ro3Emu.Server.Content.CrfQuestStateShape/<Repeatable>k__BackingField
+Ro3Emu.Server.Content.CrfQuestStateShape/<Targets>k__BackingField
 Ro3Emu.Server.Economy.EconomyAsset#Epoch
 Ro3Emu.Server.Economy.EconomyAsset#Id
 Ro3Emu.Server.Economy.EconomyAsset#Kind

@@ -18,7 +18,11 @@ internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinitio
 internal sealed record CrfKillObjective(string Id, CrfContentId Spawn, int Count);
 internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfKillObjective[] Objectives,
     int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId,
-    int MinimumLevel, CrfContentId[] Requires, bool Repeatable, bool Legacy);
+    int MinimumLevel, CrfContentId[] Requires, bool Repeatable, bool Legacy, string Source)
+{
+    internal CrfQuestStateShape StateShape { get; } = new(Legacy, Repeatable,
+        Objectives.ToDictionary(objective => objective.Id, objective => objective.Spawn.Qualified, StringComparer.Ordinal));
+}
 
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
 internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
@@ -132,7 +136,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         CheckQuestActions(template, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, "quest.presentation");
         return new CrfQuestDefinition(id, npcId, quest.Briefing, [new(LegacyObjectiveId, spawn, quest.Objective.KillCount)],
             quest.Reward.ItemId, quest.Reward.Count, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId,
-            1, [], Repeatable: false, Legacy: true);
+            1, [], Repeatable: false, Legacy: true, Source: QuestSource("quest"));
     }
 
     private bool ValidInteraction(NPCConfig template, int id) => id > 0 && !SceneService.IsTravelInteraction(id)
@@ -200,8 +204,10 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
 
     private static string Key(string list, int index) => FormattableString.Invariant($"{list}[{index}]");
 
+    private string QuestSource(string key) => $"'{_file}' at {key}";
+
     private InvalidOperationException Invalid(string key, string reason, Exception? inner = null) =>
-        new($"CRF content pack '{_file}' at {key}: {reason}", inner);
+        new($"CRF content pack {QuestSource(key)}: {reason}", inner);
 
     private record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Quest? Quest = null);
     private record VersionTwo(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,

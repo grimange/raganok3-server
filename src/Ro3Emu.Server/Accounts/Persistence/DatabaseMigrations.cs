@@ -23,6 +23,7 @@ internal static partial class DatabaseMigrations
         new(7, "owner_daily_aggregate", ApplyOwnerDailyAggregate),
         new(8, "operation_source_operation_index", ApplyOperationSourceOperationIndex),
         new(9, "crf_quest_progress", ApplyCrfQuestProgress),
+        new(10, "crf_quest_definition", ApplyCrfQuestDefinitions),
     ];
 
     internal static int CurrentVersion => All[^1].Version;
@@ -187,6 +188,16 @@ internal static partial class DatabaseMigrations
     private static void ApplyCrfQuestProgress(SqliteConnection db, SqliteTransaction tx)
     {
         SchemaSql.AddColumn(db, tx, "role", RoleStore.CrfQuestColumn, "BLOB");
+    }
+
+    private static void ApplyCrfQuestDefinitions(SqliteConnection db, SqliteTransaction tx)
+    {
+        SchemaSql.Execute(db, tx, """
+            CREATE TABLE IF NOT EXISTS crf_quest_definition (
+                quest_id TEXT PRIMARY KEY,
+                state_shape TEXT NOT NULL
+            );
+            """);
     }
 
     private static void ApplyOperationReceiptMailIndex(SqliteConnection db, SqliteTransaction tx)

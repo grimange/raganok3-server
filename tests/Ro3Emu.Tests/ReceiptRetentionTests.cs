@@ -597,6 +597,8 @@ public sealed class ReceiptRetentionTests : IDisposable
             "economy_daily_aggregate", "mail_delivery_replay",
             // One row per expiry batch (ReceiptExpiryPlan): kept, a few rows a day, so the audit can account for deleted kills
             "economy_expiry", "economy_owner_daily_aggregate",
+            // One row per activated CRF quest ID, kept after retirement to prevent incompatible reuse.
+            "crf_quest_definition",
             // Per-role and per-entity gameplay state
             "role", "item", "server_state", "tower_first_pass",
             "friend", "friend_apply", "blacklist", "friend_metadata", "friend_chat_group", "friend_chat_member",

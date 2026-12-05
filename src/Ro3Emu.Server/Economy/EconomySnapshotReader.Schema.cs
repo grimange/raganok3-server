@@ -36,6 +36,7 @@ public static partial class EconomySnapshotReader
         ["economy_owner_daily_aggregate"] = "owner_kind owner_id day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta",
         ["mail_delivery_replay"] = "realm_id source_key operation_id role_id delivery_key semantic_hash letter_id",
         ["dungeon_reward_obligation"] = "source_key role_id room_id activated completed state",
+        ["crf_quest_definition"] = "quest_id state_shape",
         ["role"] = "id account area name sex career level hair create_time last_login_time scene_entry pos_x pos_y pos_z face "
             + "settings job_level exp job_exp stats bonus_points currency starter_kit skills skill_bar paragon_level paragon_exp "
             + "skill_plans tasks task_runtime task_followup guides emoji_play achievements achievement_runtime adventure_group "

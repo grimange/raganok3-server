@@ -1,5 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Content;
 using Ro3Emu.Server.Data;
 using Ro3Emu.Server.Data.Config;
 using Ro3Emu.Server.Game;
@@ -141,9 +143,9 @@ internal static class StoryOptionalSandbox
 
 internal sealed class StoryOptionalPreload(
     IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills,
-    CrfQuestService quests) : IHostedService
+    CrfQuestService quests, AccountStore accounts) : IHostedService
 {
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         long scene = options.Value.StoryOptionalSpawnScene;
         if (!StoryOptionalSandbox.IsPublicScene(data, scene) || scenes.Unplaceable(scene) != null
@@ -157,11 +159,13 @@ internal sealed class StoryOptionalPreload(
         string[] directories = options.Value.CrfContentPackDir is { } directory ? [directory] : options.Value.CrfContentPackDirs;
         if (directories.Length > 0)
         {
-            var catalogue = Content.CrfPackLoader.Load(directories, world, data, scenes);
+            var catalogue = CrfPackLoader.Load(directories, world, data, scenes);
+            if (catalogue.Quests.Length > 0)
+                await accounts.WriteAsync<bool>(new CrfQuestActivationPlan(
+                    [.. catalogue.Quests.Select(quest => (quest.Id.Qualified, quest.Source, quest.StateShape))]));
             world.RegisterCrfCatalogue(catalogue.Placements);
             quests.Publish(catalogue.Quests);
         }
-        return Task.CompletedTask;
     }
 
     private static bool WalkableBorn(MapWorld map, MapPoint born)

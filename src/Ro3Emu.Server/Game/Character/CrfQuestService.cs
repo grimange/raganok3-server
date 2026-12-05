@@ -19,6 +19,10 @@ internal sealed record CrfQuestProgress(int Kills, bool Completed)
     public bool Repeatable { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, CrfObjectiveProgress>? Objectives { get; init; }
+
+    internal static Dictionary<string, CrfQuestProgress> ReadBook(byte[] bytes) =>
+        JsonSerializer.Deserialize<Dictionary<string, CrfQuestProgress>>(bytes)
+            ?? throw new InvalidDataException("Expected a CRF quest progress book.");
 }
 internal sealed record CrfQuestReply(int Result, string? Notice = null);
 
@@ -27,12 +31,14 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
 {
     internal const string AcceptLabel = "crf/quest-accept";
     private readonly Dictionary<(CrfContentId Npc, int Interaction), CrfQuestAction> _actions = [];
+    private readonly Dictionary<CrfContentId, CrfQuestDefinition> _byId = [];
     internal CrfQuestDefinition[] Definitions { get; private set; } = [];
 
     internal void Publish(CrfQuestDefinition[] definitions)
     {
         foreach (var quest in definitions)
         {
+            _byId.Add(quest.Id, quest);
             _actions.Add((quest.Npc, quest.BriefInteractionId), new(quest, CrfQuestCommand.Brief));
             _actions.Add((quest.Npc, quest.AcceptInteractionId), new(quest, CrfQuestCommand.Accept));
             _actions.Add((quest.Npc, quest.TurnInInteractionId), new(quest, CrfQuestCommand.TurnIn));
@@ -111,17 +117,13 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
         return settlement.Committed ? Reply(quest, progress, eligible) : new(ErrorCodes.BagFull);
     }
 
-    private static bool Eligible(CrfQuestDefinition quest, int level, Dictionary<string, CrfQuestProgress> book) =>
+    private bool Eligible(CrfQuestDefinition quest, int level, Dictionary<string, CrfQuestProgress> book) =>
         level >= quest.MinimumLevel && quest.Requires.All(id =>
-            book.GetValueOrDefault(id.Qualified) is { } state && (state.Completed || state is { Repeatable: true, Attempt: > 1 }));
+            _byId.TryGetValue(id, out var prerequisite) && book.GetValueOrDefault(id.Qualified) is { } progress
+            && Matches(prerequisite, progress) && (progress.Completed || prerequisite.Repeatable && progress.Attempt > 1));
 
-    private static bool Matches(CrfQuestDefinition quest, CrfQuestProgress progress)
-    {
-        if (quest.Legacy) return progress is { Attempt: 0, Objectives: null, Repeatable: false };
-        return progress.Attempt > 0 && progress.Repeatable == quest.Repeatable && progress.Objectives is { } objectives
-            && objectives.Count == quest.Objectives.Length
-            && quest.Objectives.All(o => objectives.GetValueOrDefault(o.Id)?.Target == o.Spawn.Qualified);
-    }
+    private static bool Matches(CrfQuestDefinition quest, CrfQuestProgress progress) =>
+        quest.StateShape.Incompatibility(progress) == null;
 
     private static int Kills(CrfQuestProgress progress, CrfKillObjective objective) =>
         progress.Objectives?.GetValueOrDefault(objective.Id)?.Kills ?? progress.Kills;
@@ -166,9 +168,7 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
 
     private async Task<Dictionary<string, CrfQuestProgress>> ReadAsync(long role) =>
         await roles.ReadCrfQuestsAsync(role) is { } bytes
-            ? JsonSerializer.Deserialize<Dictionary<string, CrfQuestProgress>>(bytes)
-                ?? throw new InvalidDataException("Expected a CRF quest progress book.")
-            : [];
+            ? CrfQuestProgress.ReadBook(bytes) : [];
 
     private static void Write(RoleItemPlanBuilder tx, long role, Dictionary<string, CrfQuestProgress> book) =>
         tx.RoleBlob(role, RoleStore.CrfQuestColumn, JsonSerializer.SerializeToUtf8Bytes(book));

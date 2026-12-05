@@ -142,9 +142,9 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Contains("CrfContentPackDirs", error.Message, StringComparison.Ordinal);
     }
 
-    private static async Task AssertMultiPackRefused(Action<ServerOptions> configure, string diagnostic, string manifest)
+    private static async Task AssertMultiPackRefused(Action<ServerOptions> configure, string diagnostic, string manifest, string? dataDir = null)
     {
-        await using var host = CreateSyntheticUnstarted(configure, args: ["--servicesStartConcurrently=true"]);
+        await using var host = CreateSyntheticUnstarted(configure, dataDir: dataDir, args: ["--servicesStartConcurrently=true"]);
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(host.StartAsync);
         Assert.Contains(diagnostic, failure.Message, StringComparison.Ordinal);
         Assert.Contains(manifest, failure.Message, StringComparison.Ordinal);

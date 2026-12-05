@@ -41,7 +41,8 @@ internal sealed partial class CrfPackLoader
         var objectives = LoadObjectives(pack, quest.Objectives, catalogue, npc.SceneEntry, key + ".objectives");
         var (level, requires) = LoadPrerequisites(pack, quest.Prerequisites, key + ".prerequisites");
         return new CrfQuestDefinition(id, npcId, quest.Briefing, objectives, quest.Reward.ItemId, quest.Reward.Count,
-            adapter.BriefInteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, level, requires, quest.Repeatable, Legacy: false);
+            adapter.BriefInteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, level, requires, quest.Repeatable,
+            Legacy: false, Source: QuestSource(key));
     }
 
     private CrfKillObjective[] LoadObjectives(Pack pack, AuthoredObjective?[] entries, Dictionary<string, Pack> catalogue, long scene, string path)

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Game;
@@ -17,9 +18,12 @@ public sealed partial class StoryOptionalSandboxTests
             CopyMvpState(source, copy);
             using var packs = new GeneralQuestFixture();
             var receipt = ReadLegacyReceipt(copy);
+            await RefuseMvpQuestShapeChange(packs.Base, copy);
+            Assert.Equal(receipt, ReadLegacyReceipt(copy));
             await using var host = await StartSyntheticAsync(packs.Configure, dataDir: copy);
             long completedRole = await ReplayMvpCompletedQuest(host, receipt.Source);
             long activeRole = await FinishMvpActiveQuest(host);
+            UpgradeMvpManifestToV2(packs);
             await host.RestartAsync();
             await using var returning = await host.InWorldAsync("MvpActive", create: false);
             await QuestNotice(host, returning, TurnInQuest, "Quest completed.");
@@ -29,6 +33,45 @@ public sealed partial class StoryOptionalSandboxTests
             Assert.Equal(receipt, ReadLegacyReceipt(copy, receipt.Source));
         }
         finally { Directory.Delete(copy, recursive: true); }
+    }
+
+    private static async Task RefuseMvpQuestShapeChange(PackFixture pack, string state)
+    {
+        string original = File.ReadAllText(pack.Manifest);
+        var root = ReadQuestManifest(pack.Manifest);
+        var quest = Assert.IsType<JsonObject>(root["quest"]);
+        var objective = Assert.IsType<JsonObject>(quest["objective"]);
+        quest.Remove("objective");
+        objective["id"] = "hunt";
+        objective["type"] = "kill";
+        quest["objectives"] = new JsonArray(objective);
+        Assert.IsType<JsonObject>(quest["presentation"])["briefInteractionId"] = TrailInput;
+        root.Remove("quest");
+        root["schemaVersion"] = 3;
+        root["dependencies"] = new JsonArray();
+        root["quests"] = new JsonArray(quest);
+        WriteQuestManifest(pack.Manifest, root);
+        try { await AssertMultiPackRefused(pack.Configure, "quest state format", pack.Manifest, state); }
+        finally { File.WriteAllText(pack.Manifest, original); }
+    }
+
+    private static void UpgradeMvpManifestToV2(GeneralQuestFixture packs)
+    {
+        string file = packs.Base.Manifest;
+        var manifest = ReadQuestManifest(file);
+        manifest["schemaVersion"] = 2;
+        manifest["dependencies"] = new JsonArray();
+        Assert.IsType<JsonObject>(manifest["quest"]?["objective"])["spawnId"] = Trail + "/" + Patrol;
+        WriteQuestManifest(file, manifest);
+        foreach (string pack in new[] { SurveyPack, RidgeQuests })
+        {
+            file = packs.Manifest(pack);
+            var consumer = ReadQuestManifest(file);
+            var dependencies = Assert.IsType<JsonArray>(consumer["dependencies"]);
+            var trail = Assert.Single(dependencies.OfType<JsonObject>(), dependency => (string?)dependency["id"] == Trail);
+            trail["schemaVersion"] = 2;
+            WriteQuestManifest(file, consumer);
+        }
     }
 
     private static async Task<long> ReplayMvpCompletedQuest(TestServer host, string source)

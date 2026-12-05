@@ -1,4 +1,4 @@
-user_version=9
+user_version=10
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -113,6 +113,9 @@ table casual_battle_obligation
   col payout BLOB nn=1 pk=0 def=
   col role_id INTEGER nn=1 pk=0 def=
   col source_key TEXT nn=0 pk=1 def=
+table crf_quest_definition
+  col quest_id TEXT nn=0 pk=1 def=
+  col state_shape TEXT nn=1 pk=0 def=
 table dungeon_reward_obligation
   col activated INTEGER nn=1 pk=0 def=
   col completed INTEGER nn=1 pk=0 def=
