@@ -10,7 +10,7 @@ internal sealed partial class CrfPackLoader
     private sealed record Node(string Id, string Text, Choice?[] Choices);
     private sealed record Choice(string Id, string Text, string Next, int InteractionId, Condition?[] When, Effect? Action = null);
     private sealed record Condition(int? MinimumLevel = null, string? QuestId = null, string? State = null);
-    private sealed record Effect(string Type, string QuestId);
+    private sealed record Effect(string Type, string? QuestId = null, string? MerchantId = null);
 
     private void CheckDialogueIds(VersionFour pack, HashSet<string> ids)
     {
@@ -43,7 +43,7 @@ internal sealed partial class CrfPackLoader
     }
 
     private sealed record DialogueReferences(Dictionary<string, Pack> Packs, Dictionary<CrfContentId, CrfQuestDefinition> Quests,
-        Dictionary<(CrfContentId, int), CrfQuestAction> QuestInputs);
+        Dictionary<(CrfContentId, int), CrfQuestAction> QuestInputs, Dictionary<CrfContentId, CrfMerchant> Merchants);
 
     private CrfDialogue LoadDialogue(Pack pack, AuthoredDialogue dialogue, DialogueReferences refs, string key)
     {
@@ -93,9 +93,10 @@ internal sealed partial class CrfPackLoader
             if (interaction == input.InteractionId || !ValidInteraction(template, interaction))
                 throw Invalid(path + ".interactionId", "expected a distinct non-travel interaction on the NPC template");
             var existing = refs.QuestInputs.GetValueOrDefault((input.Action.Npc, interaction));
-            var action = LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action");
+            var merchant = LoadChoiceMerchant(pack, choice.Action, existing, refs, input.Action.Npc, path + ".action");
+            var action = merchant == null ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
             var when = LoadConditions(pack, choice.When, refs.Quests, path + ".when");
-            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action), interaction);
+            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant), interaction);
         }
         return result;
     }
@@ -108,6 +109,8 @@ internal sealed partial class CrfPackLoader
             if (binding != null) throw Invalid(key, "a navigation choice cannot replace an existing quest interaction");
             return null;
         }
+        if (effect.QuestId == null || effect.MerchantId != null)
+            throw Invalid(key, "a quest action requires questId");
         var quest = DialogueQuest(pack, effect.QuestId, quests, key + ".questId");
         var command = effect.Type switch
         {
@@ -118,6 +121,20 @@ internal sealed partial class CrfPackLoader
         if (binding == null || binding.Quest.Id != quest.Id || binding.Command != command)
             throw Invalid(key, $"'{quest.Id.Qualified}' must use the matching quest interaction on its own NPC");
         return binding;
+    }
+
+    private CrfMerchant? LoadChoiceMerchant(Pack pack, Effect? effect, CrfQuestAction? existing, DialogueReferences refs,
+        CrfContentId npc, string key)
+    {
+        if (effect is not { Type: "openMerchant" }) return null;
+        if (pack.Manifest is not VersionFive || effect.MerchantId == null || effect.QuestId != null)
+            throw Invalid(key, "openMerchant requires schema 5 and merchantId");
+        if (existing != null) throw Invalid(key, "a merchant choice cannot replace an existing quest interaction");
+        string path = key + ".merchantId";
+        var id = Reference(pack, effect.MerchantId, path);
+        if (!refs.Merchants.TryGetValue(id, out var merchant) || merchant.Npc != npc)
+            throw Invalid(path, $"'{id.Qualified}' must name a merchant on this NPC");
+        return merchant;
     }
 
     private CrfDialogueEntry[] LoadEntries(Pack pack, Entry?[] entries, Dictionary<CrfContentId, CrfQuestDefinition> quests,

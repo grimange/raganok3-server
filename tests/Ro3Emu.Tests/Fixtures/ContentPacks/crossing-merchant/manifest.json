@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 5,
+  "id": "crossing-merchant",
+  "dependencies": [{ "id": "trail-dialogue", "schemaVersion": 4 }],
+  "npcs": [
+    {
+      "id": "quartermaster", "name": "Crossing Quartermaster", "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 11 },
+      "action": "speak", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [],
+  "merchants": [
+    {
+      "id": "patrol-supplies", "npcId": "quartermaster",
+      "when": [{ "minimumLevel": 2 }, { "questId": "trail-dialogue/marshal-patrol", "state": "completed" }],
+      "offers": [
+        { "commodityId": 9871, "currencyItemId": 1, "unitPrice": 31 },
+        { "commodityId": 9872, "currencyItemId": 2, "unitPrice": 9 }
+      ]
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "supplies", "npcId": "quartermaster",
+      "entries": [{ "node": "greeting", "when": [] }],
+      "nodes": [
+        {
+          "id": "greeting", "text": "Supplies are reserved for crossing patrol veterans.",
+          "choices": [
+            {
+              "id": "browse", "text": "Show me your patrol supplies.", "next": "catalogue",
+              "interactionId": 9836, "when": [],
+              "action": { "type": "openMerchant", "merchantId": "patrol-supplies" }
+            }
+          ]
+        },
+        { "id": "catalogue", "text": "Here are the patrol supplies.", "choices": [] }
+      ]
+    }
+  ]
+}

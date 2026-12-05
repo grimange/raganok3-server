@@ -3,12 +3,13 @@ Load (4)
   150: DailyActivityService.ResetReady
   170: DailyActivityService.Load
   230: CharacterService.Refresh
-Login (10)
+Login (11)
   30: CharacterService.SendLoginSync [checkpoint]
   40: SkillService.Load [checkpoint]
   140: TaskService.Login [checkpoint]
   150: DailyActivityService.Login [checkpoint]
   180: GuideService.Login [checkpoint]
+  290: ShopService.Login [checkpoint]
   500: TaskService.Refresh
   560: FunctionService.Sync [checkpoint]
   600: SkillService.Sync [checkpoint]

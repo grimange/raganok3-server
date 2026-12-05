@@ -214,7 +214,7 @@ public sealed partial class ShopService
         if (_data.Row("ShopCommodityConfig", order.CommodityId) is not { } row) return ErrorCodes.ShopNoConfig;
 
         AwardPlan bonus;
-        try { bonus = _awards.Resolve(session, order.AppearanceAwardId, (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook)); }
+        try { bonus = Awards.Resolve(session, order.AppearanceAwardId, (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook)); }
         catch (Exception e) when (e is AwardResolutionException or OverflowException)
         {
             LogGiftAwardMissing(_log, e, orderId, order.AppearanceAwardId);
@@ -223,7 +223,7 @@ public sealed partial class ShopService
 
         // The sender's own copy is a plain, unowned blob write (RoleStore.SaveGifts), not part of this transaction:
         // WardrobeService.BuyFromShopLockedAsync's family-economy plan only allows the picker's own role state.
-        int code = await _wardrobe.BuyFromShopLockedAsync(session, (int)order.AppearanceId, Parts(row), cost: [], bonus,
+        int code = await Wardrobe.BuyFromShopLockedAsync(session, (int)order.AppearanceId, Parts(row), cost: [], bonus,
             persistShop: tx =>
             {
                 own.Received.Remove(orderId);

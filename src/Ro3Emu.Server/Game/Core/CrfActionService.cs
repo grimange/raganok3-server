@@ -10,10 +10,12 @@ internal readonly record struct CrfActorContext(long RoleId, RuntimeMapKey Map, 
 internal sealed record CrfActionSelection(string ChoiceId, long Offer);
 internal sealed record CrfActionRequest(long NpcUid, CrfActionSelection? Selection = null);
 internal enum CrfActionStatus { Refused, Observed, Committed }
-internal enum CrfActionKind { ContinueDialogue, AcceptQuest, TurnInQuest }
-internal sealed record CrfPermittedAction(string Id, string Text, CrfActionKind Kind, CrfContentId? Quest);
+internal enum CrfActionKind { ContinueDialogue, AcceptQuest, TurnInQuest, OpenMerchant }
+internal sealed record CrfPermittedAction(string Id, string Text, CrfActionKind Kind, CrfContentId? Quest, CrfContentId? Merchant);
 internal sealed record CrfDialogueView(CrfContentId Dialogue, string Node, string Text, long Offer, CrfPermittedAction[] Choices);
-internal sealed record CrfActionResult(int Error, CrfActionStatus Status = CrfActionStatus.Refused, CrfDialogueView? Dialogue = null);
+internal sealed record CrfActionResult(int Error, CrfActionStatus Status = CrfActionStatus.Refused, CrfDialogueView? Dialogue = null,
+    CrfMerchantView? Merchant = null);
+internal sealed record CrfMerchantView(CrfContentId Id, CrfMerchantOffer[] Offers);
 
 /// <summary>CRF NPC actions for an authenticated actor on the game loop under that actor's role reservation.</summary>
 internal sealed partial class CrfActionService(WorldData world, OwnerRegistry owners, CrfQuestService quests, ILogger<CrfActionService> log)
@@ -22,12 +24,45 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
     private sealed record Offer(long Token, CrfActorContext Actor, long NpcUid, string Entry,
         AttachmentLease? Attachment, IGameChannel Channel, Permitted[] Choices);
     private sealed record Evaluation(GameSession Session, int Level, Dictionary<string, CrfQuestProgress> Book);
+    private sealed record MerchantAccess(Offer Origin, CrfDialogueChoice Choice, CrfMerchant Merchant);
 
     private readonly SessionSlot<Offer> _offer = new();
+    private readonly SessionSlot<MerchantAccess> _merchantAccess = new();
     private Dictionary<CrfContentId, CrfDialogue> _dialogues = [];
 
-    internal void Publish(CrfDialogue[] dialogues) => _dialogues = dialogues.ToDictionary(d => d.Npc);
+    internal void Publish(CrfDialogue[] dialogues)
+    {
+        _dialogues = dialogues.ToDictionary(d => d.Npc);
+        HasMerchants = dialogues.Any(d => d.Nodes.Values.Any(n => n.Choices.Any(c => c.Merchant != null)));
+    }
+
+    internal bool HasMerchants { get; private set; }
     internal CrfDialogue? Dialogue(CrfContentId npc) => _dialogues.GetValueOrDefault(npc);
+
+    internal async Task<(int Error, CrfMerchantOffer? Offer)> AuthorizePurchaseAsync(GameSession session, long npcUid, int commodityId)
+    {
+        if (session.GetSlot(_merchantAccess) is not { } access || access.Origin.NpcUid != npcUid || !IsCurrent(session, access.Origin))
+            return (ErrorCodes.ShopClosed, null);
+        if (world.Npc(npcUid) is not { } npc || Dialogue(access.Merchant.Npc) is not { } dialogue)
+            return (ErrorCodes.NpcMissing, null);
+        int error = CheckNpc(session, npc);
+        if (error != 0) return (error, null);
+        (owners.Current ?? throw new InvalidOperationException("CRF purchases require a role reservation.")).AssertRole(access.Origin.Actor.RoleId);
+        var book = await quests.ReadAsync(access.Origin.Actor.RoleId);
+        if (!IsCurrent(session, access.Origin)) return (ErrorCodes.ShopClosed, null);
+        error = CheckNpc(session, npc);
+        if (error != 0) return (error, null);
+        if (session.Progress is not { } stats) return (ErrorCodes.PurchaseRequirements, null);
+        var state = new Evaluation(session, stats.Level, book);
+        if (access.Origin.Entry != Entry(dialogue, state) || Permit(state, access.Choice) == null)
+            return (ErrorCodes.PurchaseRequirements, null);
+        return access.Merchant.Offers.TryGetValue(commodityId, out var offer) ? (0, offer) : (ErrorCodes.NotForSale, null);
+    }
+
+    private bool IsCurrent(GameSession session, Offer origin) =>
+        session.Role?.Id == origin.Actor.RoleId && session.RuntimeMap == origin.Actor.Map
+        && session.SceneGeneration == origin.Actor.SceneGeneration && session.Channel == origin.Channel
+        && owners.IsCurrentAttachedTimer(session, session.Owner, origin.Attachment) && !session.TransportLost;
 
     internal async Task<CrfActionResult> ExecuteAsync(GameSession session, CrfActionRequest request)
     {
@@ -88,7 +123,10 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
                 return new(0, status);
             entry = Entry(dialogue, state);
         }
-        return Present(actor, npc, state, dialogue, entry, allowed.Choice.Next, status);
+        var result = Present(actor, npc, state, dialogue, entry, allowed.Choice.Next, status);
+        if (allowed.Choice.Merchant is not { } merchant) return result;
+        session.SetSlot(_merchantAccess, new MerchantAccess(offer, allowed.Choice, merchant));
+        return result with { Merchant = new(merchant.Id, [.. merchant.Offers.Values]) };
     }
 
     private CrfActionResult Present(CrfActorContext actor, WorldNpc npc, Evaluation state, CrfDialogue dialogue,
@@ -98,6 +136,7 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
         Permitted[] choices = [.. node.Choices.Select(choice => Permit(state, choice)).OfType<Permitted>()];
         long token = choices.Length == 0 ? 0 : NewToken();
         var session = state.Session;
+        session.SetSlot(_merchantAccess, null);
         session.SetSlot(_offer, token == 0 ? null : new Offer(token, actor, npc.Uid, entry, session.Attachment, session.Channel, choices));
         return new(0, status, new(dialogue.Id, node.Id, node.Text, token, [.. choices.Select(c => Describe(c.Choice))]));
     }
@@ -106,14 +145,15 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
     {
         CrfQuestCommand.Accept => CrfActionKind.AcceptQuest,
         CrfQuestCommand.TurnIn => CrfActionKind.TurnInQuest,
-        _ => CrfActionKind.ContinueDialogue
-    }, choice.Action?.Quest.Id);
+        _ => choice.Merchant != null ? CrfActionKind.OpenMerchant : CrfActionKind.ContinueDialogue
+    }, choice.Action?.Quest.Id, choice.Merchant?.Id);
 
     private string Entry(CrfDialogue dialogue, Evaluation state) => dialogue.Entries.First(entry => Matches(state, entry.When)).Node;
 
     private Permitted? Permit(Evaluation state, CrfDialogueChoice choice)
     {
         if (!Matches(state, choice.When)) return null;
+        if (choice.Merchant is { } merchant && !Matches(state, merchant.When)) return null;
         if (choice.Action == null) return new(choice, 0);
         return quests.DialogueAttempt(state.Session, state.Level, state.Book, choice.Action) is { } attempt ? new(choice, attempt) : null;
     }

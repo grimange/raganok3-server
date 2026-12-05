@@ -34,7 +34,7 @@ public sealed class PublicGameplayMessages(CharacterService character, SkillServ
 }
 
 /// <summary>On the desktop the shared cast, revive, guide and NPC requests have only their ordinary owners.</summary>
-public sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene) : IMessageModule
+public sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene, ShopService shops) : IMessageModule
 {
     public void Map(MessageRoutes routes)
     {
@@ -42,5 +42,7 @@ public sealed class SandboxMessages(CombatService combat, GuideService guides, S
         routes.Map<EntityReliveReq>(CombatService.Relive, "combat", RouteAdmission.Role, combat.ReviveAsync);
         routes.Map<ClientCompleteGuideReq>(GuideService.CompleteGuide, "guides", RouteAdmission.Role, guides.CompleteAsync);
         routes.Map<NpcInteractionReq>(SceneService.NpcInteraction, "scene", RouteAdmission.Role, scene.InteractAsync);
+        routes.Map<BuyCommodityReq>(ShopService.BuyCommodity, "shops", RouteAdmission.Role, shops.BuyAsync);
+        routes.Map<BatchBuyCommodityReq>(ShopService.BatchBuyCommodity, "shops", RouteAdmission.Role, shops.BatchBuyAsync);
     }
 }

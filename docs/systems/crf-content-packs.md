@@ -105,9 +105,36 @@ The service binds one current offer to the role attachment, runtime line, scene 
 
 The desktop protocol adapter maps the default interaction on `NpcInteractionReq` (32700) to an opening. On success, the interacting player receives a 83270 notice whose first line is node text. If there are choices, the second line is `Offer <token>.` and the remaining lines are `<choice-id> [<interaction-id>]: <label>`. To choose, send 32700 with the same live actor UID, the offered interaction ID and the decimal token in the signed 64-bit `Timestamp` field. This use of `Timestamp` applies to dialogue-bound choices. The typed action service takes the stable choice ID directly and is independent of the notice format. Native client dialogue presentation remains deferred.
 
+## Version 5 merchants
+
+Version 5 keeps the version 4 fields and adds a required `merchants` array. Each merchant has a stable `id`, a local or qualified `npcId` for the authored actor, a `when` array of level and quest conditions, and one to 64 `offers`. An empty `when` array makes the service available whenever the opening choice is eligible. An authored NPC can have one merchant. Use unique commodity IDs across the selected CRF catalogue because the existing purchase counters use those IDs.
+
+```json
+{
+  "id": "patrol-supplies",
+  "npcId": "quartermaster",
+  "when": [
+    { "minimumLevel": 2 },
+    { "questId": "trail-dialogue/marshal-patrol", "state": "completed" }
+  ],
+  "offers": [
+    { "commodityId": 9871, "currencyItemId": 1, "unitPrice": 31 },
+    { "commodityId": 9872, "currencyItemId": 2, "unitPrice": 9 }
+  ]
+}
+```
+
+Use a known `ShopCommodityConfig` ID belonging to a stock NPC shop (`ShopConfig._iShopType = 3`). The stock row supplies the inventory item, quantity delivered per unit and purchase limit. A valid grant is a known non-currency item and the commodity must have no appearance. Set `currencyItemId` to a known currency in `ItemConfig` (`_iType = 1`) and `unitPrice` to a positive 32-bit integer. CRF uses this currency, price and eligibility for the authored offer. Existing goods quantities and per-role daily, weekly, monthly, lifetime and seasonal counters still come from stock shop data. Standard-profile purchases use their existing catalogue, price rules and gates.
+
+In a dialogue on the same NPC, bind an eligible choice with `"action": { "type": "openMerchant", "merchantId": "patrol-supplies" }`. Use a distinct non-travel interaction from that actor's compatibility template. Authors can combine conditions on the entry, choice and merchant. The action returns `Observed` and the authoritative catalogue to typed callers. The 83270 notice appends `Merchant <pack-id>/<merchant-id>.` and one `Commodity <id> | Currency <id> | Unit price <price>` line per offer after the destination node's text and choices. The complete example adds a quartermaster alongside the Crossing Marshal, with the patrol turn-in unlocking the browsable catalogue. [Crossing Quartermaster manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/crossing-merchant/manifest.json)
+
+On the desktop, send the selected live actor's UID in `npcId` on 82332 for one commodity or 82340 for a batch of up to 64 lines. Send the count and notice unit price for every line. ShopService checks the current role attachment, public line, scene generation, conversation and NPC range, then rechecks the current entry and choice and the merchant's conditions for every purchase. Reopening an authored dialogue or taking a successful choice replaces the current access. The role must open the merchant again after reconnecting, entering a new scene attachment or restarting. Requests with a missing or wrong actor or a forged unit quote are refused. ShopService computes the total and settles each accepted line's debit, inventory grant, counter and economy receipt together. The stock batch response reports a separate outcome per line, so valid lines can settle when another line is refused.
+
+The typed purchase entry uses the same ShopService admission and settlement. A successful line is `Committed` and a rejected line is `Refused`. On lost database acknowledgement the server resolves the same admitted operation through its durable receipt, including the original inventory IDs and quota. An internal replay of that operation returns the original receipt. The wire requests have no operation or retry token. Each new valid packet is a separate purchase, even when its contents match an earlier packet. These desktop routes use the existing messages and notice transport. Native client merchant presentation remains deferred.
+
 ## Catalogue validation and limits
 
-All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, v3 and v4 objectives, dialogues, entries, nodes and choices, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 or v4 pack can define up to 64 quests. Each v4 pack can define up to 64 dialogues. Manifest errors report the file and field or JSON path.
+All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, objectives, dialogues, entries, nodes, choices, merchants and offers, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 through v5 pack can define up to 64 quests. Each v4 or v5 pack can define up to 64 dialogues. Each v5 pack can define up to 64 merchants. Manifest errors report the file and field or JSON path.
 
 ## Runtime ownership
 
@@ -143,7 +170,7 @@ Before publishing the catalogue or opening listeners, the host checks each selec
 
 The host refuses activation if this shape changes, including a change to an objective's type. It reports the manifest, quest and reason while preserving progress, completions, receipts and previously registered definitions. Use a new quest ID for an incompatible edit. Leave the older definition selected if players still need to finish it. Removing a quest leaves its stored progress and definition dormant. Reactivating the same ID requires the earlier shape. A prerequisite can use a completion only while its quest is selected and the stored progress is compatible. For repeatable quests that includes a completed earlier attempt while the next attempt is in progress.
 
-Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format. V3 and v4 share the same quest state format. A quest can move between versions that share its format when its stable shape and dependencies still resolve. Moving between the two state formats requires a new quest ID.
+Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format. V3 through v5 share the same quest state format. A quest can move between versions that share its format when its stable shape and dependencies still resolve. Moving between the two state formats requires a new quest ID.
 
 For the first startup with this check, use the last active manifests before editing or retiring their quests. The host can check the attempt format, repeatability and objective targets recorded by existing v3 progress. Legacy MVP and v1/v2 records contain only a count and completion flag for their hunt, so the first successful activation records the qualified target from the supplied manifest. The check leaves those role books and receipts in their original format.
 
@@ -165,6 +192,8 @@ Use the same environment with `--filter 'FullyQualifiedName~GeneralizedQuests|Fu
 For the Waystation routes, item accounting, rollback, reconnect, repeat attempts and authored revisions, use `--filter 'FullyQualifiedName~MixedObjectivesUseOwnedRoutes|FullyQualifiedName~DeliveryRollsBackAndRecovers|FullyQualifiedName~CollectionRechecksCommittedHoldings|FullyQualifiedName~ObjectiveCompatibility|FullyQualifiedName~AdditionalObjectiveDefinitions'`. The mixed fixture earns its items through ordinary kills, consumes two supply units per attempt, preserves the specimens, and records two delivery receipts and three quest rewards across a restart and the chained follow-up.
 
 Use `--filter 'FullyQualifiedName~StoryOptionalSandboxTests.Dialogue'` for the Crossing Marshal. The protocol tests open the level-gated and eligible branches, accept the patrol, take the directions branch, and refuse a stale directions offer after an ordinary kill. They exercise role and scene scope, then check that protocol and typed calls settle the same three-item reward and source claim per role. The restart case drops the turn-in reply after the durable commit, edits the completed greeting, and verifies the new greeting and the single reward after reconnect. Invalid targets and conflicting adapter bindings are startup failures in the same filter.
+
+Use `--filter 'FullyQualifiedName~AuthoredMerchant|FullyQualifiedName~StandardNpcShopKeepsStockPricing|FullyQualifiedName~MerchantCatalogue'` for the Crossing Quartermaster. The local fixture completes the patrol over NPC and combat routes, buys in both currencies, and checks denied requests and exact ledger movement for single, batch and typed purchases. A fault aborts the final ledger leg, then a lost database acknowledgement exercises recovery of the next admitted operation. The test replays that operation, checks its original inventory ID and unchanged revisions, and confirms that a new purchase and a restart preserve the expected quota. The standard-profile control buys the same stock commodity at its original price.
 
 The normal test run skips the executable upgrade case when no MVP data path is supplied. Run it with the disposable fixture generator.
 

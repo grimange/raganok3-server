@@ -33,6 +33,7 @@ internal static class SandboxComposition
         services.AddSingleton<RewardService>();
         services.AddSingleton<CrfQuestService>();
         services.AddSingleton<CrfActionService>();
+        Role<ShopService>();
         services.AddSingleton<SeasonService>();
         services.AddSingleton<TestingSwitches>();
         services.AddSingleton<ActivityClock>();
@@ -61,6 +62,7 @@ internal static class SandboxComposition
         Add<KillBagSync>();
         Add<WorldCoreService>();
         Add<NightCycleService>();
+        Add<ShopService>();
         Add<Game.Persistence.PositionPersistence>();
         Add<Game.Persistence.SettingsPersistence>();
         Add<Diagnostics.SessionCensus>();
@@ -72,7 +74,9 @@ internal static class SandboxComposition
         var quests = services.GetRequiredService<CrfQuestService>();
         services.GetRequiredService<RewardService>().CrfQuests = quests;
         services.GetRequiredService<SceneService>().CrfQuests = quests;
-        services.GetRequiredService<SceneService>().CrfActions = services.GetRequiredService<CrfActionService>();
+        var actions = services.GetRequiredService<CrfActionService>();
+        services.GetRequiredService<SceneService>().CrfActions = actions;
+        services.GetRequiredService<ShopService>().CrfActions = actions;
         CombatComposition.WireCombat(app);
         services.GetRequiredService<WorldCoreService>().WireWorldHooks(
             services.GetRequiredService<MonsterService>(), services.GetRequiredService<ChatService>());

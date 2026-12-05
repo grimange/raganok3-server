@@ -249,6 +249,7 @@ public sealed partial class StoryOptionalSandboxTests
         private readonly PackFixture _base = new();
         private readonly string _directory = Directory.CreateTempSubdirectory("ro3emu-dialogue-").FullName;
         public string Manifest => Path.Combine(_directory, "manifest.json");
+        public Catalogue Compatibility => _base.Compatibility;
 
         public DialogueFixture()
         {

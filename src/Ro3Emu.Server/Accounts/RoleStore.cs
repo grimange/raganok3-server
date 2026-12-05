@@ -256,6 +256,7 @@ public sealed class RoleStore(AccountStore accounts)
     public void SaveLibrary(long id, byte[] library, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "library", library, transaction);
 
     public byte[]? LoadShop(long id) => LoadBlob(id, "shop");
+    internal Task<byte[]?> ReadShopAsync(long id) => _accounts.ReadAsync<byte[]?>(new RoleBlobReadPlan(id, "shop"));
 
     public byte[]? LoadTrade(long id) => LoadBlob(id, "trade_info");
     public void SaveTrade(long id, byte[] value) => SaveBlob(id, "trade_info", value);

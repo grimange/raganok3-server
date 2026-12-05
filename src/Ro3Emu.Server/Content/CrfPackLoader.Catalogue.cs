@@ -22,8 +22,11 @@ internal sealed partial class CrfPackLoader
 
         var ordered = OrderPacks(packs);
         var (quests, questInputs) = LoadQuests(ordered, packs);
-        var dialogues = LoadDialogues(ordered, new DialogueReferences(packs, quests.ToDictionary(q => q.Id), questInputs));
-        ValidateCatalogueLimits(ordered, world, dialogues);
+        var questIds = quests.ToDictionary(q => q.Id);
+        var merchants = LoadMerchants(ordered, packs, questIds);
+        var dialogues = LoadDialogues(ordered, new DialogueReferences(packs, questIds, questInputs, merchants));
+        CheckMerchantBindings(merchants, dialogues, packs);
+        ValidateCatalogueLimits(ordered, world, dialogues, merchants.Values);
         CrfPlacement[] placements = [.. ordered.SelectMany(p => p.Placements).GroupBy(p => p.Scene).OrderBy(g => g.Key)
             .Select(g => new CrfPlacement(g.Key, [.. g.SelectMany(p => p.Npcs)], [.. g.SelectMany(p => p.Spawns)]))];
         return new CrfCatalogue(placements, quests, dialogues);
@@ -84,10 +87,10 @@ internal sealed partial class CrfPackLoader
         return new CrfContentId(pack, id);
     }
 
-    private static void ValidateCatalogueLimits(List<Pack> ordered, WorldData world, CrfDialogue[] dialogues)
+    private static void ValidateCatalogueLimits(List<Pack> ordered, WorldData world, CrfDialogue[] dialogues, IEnumerable<CrfMerchant> merchants)
     {
         int population = 0, entries = dialogues.Sum(dialogue => 1 + dialogue.Entries.Length
-            + dialogue.Nodes.Values.Sum(node => 1 + node.Choices.Length));
+            + dialogue.Nodes.Values.Sum(node => 1 + node.Choices.Length)) + merchants.Sum(merchant => 1 + merchant.Offers.Count);
         Dictionary<long, int> actorsPerScene = [];
         foreach (var pack in ordered)
         {
@@ -106,7 +109,7 @@ internal sealed partial class CrfPackLoader
                 population += placement.Spawns.Sum(g => g.Total);
             }
             if (entries > MaxCatalogueEntries)
-                throw pack.Loader.Invalid("npcs/spawns/quest/dialogues", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
+                throw pack.Loader.Invalid("npcs/spawns/quest/dialogues/merchants", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
             if (population > MaxCataloguePopulation)
                 throw pack.Loader.Invalid("spawns", $"selected catalogue population exceeds {MaxCataloguePopulation} before public-line replication");
         }

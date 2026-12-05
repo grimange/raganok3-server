@@ -36,7 +36,7 @@ public sealed partial class StoryOptionalSandboxTests
         var field = typeof(GameLoop).GetField("_tickers", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var tickers = Assert.IsType<List<IGameTicker>>(field.GetValue(loop)).Select(t => t.GetType().Name);
         string[] fixedTickers = ["Deadlines", "MonsterService", "BuffService", "CombatService", "StealthEffects", "PassiveSkills",
-            "TeamService", "DailyActivityService", "KillBagSync", "WorldCoreService", "NightCycleService", "PositionPersistence",
+            "TeamService", "DailyActivityService", "KillBagSync", "WorldCoreService", "NightCycleService", "ShopService", "PositionPersistence",
             "SettingsPersistence", "SessionCensus"];
         Assert.Equal(fixedTickers.Order(), tickers.Where(name => name is not ("MapInstance" or "Rebalancer")).Order());
     }
@@ -154,7 +154,8 @@ public sealed partial class StoryOptionalSandboxTests
             MsgId.Logout, MsgId.SceneLoaded, MsgId.ClientEnterMainUi, MsgId.SaveSetting, MsgId.Walk, MsgId.ChangeFace,
             GuideService.UpdateGuide, GuideService.CompleteGuide, CombatService.UseSkill, CombatService.LockEnemy, CombatService.SkillInterrupt,
             CombatService.Relive, SkillService.SwitchPlan, SkillService.RenamePlan, SkillService.PlanUpdate, SkillService.QueueUpdate,
-            CharacterService.PackItems, SceneService.SceneTeleport, SceneService.NpcInteraction, MsgId.SceneLineInfo, MsgId.SwitchSceneLine];
+            CharacterService.PackItems, SceneService.SceneTeleport, SceneService.NpcInteraction, MsgId.SceneLineInfo, MsgId.SwitchSceneLine,
+            ShopService.BuyCommodity, ShopService.BatchBuyCommodity];
         // Include every game message constant declared anywhere in the server, plus the unknown boundary.
         var ids = typeof(CharacterService).Assembly.GetTypes().Where(t => t.Namespace?.StartsWith("Ro3Emu.Server", StringComparison.Ordinal) == true)
             .SelectMany(t => t.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))

@@ -74,6 +74,12 @@ public sealed partial class SceneService
             int id = dialogue.ChoiceInputs.Single(pair => pair.Value == choice.Id).Key;
             lines.Add(FormattableString.Invariant($"{choice.Id} [{id}]: {choice.Text}"));
         }
+        if (result.Merchant is { } merchant)
+        {
+            lines.Add($"Merchant {merchant.Id.Qualified}.");
+            foreach (var offer in merchant.Offers)
+                lines.Add(FormattableString.Invariant($"Commodity {offer.CommodityId} | Currency {offer.CurrencyItemId} | Unit price {offer.UnitPrice}"));
+        }
         await SendCrfNoticeAsync(session, string.Join('\n', lines));
         return result.Error;
     }

@@ -18,20 +18,22 @@ namespace Ro3Emu.Server.Game;
 /// carry _iAppearanceId instead of _iItemId: WardrobeService.BuyFromShopLockedAsync unlocks the look in the same commit.
 /// </summary>
 public sealed partial class ShopService(GameData data, CharacterService character, FunctionService functions, RoleStore roles, SeasonService seasons,
-    WardrobeService wardrobe, AwardService awards, TimeProvider clock, SessionRegistry sessions, GameLoop loop,
-    FriendStore friends, MailService mail, ILogger<ShopService> log) : IGameTicker
+    TimeProvider clock, SessionRegistry sessions, GameLoop loop, FriendStore friends, MailService mail, ILogger<ShopService> log,
+    WardrobeService? wardrobe = null, AwardService? awards = null) : IGameTicker
 {
     public const uint ShopSync = 5024;
     public const uint BuyCommodity = 82332, CommodityCollect = 82333, CommodityPresent = 82335, CommodityGetInfo = 82338,
         BatchBuyCommodity = 82340;
+    internal const int NpcShopType = 3; // ShopConfig._iShopType for stock NPC commodities.
+    internal CrfActionService? CrfActions { get; set; }
 
     private readonly GameData _data = data;
     private readonly CharacterService _character = character;
     private readonly FunctionService _functions = functions;
     private readonly RoleStore _roles = roles;
     private readonly SeasonService _seasons = seasons;
-    private readonly WardrobeService _wardrobe = wardrobe;
-    private readonly AwardService _awards = awards;
+    private WardrobeService Wardrobe => wardrobe ?? throw new InvalidOperationException("Appearance shops require the standard profile.");
+    private AwardService Awards => awards ?? throw new InvalidOperationException("Appearance shops require the standard profile.");
     private readonly TimeProvider _clock = clock;
     private readonly SessionRegistry _sessions = sessions;
     private readonly GameLoop _loop = loop;
@@ -52,7 +54,7 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     {
         if (time.Now - _lastTick < TimeSpan.FromSeconds(1)) return;
         _lastTick = time.Now;
-        SweepGifts();
+        if (CrfActions == null) SweepGifts();
         var day = DailyActivityService.GameDay(_clock.GetLocalNow().DateTime);
         if (day == _gameDay) return;
         _gameDay = day;
@@ -78,7 +80,9 @@ public sealed partial class ShopService(GameData data, CharacterService characte
 
     public async Task LoginAsync(GameSession session)
     {
-        var saved = _roles.LoadShop(session.Role!.Id);
+        if (CrfActions is { HasMerchants: false }) return;
+        long roleId = session.Role!.Id;
+        var saved = CrfActions == null ? _roles.LoadShop(roleId) : await _roles.ReadShopAsync(roleId);
         session.Social.Shop = saved != null ? JsonSerializer.Deserialize<ShopState>(saved) ?? new ShopState() : new ShopState();
         // Before explicit rollover existed all seasonal counters used the empty lifetime key in season 1.
         // Preserve that purchase history in cycle 1; a later cycle naturally resets its seasonal allowance.
@@ -86,9 +90,18 @@ public sealed partial class ShopService(GameData data, CharacterService characte
         foreach (var (id, counter) in session.Social.Shop.Bought)
             if (counter.Period == "" && _data.Row("ShopCommodityConfig", id) is { } row && Family(row) == 5)
             { counter.Period = "S1"; migrated = true; }
-        if (migrated) Save(session);
+        if (migrated)
+        {
+            if (CrfActions == null) Save(session);
+            else
+            {
+                var tx = _roles.NewTransaction();
+                tx.RoleBlob(roleId, "shop", JsonSerializer.SerializeToUtf8Bytes(session.Social.Shop));
+                await _roles.CommitAsync(tx, "shop/season-counter");
+            }
+        }
         await SyncAsync(session);
-        await LoginGiftsAsync(session);
+        if (CrfActions == null) await LoginGiftsAsync(session);
     }
 
     private Task SyncAsync(GameSession session)
@@ -107,7 +120,7 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     /// <summary>82332: one commodity, count units.</summary>
     public async Task BuyAsync(GameSession session, BuyCommodityReq req)
     {
-        var (result, price, buyTimes) = await BuyOneAsync(session, req.CommodityId, req.Count, req.Price);
+        var (result, price, buyTimes) = await BuyOneAsync(session, req.NpcId, req.CommodityId, req.Count, req.Price);
         if (result == 0) await SyncAsync(session);
         await session.SendGameAsync(BuyCommodity, new BuyCommodityResp
         {
@@ -119,10 +132,14 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     public async Task BatchBuyAsync(GameSession session, BatchBuyCommodityReq req)
     {
         var resp = new BatchBuyCommodityResp();
-        foreach (var item in req.Items)
+        if (CrfActions == null || req.Items.Count <= MaxCrfBatchItems)
         {
-            var (result, price, buyTimes) = await BuyOneAsync(session, item.CommodityId, item.Count, item.Price);
-            resp.Results.Add(new BatchBuyCommodityItemResult { CommodityId = item.CommodityId, Result = result, Count = item.Count, Price = price, BuyTimes = buyTimes });
+            foreach (var item in req.Items)
+            {
+                var (result, price, buyTimes) = await BuyOneAsync(session, req.NpcId, item.CommodityId, item.Count, item.Price);
+                resp.Results.Add(new BatchBuyCommodityItemResult
+                { CommodityId = item.CommodityId, Result = result, Count = item.Count, Price = price, BuyTimes = buyTimes });
+            }
         }
         // The aggregate code of a batch with failed items is not recovered: the first item's own code (inferred).
         resp.Result = resp.Results.Count == 0 ? ErrorCodes.Parameter : resp.Results.FirstOrDefault(r => r.Result != 0)?.Result ?? 0;
@@ -130,17 +147,23 @@ public sealed partial class ShopService(GameData data, CharacterService characte
         await session.SendGameAsync(BatchBuyCommodity, resp);
     }
 
-    private async Task<(int Result, int Price, int BuyTimes)> BuyOneAsync(GameSession session, int commodityId, int count, int quote)
+    internal async Task<ShopPurchaseResult> BuyOneAsync(GameSession session, long npcUid, int commodityId, int count, int quote)
     {
         using var guard = await CharacterService.Lock(session);
+        return CrfActions is { } actions
+            ? await BuyAuthoredAsync(session, actions, npcUid, commodityId, count, quote)
+            : await BuyStockAsync(session, commodityId, count, quote);
+    }
+
+    private async Task<ShopPurchaseResult> BuyStockAsync(GameSession session, int commodityId, int count, int quote)
+    {
         var row = _data.Row("ShopCommodityConfig", commodityId);
         Fail? error = row is not { } c ? new(ErrorCodes.ShopNoConfig, "unknown commodity")
             : count < 1 ? new(ErrorCodes.Parameter, "bad count")
             : Unavailable(session, c);
         int unit = row is { } r ? UnitPrice(session, r) : 0;
         int bought = row is { } r2 ? Current(session, commodityId, session.Social.Shop!.Bought.GetValueOrDefault(commodityId)) : 0;
-        if (error == null && GameData.Int(row!.Value, "_iPurchaseNum") is var limit and > 0 && (long)bought + count > limit) error = new(ErrorCodes.PurchaseLimit, $"limit {bought}/{limit}");
-        if (error == null && (long)bought + count > int.MaxValue) error = new(ErrorCodes.Parameter, "counter overflow");
+        if (error == null) error = CheckCount(row!.Value, bought, count);
         int appearance = row is { } r3 ? (int)GameData.Int(r3, "_iAppearanceId") : 0;
         if (error == null) error = Malformed(row!.Value, appearance, count, unit);
         if (error == null && appearance > 0)
@@ -151,12 +174,12 @@ public sealed partial class ShopService(GameData data, CharacterService characte
             next.Bought[commodityId] = new Counter { Count = bought + 1, Period = Period(Family(row.Value), session) };
             long awardGroup = GameData.Int(row.Value, "_iAppearanceAwardId");
             AwardPlan? bonus = null;
-            try { bonus = _awards.Resolve(session, awardGroup, (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook)); }
+            try { bonus = Awards.Resolve(session, awardGroup, (int)(session.SeasonState?.PlayBookId ?? _seasons.PlayBook)); }
             catch (Exception e) when (e is AwardResolutionException or OverflowException)
             { error = new(ErrorCodes.ShopRewardMissing, $"award {awardGroup}: {e.Message}"); }
             if (bonus != null)
             {
-                int code = await _wardrobe.BuyFromShopLockedAsync(session, appearance, Parts(row.Value), cost, bonus,
+                int code = await Wardrobe.BuyFromShopLockedAsync(session, appearance, Parts(row.Value), cost, bonus,
                     persistShop: tx => tx.RoleBlob(session.Role!.Id, "shop", JsonSerializer.SerializeToUtf8Bytes(next)),
                     committedShop: () => session.Social.Shop = next,
                     shopOutcome: new
@@ -169,40 +192,51 @@ public sealed partial class ShopService(GameData data, CharacterService characte
         }
         else if (error == null)
         {
-            int currency = PaymentItem(row!.Value), entry = (int)GameData.Int(row.Value, "_iItemId"), perUnit = GoodsPerUnit(row.Value);
-            var cost = currency > 0 ? new[] { (currency, (long)unit * count) } : [];
-            if ((long)perUnit * count > int.MaxValue) error = new(ErrorCodes.Parameter, "quantity overflow");
-            else
-            {
-                var next = Copy(session.Social.Shop!);
-                next.Bought[commodityId] = new Counter { Count = bought + count, Period = Period(Family(row.Value), session) };
-                var economy = NpcPurchase(session, row.Value, commodityId, count, unit, currency, entry,
-                    perUnit, bought, next.Bought[commodityId]) ?? _character.FamilyEconomy(session, "cd13a/shop-buy",
-                        cost, [(entry, perUnit * count)], new
-                        {
-                            Commodity = commodityId, Count = count, Unit = unit,
-                            Payment = currency, Goods = entry, Before = bought, Counter = next.Bought[commodityId]
-                        });
-                // The new-cycle allowance and its payment must commit together; a failed save cannot grant a free retry.
-                if (await _character.ExchangeLockedAsync(session, new ExchangeRequest
-                {
-                    Cost = cost,
-                    Goods = [(entry, perUnit * count)],
-                    Persist = tx =>
-                    {
-                        tx.RoleBlob(session.Role!.Id, "shop", JsonSerializer.SerializeToUtf8Bytes(next));
-                        tx.WithEconomy(economy);
-                    },
-                    Committed = () => session.Social.Shop = next,
-                    AsyncCommit = true,
-                }) == null)
-                    error = new(_character.ShortageOf(session, cost), "payment short");
-            }
+            error = await SettleGoodsAsync(session, row!.Value, commodityId, count, unit, PaymentItem(row.Value), bought);
         }
         _log.LogInformation("{Name} buys {Count}x commodity {Id} at {Unit} (quote {Quote}): {Result}", session.Role!.Name, count, commodityId, unit, quote, error?.Why ?? "ok");
-        if (error is { } fail) return (fail.Code, unit, bought);
+        if (error is { } fail) return new(fail.Code, unit, bought);
 
-        return (0, unit, session.Social.Shop!.Bought[commodityId].Count);
+        return new(0, unit, session.Social.Shop!.Bought[commodityId].Count);
+    }
+
+    private static Fail? CheckCount(JsonElement row, int bought, int count)
+    {
+        long limit = GameData.Int(row, "_iPurchaseNum");
+        long total = (long)bought + count;
+        if (limit > 0 && total > limit) return new(ErrorCodes.PurchaseLimit, $"limit {bought}/{limit}");
+        return total > int.MaxValue ? new(ErrorCodes.Parameter, "counter overflow") : null;
+    }
+
+    private async Task<Fail?> SettleGoodsAsync(GameSession session, JsonElement row, int commodityId,
+        int count, int unit, int currency, int bought)
+    {
+        int entry = (int)GameData.Int(row, "_iItemId"), perUnit = GoodsPerUnit(row);
+        if ((long)perUnit * count > int.MaxValue) return new(ErrorCodes.Parameter, "quantity overflow");
+        var cost = currency > 0 ? new[] { (currency, (long)unit * count) } : [];
+        var next = Copy(session.Social.Shop!);
+        var counter = new Counter { Count = bought + count, Period = Period(Family(row), session) };
+        next.Bought[commodityId] = counter;
+        var economy = NpcPurchase(session, row, commodityId, count, unit, currency, entry, perUnit, bought, counter)
+            ?? _character.FamilyEconomy(session, "cd13a/shop-buy", cost, [(entry, perUnit * count)], new
+            {
+                Commodity = commodityId, Count = count, Unit = unit,
+                Payment = currency, Goods = entry, Before = bought, Counter = counter
+            });
+        // Payment, delivery and the new-cycle allowance commit together.
+        var result = await _character.ExchangeLockedAsync(session, new ExchangeRequest
+        {
+            Cost = cost,
+            Goods = [(entry, perUnit * count)],
+            Persist = tx =>
+            {
+                tx.RoleBlob(session.Role!.Id, "shop", JsonSerializer.SerializeToUtf8Bytes(next));
+                tx.WithEconomy(economy);
+            },
+            Committed = () => session.Social.Shop = next,
+            AsyncCommit = true,
+        });
+        return result == null ? new(_character.ShortageOf(session, cost), "payment short") : null;
     }
 
     /// <summary>
@@ -229,7 +263,7 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     {
         long classId = GameData.Int(row, "_iClassID");
         var shop = _data.Table("ShopConfig").Values.FirstOrDefault(s => GameData.Int(s, "_iClassID") == classId);
-        if (shop.ValueKind != JsonValueKind.Object || GameData.Int(shop, "_iShopType") != 3) return null;
+        if (shop.ValueKind != JsonValueKind.Object || GameData.Int(shop, "_iShopType") != NpcShopType) return null;
         EconomyAsset Asset(int id) => new(GameData.Int(_data.Row("ItemConfig", id)!.Value, "_iType") == 1
             ? EconomyAssetKind.Currency : EconomyAssetKind.Item, id);
         string operation = Guid.NewGuid().ToString("N");
