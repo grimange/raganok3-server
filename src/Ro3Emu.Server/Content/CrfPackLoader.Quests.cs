@@ -1,0 +1,171 @@
+using Ro3Emu.Server.Data.Config;
+using Ro3Emu.Server.Game;
+using Ro3Emu.Server.Maps;
+
+namespace Ro3Emu.Server.Content;
+
+internal sealed partial class CrfPackLoader
+{
+    private const int MaxObjectives = 8, MaxPrerequisites = 16;
+
+    private sealed record AuthoredQuest(string Id, string NpcId, string Briefing, AuthoredObjective?[] Objectives,
+        QuestReward Reward, AuthoredPresentation Presentation, Prerequisites? Prerequisites = null, bool Repeatable = false);
+    private sealed record AuthoredObjective(string Id, string Type, string SpawnId, int KillCount);
+    private sealed record AuthoredPresentation(int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId);
+    private sealed record Prerequisites(int MinimumLevel, string?[] CompletedQuests);
+    private sealed record LoadedQuest(CrfQuestDefinition Definition, CrfPackLoader Loader, string Key);
+
+    private void CheckQuestIds(VersionThree pack, HashSet<string> ids)
+    {
+        if (pack.Quests.Length > MaxEntries) throw Invalid("quests", $"at most {MaxEntries} quests are allowed");
+        for (int i = 0; i < pack.Quests.Length; i++)
+        {
+            string key = Key("quests", i);
+            var quest = pack.Quests[i] ?? throw Invalid(key, "expected a quest definition");
+            AddId(pack.Id, quest.Id, key, ids);
+            if (quest.Objectives.Length is < 1 or > MaxObjectives)
+                throw Invalid(key + ".objectives", $"expected 1 to {MaxObjectives} objectives");
+        }
+    }
+
+    private CrfQuestDefinition LoadAuthoredQuest(Pack pack, AuthoredQuest quest, Dictionary<string, Pack> catalogue, string key)
+    {
+        var id = new CrfContentId(pack.Manifest.Id, quest.Id);
+        var npcId = Reference(pack, quest.NpcId, key + ".npcId");
+        var (npc, template, input) = QuestNpc(npcId, catalogue, key + ".npcId");
+        CheckBriefingAndReward(quest.Briefing, quest.Reward, key);
+        var adapter = quest.Presentation;
+        CheckQuestActions(template, adapter.BriefInteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, key + ".presentation");
+        if (input.InteractionId == adapter.AcceptInteractionId || input.InteractionId == adapter.TurnInInteractionId)
+            throw Invalid(key + ".presentation", "a mutating action cannot replace the NPC's default interaction");
+        var objectives = LoadObjectives(pack, quest.Objectives, catalogue, npc.SceneEntry, key + ".objectives");
+        var (level, requires) = LoadPrerequisites(pack, quest.Prerequisites, key + ".prerequisites");
+        return new CrfQuestDefinition(id, npcId, quest.Briefing, objectives, quest.Reward.ItemId, quest.Reward.Count,
+            adapter.BriefInteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, level, requires, quest.Repeatable, Legacy: false);
+    }
+
+    private CrfKillObjective[] LoadObjectives(Pack pack, AuthoredObjective?[] entries, Dictionary<string, Pack> catalogue, long scene, string path)
+    {
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        var objectives = new CrfKillObjective[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            string key = Key(path, i);
+            var objective = entries[i] ?? throw Invalid(key, "expected an objective definition");
+            AddId(pack.Manifest.Id, objective.Id, key, ids);
+            if (objective.Type != "kill") throw Invalid(key + ".type", "expected a kill objective");
+            var spawn = QuestSpawn(pack, objective.SpawnId, catalogue, scene, key + ".spawnId");
+            CheckKillCount(objective.KillCount, key + ".killCount");
+            objectives[i] = new CrfKillObjective(objective.Id, spawn, objective.KillCount);
+        }
+        return objectives;
+    }
+
+    private (int Level, CrfContentId[] Requires) LoadPrerequisites(Pack pack, Prerequisites? input, string key)
+    {
+        if (input == null) return (1, []);
+        if (input.MinimumLevel < 1 || BaseLvConfig.Get(data, input.MinimumLevel) == null)
+            throw Invalid(key + ".minimumLevel", "expected a positive level in BaseLvConfig");
+        if (input.CompletedQuests.Length > MaxPrerequisites)
+            throw Invalid(key + ".completedQuests", $"at most {MaxPrerequisites} prerequisites are allowed");
+        HashSet<CrfContentId> seen = [];
+        var requires = new CrfContentId[input.CompletedQuests.Length];
+        for (int i = 0; i < requires.Length; i++)
+        {
+            string path = Key(key + ".completedQuests", i);
+            var target = Reference(pack, input.CompletedQuests[i] ?? throw Invalid(path, "expected a quest reference"), path);
+            if (!seen.Add(target)) throw Invalid(path, $"duplicate prerequisite '{target.Qualified}'");
+            requires[i] = target;
+        }
+        return (input.MinimumLevel, requires);
+    }
+
+    private (WorldNpc Npc, NPCConfig Template, CrfNpcInput Input) QuestNpc(CrfContentId id, Dictionary<string, Pack> catalogue, string key)
+    {
+        var npc = catalogue[id.Pack].Placements.SelectMany(p => p.Npcs).SingleOrDefault(n => n.CrfInput?.Action.Npc == id);
+        if (npc?.CrfInput is not { } input || NPCConfig.Get(data, npc.NpcId) is not { } template)
+            throw Invalid(key, $"'{id.Qualified}' does not name an NPC in pack '{id.Pack}'");
+        return (npc, template, input);
+    }
+
+    private CrfContentId QuestSpawn(Pack pack, string reference, Dictionary<string, Pack> catalogue, long scene, string key)
+    {
+        var spawn = Reference(pack, reference, key);
+        if (!catalogue[spawn.Pack].Placements.Any(p => p.Scene == scene && p.Spawns.Any(s => s.CrfOwner == spawn)))
+            throw Invalid(key, $"'{reference}' does not name a spawn in pack '{spawn.Pack}' in the quest NPC's public scene");
+        return spawn;
+    }
+
+    private void CheckKillCount(int count, string key)
+    {
+        if (count is < 1 or > 1000) throw Invalid(key, "expected 1 to 1000 kills");
+    }
+
+    private void CheckBriefingAndReward(string briefing, QuestReward reward, string key)
+    {
+        if (string.IsNullOrWhiteSpace(briefing) || briefing.Length > 1000 || briefing.Any(c => char.IsControl(c) && c != '\n'))
+            throw Invalid(key + ".briefing", "expected 1 to 1000 characters of text");
+        if (reward.ItemId is <= 0 or ItemId.BaseExp or ItemId.JobExp || ItemConfig.Get(data, reward.ItemId) == null)
+            throw Invalid(key + ".reward.itemId", "expected a catalogue item or currency");
+        if (reward.Count is < 1 or > 1000) throw Invalid(key + ".reward.count", "expected a positive reward count of at most 1000");
+    }
+
+    private void CheckQuestActions(NPCConfig template, int brief, int accept, int turnIn, string key)
+    {
+        if (brief == accept || brief == turnIn || accept == turnIn || !ValidInteraction(template, brief)
+            || !ValidInteraction(template, accept) || !ValidInteraction(template, turnIn))
+            throw Invalid(key, "expected distinct non-travel NPCInteractConfig actions listed on the quest NPC template");
+    }
+
+    private static CrfQuestDefinition[] LoadQuests(List<Pack> ordered, Dictionary<string, Pack> catalogue)
+    {
+        Dictionary<CrfContentId, LoadedQuest> quests = [];
+        Dictionary<(CrfContentId, int), CrfContentId> actions = [];
+        foreach (var pack in ordered)
+        {
+            if (pack.Manifest.Quest is { } legacy) Add(pack.Loader.LoadQuest(pack, legacy, catalogue), pack.Loader, "quest");
+            if (pack.Manifest is not VersionThree advanced) continue;
+            for (int i = 0; i < advanced.Quests.Length; i++)
+            {
+                string key = Key("quests", i);
+                var quest = advanced.Quests[i] ?? throw pack.Loader.Invalid(key, "expected a quest definition");
+                Add(pack.Loader.LoadAuthoredQuest(pack, quest, catalogue, key), pack.Loader, key);
+            }
+        }
+        ValidateQuestGraph(quests);
+        return [.. quests.Values.Select(q => q.Definition)];
+
+        void Add(CrfQuestDefinition quest, CrfPackLoader loader, string key)
+        {
+            int[] interactions = [quest.BriefInteractionId, quest.AcceptInteractionId, quest.TurnInInteractionId];
+            foreach (int interaction in interactions)
+                if (!actions.TryAdd((quest.Npc, interaction), quest.Id))
+                    throw loader.Invalid(key + ".presentation", $"NPC '{quest.Npc.Qualified}' interaction {interaction} is already bound to '{actions[(quest.Npc, interaction)].Qualified}'");
+            quests.Add(quest.Id, new LoadedQuest(quest, loader, key));
+        }
+    }
+
+    private static void ValidateQuestGraph(Dictionary<CrfContentId, LoadedQuest> quests)
+    {
+        HashSet<CrfContentId> visiting = [], visited = [];
+        foreach (var quest in quests.Values) Visit(quest);
+
+        void Visit(LoadedQuest quest)
+        {
+            var definition = quest.Definition;
+            if (visited.Contains(definition.Id)) return;
+            visiting.Add(definition.Id);
+            for (int i = 0; i < definition.Requires.Length; i++)
+            {
+                var target = definition.Requires[i];
+                string key = Key(quest.Key + ".prerequisites.completedQuests", i);
+                if (!quests.TryGetValue(target, out var prerequisite))
+                    throw quest.Loader.Invalid(key, $"'{target.Qualified}' does not name a quest");
+                if (visiting.Contains(target)) throw quest.Loader.Invalid(key, $"cyclic quest prerequisite '{target.Qualified}'");
+                Visit(prerequisite);
+            }
+            visiting.Remove(definition.Id);
+            visited.Add(definition.Id);
+        }
+    }
+}

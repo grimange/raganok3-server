@@ -159,7 +159,7 @@ internal sealed class StoryOptionalPreload(
         {
             var catalogue = Content.CrfPackLoader.Load(directories, world, data, scenes);
             world.RegisterCrfCatalogue(catalogue.Placements);
-            quests.Definition = catalogue.Quest;
+            quests.Publish(catalogue.Quests);
         }
         return Task.CompletedTask;
     }

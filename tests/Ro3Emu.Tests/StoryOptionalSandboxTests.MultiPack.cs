@@ -107,10 +107,9 @@ public sealed partial class StoryOptionalSandboxTests
     [InlineData("missing-target", "quest.objective.spawnId")]
     [InlineData("wrong-kind", "quest.npcId")]
     [InlineData("placement", "npcs[0].position")]
-    [InlineData("second-hunt", "only one hunt")]
     public async Task MultiPackRejectsInvalidCatalogueBeforeAnyPublication(string defect, string diagnostic)
     {
-        using var packs = new MultiPackFixture(legacyQuest: defect == "second-hunt");
+        using var packs = new MultiPackFixture();
         packs.BreakDependencyFixture(defect);
         await AssertMultiPackRefused(packs.Configure, diagnostic, defect == "cycle" ? packs.Base.Manifest : packs.DependentManifest);
     }
@@ -153,7 +152,7 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.DoesNotContain(IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(), e => ports.Contains(e.Port));
         Assert.Empty(PackNpcs(host));
         Assert.Empty(PackGroups(host));
-        Assert.Null(host.Service<CrfQuestService>().Definition);
+        Assert.Empty(host.Service<CrfQuestService>().Definitions);
     }
 
     private static MapWorld PackField(TestServer host) => Assert.IsType<MapWorld>(host.Service<WorldData>().Map(Field));

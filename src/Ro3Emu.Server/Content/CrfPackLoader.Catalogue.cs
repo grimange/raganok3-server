@@ -21,18 +21,11 @@ internal sealed partial class CrfPackLoader
         }
 
         var ordered = OrderPacks(packs);
-        CrfQuestDefinition? quest = null;
-        foreach (var pack in ordered)
-        {
-            if (pack.Manifest.Quest is not { } definition) continue;
-            if (quest != null) throw pack.Loader.Invalid("quest", $"only one hunt can be active in the catalogue, already defined by '{quest.Id.Pack}'");
-            quest = pack.Loader.LoadQuest(pack, definition, packs);
-        }
-
         ValidateCatalogueLimits(ordered, world);
+        var quests = LoadQuests(ordered, packs);
         CrfPlacement[] placements = [.. ordered.SelectMany(p => p.Placements).GroupBy(p => p.Scene).OrderBy(g => g.Key)
             .Select(g => new CrfPlacement(g.Key, [.. g.SelectMany(p => p.Npcs)], [.. g.SelectMany(p => p.Spawns)]))];
-        return new CrfCatalogue(placements, quest);
+        return new CrfCatalogue(placements, quests);
     }
 
     private static List<Pack> OrderPacks(Dictionary<string, Pack> packs)
@@ -97,6 +90,7 @@ internal sealed partial class CrfPackLoader
         foreach (var pack in ordered)
         {
             entries += pack.Manifest.Quest == null ? 0 : 1;
+            if (pack.Manifest is VersionThree advanced) entries += advanced.Quests.Sum(q => 1 + (q?.Objectives.Length ?? 0));
             foreach (var placement in pack.Placements)
             {
                 int count = actorsPerScene.TryGetValue(placement.Scene, out int previous)

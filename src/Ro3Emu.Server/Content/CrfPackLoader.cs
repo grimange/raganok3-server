@@ -7,18 +7,24 @@ using Ro3Emu.Server.Maps;
 
 namespace Ro3Emu.Server.Content;
 
-internal readonly record struct CrfContentId(string Pack, string Id);
+internal readonly record struct CrfContentId(string Pack, string Id)
+{
+    internal string Qualified => $"{Pack}/{Id}";
+}
 internal sealed record CrfNpcAction(CrfContentId Npc, string Action);
 internal sealed record CrfNpcInput(CrfNpcAction Action, int InteractionId);
 internal sealed record CrfPlacement(long Scene, IReadOnlyList<WorldNpc> Npcs, IReadOnlyList<SpawnGroup> Spawns);
-internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition? Quest);
-internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfContentId Spawn,
-    int KillCount, int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId);
+internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition[] Quests);
+internal sealed record CrfKillObjective(string Id, CrfContentId Spawn, int Count);
+internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfKillObjective[] Objectives,
+    int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId,
+    int MinimumLevel, CrfContentId[] Requires, bool Repeatable, bool Legacy);
 
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
 internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
 {
-    private const int LegacySchema = 1, DependencySchema = 2;
+    private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3;
+    private const string LegacyObjectiveId = "hunt";
     private const int MaxManifestBytes = 1024 * 1024;
     private const int MaxEntries = 64;
     private const int MaxGroupPoints = 32;
@@ -43,13 +49,14 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         CheckId(pack.Id, "id");
         if (pack.Npcs.Length > MaxEntries || pack.Spawns.Length > MaxEntries)
             throw Invalid("npcs/spawns", $"each list allows at most {MaxEntries} entries");
-        if (pack.Npcs.Length + pack.Spawns.Length == 0)
+        if (pack.Npcs.Length + pack.Spawns.Length == 0 && pack is not VersionThree { Quests.Length: > 0 })
             throw Invalid("npcs/spawns", "define at least one NPC or spawn group");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var npcs = pack.Npcs.Select((entry, i) => LoadNpc(pack.Id, entry, Key("npcs", i), ids)).ToLookup(n => n.SceneEntry);
         var spawns = pack.Spawns.Select((entry, i) => LoadSpawn(pack.Id, entry, Key("spawns", i), ids)).ToLookup(s => s.Scene);
         if (pack.Quest is { } quest) AddId(pack.Id, quest.Id, "quest", ids);
+        if (pack is VersionThree advanced) CheckQuestIds(advanced, ids);
         if (spawns.SelectMany(g => g).Sum(s => s.Group.Total) > MaxPackPopulation)
             throw Invalid("spawns", $"total population exceeds {MaxPackPopulation} per set of public lines");
 
@@ -72,9 +79,15 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw Invalid("$", "expected a manifest object");
             if (!root.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number
-                || !version.TryGetInt32(out int schema) || schema is not (LegacySchema or DependencySchema))
-                throw Invalid("schemaVersion", "expected version 1 or 2");
-            Manifest? manifest = schema == LegacySchema ? root.Deserialize<Manifest>(JsonOptions) : root.Deserialize<VersionTwo>(JsonOptions);
+                || !version.TryGetInt32(out int schema) || schema is not (LegacySchema or DependencySchema or QuestSchema))
+                throw Invalid("schemaVersion", "expected version 1, 2 or 3");
+            Manifest? manifest = schema switch
+            {
+                LegacySchema => root.Deserialize<Manifest>(JsonOptions),
+                DependencySchema => root.Deserialize<VersionTwo>(JsonOptions),
+                _ when !root.TryGetProperty("quest", out _) => root.Deserialize<VersionThree>(JsonOptions),
+                _ => throw Invalid("quest", "schema 3 uses the quests array")
+            };
             return manifest ?? throw Invalid("$", "expected a manifest object");
         }
         catch (JsonException error) { throw Invalid(error.Path ?? "$", error.Message, error); }
@@ -111,28 +124,15 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
     {
         var id = new CrfContentId(pack.Manifest.Id, quest.Id);
         var npcId = Reference(pack, quest.NpcId, "quest.npcId");
-        var npc = catalogue[npcId.Pack].Placements.SelectMany(p => p.Npcs).SingleOrDefault(n => n.CrfInput?.Action.Npc == npcId);
-        if (npc?.CrfInput is not { } input || NPCConfig.Get(data, npc.NpcId) is not { } template)
-            throw Invalid("quest.npcId", $"'{quest.NpcId}' does not name an NPC in pack '{npcId.Pack}'");
-        var spawn = Reference(pack, quest.Objective.SpawnId, "quest.objective.spawnId");
-        if (!catalogue[spawn.Pack].Placements.Any(p => p.Scene == npc.SceneEntry && p.Spawns.Any(s => s.CrfOwner == spawn)))
-            throw Invalid("quest.objective.spawnId", $"'{quest.Objective.SpawnId}' does not name a spawn in pack '{spawn.Pack}' in the quest NPC's public scene");
-        if (quest.Objective.KillCount is < 1 or > 1000)
-            throw Invalid("quest.objective.killCount", "expected 1 to 1000 kills");
-        if (string.IsNullOrWhiteSpace(quest.Briefing) || quest.Briefing.Length > 1000
-            || quest.Briefing.Any(c => char.IsControl(c) && c != '\n'))
-            throw Invalid("quest.briefing", "expected 1 to 1000 characters of text");
-        if (quest.Reward.ItemId is <= 0 or ItemId.BaseExp or ItemId.JobExp || ItemConfig.Get(data, quest.Reward.ItemId) == null)
-            throw Invalid("quest.reward.itemId", "expected a catalogue item or currency");
-        if (quest.Reward.Count is < 1 or > 1000)
-            throw Invalid("quest.reward.count", "expected a positive reward count of at most 1000");
+        var (npc, template, input) = QuestNpc(npcId, catalogue, "quest.npcId");
+        var spawn = QuestSpawn(pack, quest.Objective.SpawnId, catalogue, npc.SceneEntry, "quest.objective.spawnId");
+        CheckKillCount(quest.Objective.KillCount, "quest.objective.killCount");
+        CheckBriefingAndReward(quest.Briefing, quest.Reward, "quest");
         var adapter = quest.Presentation;
-        if (adapter.AcceptInteractionId == input.InteractionId || adapter.TurnInInteractionId == input.InteractionId
-            || adapter.AcceptInteractionId == adapter.TurnInInteractionId || !ValidInteraction(template, adapter.AcceptInteractionId)
-            || !ValidInteraction(template, adapter.TurnInInteractionId))
-            throw Invalid("quest.presentation", "expected distinct non-travel NPCInteractConfig actions listed on the quest NPC template");
-        return new CrfQuestDefinition(id, npcId, quest.Briefing, spawn, quest.Objective.KillCount, quest.Reward.ItemId,
-            quest.Reward.Count, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId);
+        CheckQuestActions(template, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId, "quest.presentation");
+        return new CrfQuestDefinition(id, npcId, quest.Briefing, [new(LegacyObjectiveId, spawn, quest.Objective.KillCount)],
+            quest.Reward.ItemId, quest.Reward.Count, input.InteractionId, adapter.AcceptInteractionId, adapter.TurnInInteractionId,
+            1, [], Repeatable: false, Legacy: true);
     }
 
     private bool ValidInteraction(NPCConfig template, int id) => id > 0 && !SceneService.IsTravelInteraction(id)
@@ -204,8 +204,10 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         new($"CRF content pack '{_file}' at {key}: {reason}", inner);
 
     private record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Quest? Quest = null);
-    private sealed record VersionTwo(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
+    private record VersionTwo(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
         Quest? Quest = null) : Manifest(SchemaVersion, Id, Npcs, Spawns, Quest);
+    private sealed record VersionThree(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
+        AuthoredQuest?[] Quests) : VersionTwo(SchemaVersion, Id, Npcs, Spawns, Dependencies);
     private sealed record Dependency(string Id, int SchemaVersion);
     private sealed record Pack(CrfPackLoader Loader, Manifest Manifest, CrfPlacement[] Placements);
     private sealed record Npc(string Id, string Name, long Scene, Position Position, string Action, NpcPresentation Presentation);

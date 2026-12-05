@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+repo=$(git rev-parse --show-toplevel)
+mvp=4c12caeb79033153051c126c67397426c0db1794
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/crf-mvp-upgrade.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export RO3EMU_NO_CLIENT_DATA=1
+export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+
+git clone --quiet --shared --no-checkout -- "$repo" "$scratch/mvp"
+git -C "$scratch/mvp" checkout --quiet --detach "$mvp"
+test "$(git -C "$scratch/mvp" rev-parse HEAD)" = "$mvp"
+cd "$scratch/mvp"
+dotnet build tests/Ro3Emu.Tests -c Release
+server=src/Ro3Emu.Server/bin/Release/net10.0/Ro3Emu.Server.dll
+sha256sum "$server" | tee "$scratch/mvp-server.sha256"
+cp "$repo/scripts/crf/fixtures/GenerateMvpQuestState.cs" tests/Ro3Emu.Tests/
+dotnet build tests/Ro3Emu.Tests -c Release --no-restore --no-dependencies
+sha256sum --check "$scratch/mvp-server.sha256"
+cmp "$server" tests/Ro3Emu.Tests/bin/Release/net10.0/Ro3Emu.Server.dll
+mkdir "$scratch/state"
+RO3EMU_CRF_MVP_OUTPUT="$scratch/state" dotnet test tests/Ro3Emu.Tests -c Release --no-build \
+    --filter 'FullyQualifiedName~GenerateMvpQuestState'
+
+cd "$repo"
+RO3EMU_CRF_MVP_INPUT="$scratch/state" dotnet test tests/Ro3Emu.Tests -c Release \
+    --filter 'FullyQualifiedName~GeneralizedQuestsUpgradeOriginalMvpProgressAndReceipts'

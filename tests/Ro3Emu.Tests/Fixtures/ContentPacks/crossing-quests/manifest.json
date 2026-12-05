@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 3,
+  "id": "crossing-quests",
+  "dependencies": [{ "id": "trail-crossing", "schemaVersion": 1 }],
+  "npcs": [
+    {
+      "id": "trail-guide", "name": "Crossing Surveyor", "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 10, "face": 90 },
+      "action": "ask-about-trail", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [
+    {
+      "id": "survey", "npcId": "trail-guide",
+      "briefing": "Survey the crossing and clear its patrols.",
+      "objectives": [
+        { "id": "scout", "type": "kill", "spawnId": "trail-crossing/trail-patrol", "killCount": 1 },
+        { "id": "secure", "type": "kill", "spawnId": "trail-crossing/trail-patrol", "killCount": 2 }
+      ],
+      "reward": { "itemId": 3990003, "count": 2 },
+      "presentation": { "briefInteractionId": 9832, "acceptInteractionId": 9833, "turnInInteractionId": 9834 }
+    }
+  ]
+}

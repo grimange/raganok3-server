@@ -19,23 +19,11 @@ public sealed partial class SceneService
         if (action != null) LogCrfAction(log, action.Npc.Pack, action.Npc.Id, action.Action);
         if (result == 0 && quests != null && command is { } questCommand)
         {
-            var reply = await quests.ExecuteAsync(session, questCommand);
+            var reply = await quests.ExecuteAsync(session, questCommand, request.Timestamp);
             result = reply.Result;
-            if (result == 0) await SendCrfQuestNoticeAsync(session, reply);
+            if (result == 0) await session.SendGameAsync(MsgId.BroadcastNotify, new BroadCastNotify { Content = reply.Notice ?? "" });
         }
         await session.SendGameAsync(NpcInteraction, new NpcInteractionRsp { Result = result, Req = request });
-    }
-
-    private static Task SendCrfQuestNoticeAsync(GameSession session, CrfQuestReply reply)
-    {
-        string? status = reply.Progress switch
-        {
-            { Completed: true } => "Quest completed.",
-            { } progress => FormattableString.Invariant($"Quest progress {progress.Kills}/{reply.KillCount}."),
-            _ => null
-        };
-        string text = reply.Briefing == null ? status ?? "" : status == null ? reply.Briefing : reply.Briefing + "\n" + status;
-        return session.SendGameAsync(MsgId.BroadcastNotify, new BroadCastNotify { Content = text });
     }
 
     // CRF action resolution validates the client adapter before dispatching the authored action.

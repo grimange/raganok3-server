@@ -81,16 +81,47 @@ public static partial class EconomySnapshotReader
         private static void ValidateCrfQuestProgress(JsonElement root)
         {
             var quests = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var quest in root.EnumerateObject())
+            foreach (var quest in Properties(root))
             {
                 if (!quests.Add(quest.Name)) throw new JsonException("Duplicate CRF quest.");
-                Fields(quest.Value, "Kills Completed");
-                if (!quest.Value.TryGetProperty("Kills", out var kills) || kills.ValueKind != JsonValueKind.Number
-                    || !kills.TryGetInt32(out int count) || count < 0
-                    || !quest.Value.TryGetProperty("Completed", out var completed)
+                Fields(quest.Value, "Kills Completed Attempt Repeatable Objectives");
+                int count = ReadQuestKills(quest.Value);
+                if (!quest.Value.TryGetProperty("Completed", out var completed)
                     || completed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw new JsonException("Invalid CRF quest progress.");
+                bool hasAttempt = quest.Value.TryGetProperty("Attempt", out var attempt);
+                bool hasObjectives = quest.Value.TryGetProperty("Objectives", out var objectives);
+                bool hasRepeatable = quest.Value.TryGetProperty("Repeatable", out var repeatable);
+                if (!hasAttempt && !hasObjectives && !hasRepeatable) continue;
+                if (count != 0 || !hasAttempt || !hasObjectives || attempt.ValueKind != JsonValueKind.Number
+                    || !attempt.TryGetInt64(out long number) || number < 1
+                    || (hasRepeatable && repeatable.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                    throw new JsonException("Invalid CRF quest attempt.");
+                ValidateCrfObjectives(objectives);
             }
+        }
+
+        private static int ReadQuestKills(JsonElement progress)
+        {
+            if (!progress.TryGetProperty("Kills", out var kills) || kills.ValueKind != JsonValueKind.Number
+                || !kills.TryGetInt32(out int count) || count < 0)
+                throw new JsonException("Invalid CRF quest kill count.");
+            return count;
+        }
+
+        private static void ValidateCrfObjectives(JsonElement objectives)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var objective in Properties(objectives))
+            {
+                if (!ids.Add(objective.Name)) throw new JsonException("Duplicate CRF quest objective.");
+                Fields(objective.Value, "Target Kills");
+                _ = ReadQuestKills(objective.Value);
+                if (!objective.Value.TryGetProperty("Target", out var target) || target.ValueKind != JsonValueKind.String
+                    || string.IsNullOrEmpty(target.GetString()))
+                    throw new JsonException("Invalid CRF quest objective target.");
+            }
+            if (ids.Count == 0) throw new JsonException("Empty CRF quest objectives.");
         }
     }
 }

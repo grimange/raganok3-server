@@ -108,7 +108,9 @@ public static partial class EconomySnapshotReader
     // the marker).
     // Treasure hunt: role.activity_runtime AdventureTreasureCursor PendingMonsterScene/X/Y/Z name the map and place a pending
     // monster was dug up at, where one lost to a restart comes back (#782). A position, no balance and no asset.
-    public const string ExpectedFormatManifestHash = "8F60EBD99A7C9769CF969C358ABF6FCDCC61E0657F8536BD633F47B8817AEC4E";
+    // CRF quests: the role book holds objective identities and counters, an attempt number and completion markers.
+    // The counters carry no balance. The same crf-quest-turn-in receipt that saves completion awards the goods.
+    public const string ExpectedFormatManifestHash = "9A9548E645799835FA532E2BC2B126A24E8887124F33EF0DE87E410C56565963";
     public static string FormatManifestHash => State.FormatManifestHash;
 
     private sealed partial class State

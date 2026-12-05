@@ -4,6 +4,7 @@ using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.LoadTest;
 using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Content;
 using Ro3Emu.Server.Economy;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Maps;
@@ -151,7 +152,7 @@ public sealed partial class StoryOptionalSandboxTests
     }
 
     private static WorldNpc QuestNpc(TestServer host) =>
-        Assert.Single(host.Service<WorldData>().Map(Field)!.Npcs, n => n.CrfInput != null);
+        Assert.Single(PackField(host).Npcs, n => n.CrfInput?.Action.Npc == new CrfContentId(Trail, "trail-guide"));
 
     private static NpcInteractionReq QuestRequest(TestServer host, int interaction) =>
         new() { NpcUid = QuestNpc(host).Uid, InteractionId = interaction, SceneConfigId = Field };

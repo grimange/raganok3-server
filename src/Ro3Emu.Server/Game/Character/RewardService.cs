@@ -2,6 +2,7 @@ using System.Text.Json;
 using Google.Protobuf;
 using Romsg;
 using Ro3Emu.Server.Accounts;
+using Ro3Emu.Server.Content;
 using Ro3Emu.Server.Data;
 using Ro3Emu.Server.Data.Config;
 using Ro3Emu.Server.Maps;
@@ -81,6 +82,7 @@ public sealed class RewardService
         internal MonsterUnit? Monster; // the kill the shares come from
         internal bool SharesPosted;
         internal bool Published;
+        internal Dictionary<CrfContentId, long>? QuestAttempts;
         /// <summary>The bag items the committed kill created (auto-decomposed ones are gone).</summary>
         internal List<InvItem> Granted = [];
     }
@@ -139,7 +141,9 @@ public sealed class RewardService
                 if (fieldAutoBattle) outcome.Note = ExplorationNotes?.Choose(player);
                 _outcomes.Add(monster, outcome);
             }
-            byte[]? questCredit = CrfQuests == null ? null : await CrfQuests.StageKillAsync(player, monster);
+            byte[]? questCredit = null;
+            if (CrfQuests is { } quests)
+                (questCredit, outcome.QuestAttempts) = await quests.StageKillAsync(player, monster, outcome.QuestAttempts);
             _character.StageKillTaskObligations?.Invoke(player, monster, settlement);
             // A retry re-stages: the later stage is undone first, so the AFK reset never restores a stale wrapper.
             settlement.ResetHuntStage?.Invoke();
