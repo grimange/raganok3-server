@@ -11,7 +11,7 @@
 | 2 | Reconstructed client transformation |
 | 3 | RPG gameplay experiments |
 
-Operator acceptance of CRF-7 completes the SCE MVP in Phase 1A. Phase 1 concludes with integrated server qualification in Phase 1D. Detailed post-MVP roadmap planning will use evidence from the implemented and qualified MVP.
+Operator acceptance of CRF-7 closed Phase 1A at the immutable SCE MVP baseline `4c12caeb79033153051c126c67397426c0db1794`, independently qualified across M1–M6. The Phase 1B roadmap expands that baseline. Phase 1 concludes with SCE v1.0 qualification in Phase 1D. [Accepted MVP revision](https://github.com/grimange/raganok3-server/commit/4c12caeb79033153051c126c67397426c0db1794) · [SCE Alpha roadmap](sce-alpha.md)
 
 ## Phase 1 assessment
 
@@ -81,7 +81,7 @@ One original solo quest in a known outdoor area, exercised by a fresh non-GM rol
 
 Use the existing `SyntheticHost` or protocol harness and invented fixture data. Add the minimum invented original task definitions needed for the standard-profile comparison if using synthetic data. Export-backed tests supply extra coverage. Keep client exports and logs outside version control. [Testing guide](../guide/testing.md)
 
-## Dependency-ordered roadmap
+## Phase 1A dependency-ordered roadmap
 
 | Kaneo | Depends on | Work and exit evidence |
 | --- | --- | --- |
@@ -90,10 +90,9 @@ Use the existing `SyntheticHost` or protocol harness and invented fixture data. 
 | CRF-3 | CRF-1 | Establish the local runtime prerequisites as needed. Introduce the opt-in realm profile, original story suppression, safe task/guide sync and the essential capability allowlist. Deliver M1 on separate sandbox and standard DBs. |
 | CRF-4 | CRF-3 | Load and validate the first pack and integrate one NPC and one bounded spawn group through the existing world lifecycle. Deliver M2 actor/input evidence and the placement and validation portions of M4. [Pack format and activation](crf-content-packs.md) |
 | CRF-5 | CRF-4 | Connect the NPC and durable kill settlement to one quest, authored text at the service boundary and a once-only direct reward. Deliver M2 text evidence, M3, the remainder of M4 and M5. |
-| CRF-7 | CRF-5 | Qualify the Phase 1A SCE MVP on a clean desktop DB through the protocol harness. Attach M1–M6 evidence and submit for independent QA and operator acceptance. Carry client observations forward to Phase 2. |
-| CRF-6 | CRF-7 | Optional stock-shop bridge after the engine MVP. Use a known commodity and enforce access on the purchase route. Prove charge and grant consistency and refusal behavior server-side. Qualify displayed price, currency and controls in Phase 2 if selected. |
-| CRF-8 | CRF-7 | Add one opt-in timed world encounter using the game calendar, normal spawn lifecycle and a bounded reward. Show start, teardown and one payout on the desktop server under a test clock. |
-| CRF-9 | CRF-7 | Add one private two-wave encounter using a known scene and existing room/settlement path. Show valid entry, invalid-entry refusal, isolation, one clear/reward and return over normal server routes. Qualify the player-visible entry and return in Phase 2 if selected. |
+| CRF-7 | CRF-5 | Independently qualified the SCE MVP across M1–M6 on a clean desktop DB through normal protocol routes. Operator acceptance and the evidence are recorded in Kaneo. Client observations carry forward to Phase 2. |
+
+The Alpha roadmap incorporates CRF-6, CRF-8 and CRF-9 as the merchant, timed encounter and private dungeon slices. Its implementation sequence begins after operator acceptance of CRF-11. [Alpha backlog and qualification](sce-alpha.md#dependency-ordered-backlog)
 
 Kaneo owns workflow status. The planner records scope and dependency links, the authorized worker submits the artifact and evidence to **For QA Review**, an independent reviewer records the verdict in **QA Reviewed**, and the operator explicitly moves an approved item to **Accepted**. The future tickets are backlog proposals pending operator authorization. This assessment authorizes no implementation or deployment.
 
