@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 4,
+  "id": "trail-dialogue",
+  "dependencies": [{ "id": "trail-crossing", "schemaVersion": 1 }],
+  "npcs": [
+    {
+      "id": "marshal", "name": "Crossing Marshal", "scene": 10112,
+      "position": { "x": 11, "y": 0, "z": 10 },
+      "action": "speak", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [
+    {
+      "id": "marshal-patrol", "npcId": "marshal", "briefing": "Clear one patrol for the marshal.",
+      "objectives": [{ "id": "patrol", "type": "kill", "spawnId": "trail-crossing/trail-patrol", "killCount": 1 }],
+      "prerequisites": { "minimumLevel": 2, "completedQuests": [] },
+      "reward": { "itemId": 3990003, "count": 3 },
+      "presentation": { "briefInteractionId": 9832, "acceptInteractionId": 9833, "turnInInteractionId": 9834 }
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "crossing-duty", "npcId": "marshal",
+      "entries": [
+        { "node": "finished", "when": [{ "questId": "marshal-patrol", "state": "completed" }] },
+        { "node": "ready", "when": [{ "questId": "marshal-patrol", "state": "ready" }] },
+        { "node": "on-patrol", "when": [{ "questId": "marshal-patrol", "state": "active" }] },
+        { "node": "recruiting", "when": [{ "questId": "marshal-patrol", "state": "available" }] },
+        { "node": "training", "when": [] }
+      ],
+      "nodes": [
+        { "id": "training", "text": "Come back at level two.", "choices": [] },
+        {
+          "id": "recruiting", "text": "Can you take the crossing patrol?",
+          "choices": [
+            {
+              "id": "take-patrol", "text": "I will patrol.", "next": "on-patrol",
+              "interactionId": 9833, "when": [{ "minimumLevel": 2 }],
+              "action": { "type": "acceptQuest", "questId": "marshal-patrol" }
+            }
+          ]
+        },
+        {
+          "id": "on-patrol", "text": "Clear one patrol at the crossing.",
+          "choices": [
+            { "id": "ask-directions", "text": "Where should I look?", "next": "directions", "interactionId": 9835, "when": [] }
+          ]
+        },
+        { "id": "directions", "text": "Search just north of the crossing.", "choices": [] },
+        {
+          "id": "ready", "text": "The crossing is clear. I can sign your report.",
+          "choices": [
+            {
+              "id": "report-patrol", "text": "Submit my patrol report.", "next": "finished",
+              "interactionId": 9834, "when": [],
+              "action": { "type": "turnInQuest", "questId": "marshal-patrol" }
+            }
+          ]
+        },
+        { "id": "finished", "text": "Thank you. Your patrol has been recorded.", "choices": [] }
+      ]
+    }
+  ]
+}

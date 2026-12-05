@@ -32,6 +32,7 @@ internal static class SandboxComposition
         services.AddSingleton<StealthEffects>();
         services.AddSingleton<RewardService>();
         services.AddSingleton<CrfQuestService>();
+        services.AddSingleton<CrfActionService>();
         services.AddSingleton<SeasonService>();
         services.AddSingleton<TestingSwitches>();
         services.AddSingleton<ActivityClock>();
@@ -71,6 +72,7 @@ internal static class SandboxComposition
         var quests = services.GetRequiredService<CrfQuestService>();
         services.GetRequiredService<RewardService>().CrfQuests = quests;
         services.GetRequiredService<SceneService>().CrfQuests = quests;
+        services.GetRequiredService<SceneService>().CrfActions = services.GetRequiredService<CrfActionService>();
         CombatComposition.WireCombat(app);
         services.GetRequiredService<WorldCoreService>().WireWorldHooks(
             services.GetRequiredService<MonsterService>(), services.GetRequiredService<ChatService>());

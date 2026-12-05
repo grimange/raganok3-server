@@ -58,24 +58,31 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
         try
         {
             var book = await ReadAsync(role.Id);
-            var progress = book.GetValueOrDefault(quest.Id.Qualified);
-            if (progress != null && !Matches(quest, progress)) return new(ErrorCodes.TaskRequirements);
-            bool eligible = Eligible(quest, stats.Level, book);
-            return action.Command switch
-            {
-                CrfQuestCommand.Brief => Reply(session, quest, progress, eligible, brief: true),
-                CrfQuestCommand.Accept => await AcceptAsync(session, role.Id, book, quest, progress, attempt, eligible),
-                CrfQuestCommand.TurnIn => await TurnInAsync(session, role.Id, book, quest, progress, attempt, eligible),
-                CrfQuestCommand.Objective when action.Objective is { } objective =>
-                    await AdvanceNpcObjectiveAsync(session, role.Id, book, quest, objective, progress, attempt, eligible),
-                _ => new(ErrorCodes.NpcParameter)
-            };
+            return await ExecuteOwnedAsync(session, role.Id, stats.Level, book, action, attempt);
         }
         catch (Exception error) when (IsQuestWriteFailure(error))
         {
             LogWriteFailure(log, action.Command, role.Id, error);
             return new(ErrorCodes.Unknown);
         }
+    }
+
+    internal async Task<CrfQuestReply> ExecuteOwnedAsync(GameSession session, long role, int level,
+        Dictionary<string, CrfQuestProgress> book, CrfQuestAction action, long attempt)
+    {
+        var quest = action.Quest;
+        var progress = book.GetValueOrDefault(quest.Id.Qualified);
+        if (progress != null && !Matches(quest, progress)) return new(ErrorCodes.TaskRequirements);
+        bool eligible = Eligible(quest, level, book);
+        return action.Command switch
+        {
+            CrfQuestCommand.Brief => Reply(session, quest, progress, eligible, brief: true),
+            CrfQuestCommand.Accept => await AcceptAsync(session, role, book, quest, progress, attempt, eligible),
+            CrfQuestCommand.TurnIn => await TurnInAsync(session, role, book, quest, progress, attempt, eligible),
+            CrfQuestCommand.Objective when action.Objective is { } objective =>
+                await AdvanceNpcObjectiveAsync(session, role, book, quest, objective, progress, attempt, eligible),
+            _ => new(ErrorCodes.NpcParameter)
+        };
     }
 
     private async Task<CrfQuestReply> AcceptAsync(GameSession session, long role, Dictionary<string, CrfQuestProgress> book,
@@ -104,7 +111,7 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
     {
         if (progress == null || !quest.Legacy && attempt != progress.Attempt) return new(ErrorCodes.TaskRequirements);
         if (progress.Completed) return Reply(session, quest, progress, eligible);
-        if (!eligible || !quest.Objectives.All(o => ProgressCount(session, progress, o) >= o.Count)) return new(ErrorCodes.TaskRequirements);
+        if (!eligible || !ObjectivesMet(session, quest, progress)) return new(ErrorCodes.TaskRequirements);
 
         foreach (var collect in quest.Objectives.OfType<CrfCollectObjective>()) SetCount(progress, collect, collect.Count);
         progress = progress with { Completed = true };
@@ -124,7 +131,13 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
     private bool Eligible(CrfQuestDefinition quest, int level, Dictionary<string, CrfQuestProgress> book) =>
         level >= quest.MinimumLevel && quest.Requires.All(id =>
             _byId.TryGetValue(id, out var prerequisite) && book.GetValueOrDefault(id.Qualified) is { } progress
-            && Matches(prerequisite, progress) && (progress.Completed || prerequisite.Repeatable && progress.Attempt > 1));
+            && Matches(prerequisite, progress) && HasCompleted(prerequisite, progress));
+
+    private static bool HasCompleted(CrfQuestDefinition quest, CrfQuestProgress progress) =>
+        progress.Completed || quest.Repeatable && progress.Attempt > 1;
+
+    private bool ObjectivesMet(GameSession session, CrfQuestDefinition quest, CrfQuestProgress progress) =>
+        quest.Objectives.All(o => ProgressCount(session, progress, o) >= o.Count);
 
     private static bool Matches(CrfQuestDefinition quest, CrfQuestProgress progress) =>
         quest.StateShape.Incompatibility(progress) == null;
@@ -179,7 +192,7 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
         return new(0, string.Join('\n', lines));
     }
 
-    private async Task<Dictionary<string, CrfQuestProgress>> ReadAsync(long role) =>
+    internal async Task<Dictionary<string, CrfQuestProgress>> ReadAsync(long role) =>
         await roles.ReadCrfQuestsAsync(role) is { } bytes
             ? CrfQuestProgress.ReadBook(bytes) : [];
 
@@ -193,7 +206,7 @@ internal sealed partial class CrfQuestService(RoleStore roles, CharacterService 
         await roles.CommitAsync(tx, label);
     }
 
-    private static bool IsQuestWriteFailure(Exception error) =>
+    internal static bool IsQuestWriteFailure(Exception error) =>
         error is IOException or SqliteException or DbQueueFullException or JsonException;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "CRF quest {Command} failed for role {Role}")]

@@ -115,10 +115,11 @@ internal sealed partial class CrfPackLoader
             throw Invalid(key, "expected distinct non-travel NPCInteractConfig actions listed on the quest NPC template");
     }
 
-    private static CrfQuestDefinition[] LoadQuests(List<Pack> ordered, Dictionary<string, Pack> catalogue)
+    private static (CrfQuestDefinition[] Quests, Dictionary<(CrfContentId, int), CrfQuestAction> Inputs) LoadQuests(
+        List<Pack> ordered, Dictionary<string, Pack> catalogue)
     {
         Dictionary<CrfContentId, LoadedQuest> quests = [];
-        Dictionary<(CrfContentId, int), CrfContentId> actions = [];
+        Dictionary<(CrfContentId, int), CrfQuestAction> actions = [];
         foreach (var pack in ordered)
         {
             if (pack.Manifest.Quest is { } legacy) Add(pack.Loader.LoadQuest(pack, legacy, catalogue), pack.Loader, "quest");
@@ -131,21 +132,28 @@ internal sealed partial class CrfPackLoader
             }
         }
         ValidateQuestGraph(quests);
-        return [.. quests.Values.Select(q => q.Definition)];
+        return ([.. quests.Values.Select(q => q.Definition)], actions);
 
         void Add(CrfQuestDefinition quest, CrfPackLoader loader, string key)
         {
-            int[] interactions = [quest.BriefInteractionId, quest.AcceptInteractionId, quest.TurnInInteractionId];
-            foreach (int interaction in interactions)
-                if (!actions.TryAdd((quest.Npc, interaction), quest.Id))
-                    throw loader.Invalid(key + ".presentation", $"NPC '{quest.Npc.Qualified}' interaction {interaction} is already bound to '{actions[(quest.Npc, interaction)].Qualified}'");
+            AddInput(quest.BriefInteractionId, CrfQuestCommand.Brief);
+            AddInput(quest.AcceptInteractionId, CrfQuestCommand.Accept);
+            AddInput(quest.TurnInInteractionId, CrfQuestCommand.TurnIn);
             foreach (var objective in quest.Objectives.OfType<CrfNpcObjective>())
             {
                 var binding = (objective.Input.Action.Npc, objective.Input.InteractionId);
-                if (!actions.TryAdd(binding, quest.Id))
-                    throw loader.Invalid(key + ".objectives", $"objective '{objective.Id}' NPC action is already bound to '{actions[binding].Qualified}'");
+                if (!actions.TryAdd(binding, new(quest, CrfQuestCommand.Objective, objective)))
+                    throw loader.Invalid(key + ".objectives", $"objective '{objective.Id}' NPC action is already bound to '{actions[binding].Quest.Id.Qualified}'");
             }
             quests.Add(quest.Id, new LoadedQuest(quest, loader, key));
+
+            void AddInput(int interaction, CrfQuestCommand command)
+            {
+                var binding = (quest.Npc, interaction);
+                if (!actions.TryAdd(binding, new(quest, command)))
+                    throw loader.Invalid(key + ".presentation",
+                        $"NPC '{quest.Npc.Qualified}' interaction {interaction} is already bound to '{actions[binding].Quest.Id.Qualified}'");
+            }
         }
     }
 

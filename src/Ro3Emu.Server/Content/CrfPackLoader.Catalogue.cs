@@ -21,11 +21,12 @@ internal sealed partial class CrfPackLoader
         }
 
         var ordered = OrderPacks(packs);
-        ValidateCatalogueLimits(ordered, world);
-        var quests = LoadQuests(ordered, packs);
+        var (quests, questInputs) = LoadQuests(ordered, packs);
+        var dialogues = LoadDialogues(ordered, new DialogueReferences(packs, quests.ToDictionary(q => q.Id), questInputs));
+        ValidateCatalogueLimits(ordered, world, dialogues);
         CrfPlacement[] placements = [.. ordered.SelectMany(p => p.Placements).GroupBy(p => p.Scene).OrderBy(g => g.Key)
             .Select(g => new CrfPlacement(g.Key, [.. g.SelectMany(p => p.Npcs)], [.. g.SelectMany(p => p.Spawns)]))];
-        return new CrfCatalogue(placements, quests);
+        return new CrfCatalogue(placements, quests, dialogues);
     }
 
     private static List<Pack> OrderPacks(Dictionary<string, Pack> packs)
@@ -83,9 +84,10 @@ internal sealed partial class CrfPackLoader
         return new CrfContentId(pack, id);
     }
 
-    private static void ValidateCatalogueLimits(List<Pack> ordered, WorldData world)
+    private static void ValidateCatalogueLimits(List<Pack> ordered, WorldData world, CrfDialogue[] dialogues)
     {
-        int population = 0, entries = 0;
+        int population = 0, entries = dialogues.Sum(dialogue => 1 + dialogue.Entries.Length
+            + dialogue.Nodes.Values.Sum(node => 1 + node.Choices.Length));
         Dictionary<long, int> actorsPerScene = [];
         foreach (var pack in ordered)
         {
@@ -104,7 +106,7 @@ internal sealed partial class CrfPackLoader
                 population += placement.Spawns.Sum(g => g.Total);
             }
             if (entries > MaxCatalogueEntries)
-                throw pack.Loader.Invalid("npcs/spawns/quest", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
+                throw pack.Loader.Invalid("npcs/spawns/quest/dialogues", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
             if (population > MaxCataloguePopulation)
                 throw pack.Loader.Invalid("spawns", $"selected catalogue population exceeds {MaxCataloguePopulation} before public-line replication");
         }

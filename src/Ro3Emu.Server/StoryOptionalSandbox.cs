@@ -143,7 +143,7 @@ internal static class StoryOptionalSandbox
 
 internal sealed class StoryOptionalPreload(
     IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills,
-    CrfQuestService quests, AccountStore accounts) : IHostedService
+    CrfQuestService quests, CrfActionService actions, AccountStore accounts) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -165,6 +165,7 @@ internal sealed class StoryOptionalPreload(
                     [.. catalogue.Quests.Select(quest => (quest.Id.Qualified, quest.Source, quest.StateShape))]));
             world.RegisterCrfCatalogue(catalogue.Placements);
             quests.Publish(catalogue.Quests);
+            actions.Publish(catalogue.Dialogues);
         }
     }
 

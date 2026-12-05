@@ -73,9 +73,41 @@ Use a local or qualified `npcId` and the referenced actor's authored `action` st
 
 The [Waystation manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/waystation/manifest.json) combines all five types in a repeatable quest and adds a chained quest that can be active during the next attempt. Select it with the [Trail Crossing hunt](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-quest/manifest.json) against the invented test catalogue. Its objective array is a complete authoring example.
 
+## Manifest version 4
+
+Version 4 adds the required `dialogues` array and keeps the version 3 quest format. Use empty `quests`, `npcs` and `spawns` arrays for a dialogue-only pack that references actors and quests from selected, declared dependencies. Use `dialogues: []` for a pack without dialogue. A dialogue has a stable `id`, a local or qualified `npcId`, ordered `entries` and named `nodes`. Each actor can open one dialogue through its default interaction.
+
+| Field | Meaning |
+| --- | --- |
+| `entries[].node`, `when` | Choose the first entry whose conditions all hold. Supply 1–8 entries and end with the unconditional entry `"when": []`. |
+| `nodes[].id`, `text`, `choices` | Supply 1–16 nodes with local IDs, single-line text of up to 1,000 characters, and up to eight choices per node. Use `"choices": []` for an end node. |
+| `choices[].id`, `text`, `next`, `when` | Use a stable ID unique in the dialogue, a single-line label of up to 160 characters, a destination node in the same dialogue, and an array of conditions that must all hold. |
+| `choices[].interactionId` | Use a distinct non-travel interaction listed on the actor's compatibility template. The actor's default interaction opens the dialogue. |
+| `choices[].action` | Omit for navigation. Use `{"type":"acceptQuest","questId":"marshal-patrol"}` or `turnInQuest` to invoke the corresponding quest command. The choice must use that quest's registered accept or turn-in interaction on its issuing NPC. |
+
+Both entries and choices accept up to eight conditions. Quest conditions use local IDs or qualified `pack-id/quest-id` references to a declared direct dependency. The author controls precedence when conditions overlap. For example, put `ready` before `active` to show a turn-in prompt when the objectives are met.
+
+| Condition | Server evaluation |
+| --- | --- |
+| `{"minimumLevel":2}` | The character's current level meets the threshold. The value must exist in `BaseLvConfig`. |
+| `{"questId":"marshal-patrol","state":"available"}` | The character meets the quest's level and completed-quest prerequisites and can begin a new attempt. |
+| `state: "active"` | The character has an unfinished attempt, including an attempt whose objectives are met. |
+| `state: "ready"` | The attempt is active, the character meets its prerequisites and all objectives are currently satisfied, including eligible bag holdings for collect objectives. |
+| `state: "completed"` | The character has a recorded completion. For a repeatable quest, this includes a previous completion while a newer attempt is active. |
+
+The Crossing Marshal starts with a level gate. At level 2 the marshal offers the patrol. An active patrol adds the option to ask directions. A credited kill changes the opening to a report prompt, and turn-in rewards three items and changes the opening to a completed greeting. The manifest includes the NPC, quest, five conditional openings and a navigation branch. [Crossing Marshal authoring example](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-dialogue/manifest.json)
+
+### Dialogue action contract
+
+The server's CRF action service is called on the game loop with an authenticated, attached `GameSession` and the role reservation. The service derives the actor's role ID, runtime map and scene generation from that session. A request names the live NPC UID to open dialogue, or adds a stable choice ID and opaque offer token to select a choice. The result reports `Refused` with an `ErrorCodes` value, `Observed` for a read or navigation, or `Committed` for a successful quest mutation. A dialogue result includes the dialogue ID, node ID, text, and permitted choices with their action kinds and any qualified quest IDs.
+
+The service binds one current offer to the role attachment, runtime line, scene generation and NPC. Reopening or making a successful selection replaces the offer. On selection it rechecks the interaction scope, opening branch, choice conditions and quest attempt against current authoritative state. If eligibility changed, open the dialogue again for the current choices. Navigation has no durable effect. Acceptance uses the existing quest writer. Turn-in uses the existing atomic completion, reward and receipt settlement. A failed write allows a retry while the offer and eligibility still match. A lost reply or restart leaves committed rewards and quest state available on the next opening. Dialogue adds no persistent role state or receipt fields. Unbound quest inputs keep their existing handling.
+
+The desktop protocol adapter maps the default interaction on `NpcInteractionReq` (32700) to an opening. On success, the interacting player receives a 83270 notice whose first line is node text. If there are choices, the second line is `Offer <token>.` and the remaining lines are `<choice-id> [<interaction-id>]: <label>`. To choose, send 32700 with the same live actor UID, the offered interaction ID and the decimal token in the signed 64-bit `Timestamp` field. This use of `Timestamp` applies to dialogue-bound choices. The typed action service takes the stable choice ID directly and is independent of the notice format. Native client dialogue presentation remains deferred.
+
 ## Catalogue validation and limits
 
-All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total NPC, spawn group, quest and v3 objective entries, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 pack can define up to 64 quests. Manifest errors report the file and field or JSON path.
+All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, v3 and v4 objectives, dialogues, entries, nodes and choices, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 or v4 pack can define up to 64 quests. Each v4 pack can define up to 64 dialogues. Manifest errors report the file and field or JSON path.
 
 ## Runtime ownership
 
@@ -111,7 +143,7 @@ Before publishing the catalogue or opening listeners, the host checks each selec
 
 The host refuses activation if this shape changes, including a change to an objective's type. It reports the manifest, quest and reason while preserving progress, completions, receipts and previously registered definitions. Use a new quest ID for an incompatible edit. Leave the older definition selected if players still need to finish it. Removing a quest leaves its stored progress and definition dormant. Reactivating the same ID requires the earlier shape. A prerequisite can use a completion only while its quest is selected and the stored progress is compatible. For repeatable quests that includes a completed earlier attempt while the next attempt is in progress.
 
-Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format and can move between those manifest versions when the qualified target stays the same and all pack dependencies still resolve. Moving between that format and v3 requires a new quest ID.
+Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format. V3 and v4 share the same quest state format. A quest can move between versions that share its format when its stable shape and dependencies still resolve. Moving between the two state formats requires a new quest ID.
 
 For the first startup with this check, use the last active manifests before editing or retiring their quests. The host can check the attempt format, repeatability and objective targets recorded by existing v3 progress. Legacy MVP and v1/v2 records contain only a count and completion flag for their hunt, so the first successful activation records the qualified target from the supplied manifest. The check leaves those role books and receipts in their original format.
 
@@ -131,6 +163,8 @@ Use `--filter 'FullyQualifiedName~QuestCompatibility'` to run the compatibility 
 Use the same environment with `--filter 'FullyQualifiedName~GeneralizedQuests|FullyQualifiedName~GeneralizedCatalogue'` for concurrent quest, chain, repeat, catalogue and settlement tests.
 
 For the Waystation routes, item accounting, rollback, reconnect, repeat attempts and authored revisions, use `--filter 'FullyQualifiedName~MixedObjectivesUseOwnedRoutes|FullyQualifiedName~DeliveryRollsBackAndRecovers|FullyQualifiedName~CollectionRechecksCommittedHoldings|FullyQualifiedName~ObjectiveCompatibility|FullyQualifiedName~AdditionalObjectiveDefinitions'`. The mixed fixture earns its items through ordinary kills, consumes two supply units per attempt, preserves the specimens, and records two delivery receipts and three quest rewards across a restart and the chained follow-up.
+
+Use `--filter 'FullyQualifiedName~StoryOptionalSandboxTests.Dialogue'` for the Crossing Marshal. The protocol tests open the level-gated and eligible branches, accept the patrol, take the directions branch, and refuse a stale directions offer after an ordinary kill. They exercise role and scene scope, then check that protocol and typed calls settle the same three-item reward and source claim per role. The restart case drops the turn-in reply after the durable commit, edits the completed greeting, and verifies the new greeting and the single reward after reconnect. Invalid targets and conflicting adapter bindings are startup failures in the same filter.
 
 The normal test run skips the executable upgrade case when no MVP data path is supplied. Run it with the disposable fixture generator.
 
