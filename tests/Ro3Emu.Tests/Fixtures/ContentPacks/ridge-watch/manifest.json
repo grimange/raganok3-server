@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "id": "ridge-watch",
+  "dependencies": [ { "id": "trail-crossing", "schemaVersion": 1 } ],
+  "npcs": [
+    {
+      "id": "trail-guide",
+      "name": "Ivo of the Ridge Watch",
+      "scene": 10112,
+      "position": { "x": 12, "y": 0, "z": 10 },
+      "action": "ask-about-the-watch",
+      "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [
+    {
+      "id": "trail-patrol",
+      "scene": 10112,
+      "monsterTemplateId": 16320099,
+      "population": 1,
+      "respawnSeconds": 3,
+      "points": [ { "x": 12, "y": 0, "z": 11 } ]
+    }
+  ],
+  "quest": {
+    "id": "watch-the-crossing",
+    "npcId": "trail-guide",
+    "briefing": "Ivo needs help with the patrol at Mira's crossing.",
+    "objective": { "spawnId": "trail-crossing/trail-patrol", "killCount": 1 },
+    "reward": { "itemId": 3990003, "count": 3 },
+    "presentation": { "acceptInteractionId": 9833, "turnInInteractionId": 9834 }
+  }
+}

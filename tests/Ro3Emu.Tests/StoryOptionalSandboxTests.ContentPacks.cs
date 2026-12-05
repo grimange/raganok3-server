@@ -136,7 +136,7 @@ public sealed partial class StoryOptionalSandboxTests
     }
 
     [Theory]
-    [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 2", "schemaVersion")]
+    [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 3", "schemaVersion")]
     [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 2, \"schemaVersion\": 1", "schemaVersion")]
     [InlineData("\"trail-patrol\"", "\"trail-guide\"", "spawns[0].id")]
     [InlineData("\"npcTemplateId\": 9831", "\"npcTemplateId\": 42", "npcs[0].presentation.npcTemplateId")]
@@ -213,9 +213,11 @@ public sealed partial class StoryOptionalSandboxTests
 
         public void Configure(ServerOptions options)
         {
-            StoryOptionalSandboxTests.Configure(options, Compatibility, sandbox: true);
+            ConfigureCompatibility(options);
             options.CrfContentPackDir = DirectoryPath;
         }
+
+        public void ConfigureCompatibility(ServerOptions options) => StoryOptionalSandboxTests.Configure(options, Compatibility, sandbox: true);
 
         public void Replace(string from, string to)
         {

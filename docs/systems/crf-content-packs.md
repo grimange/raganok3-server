@@ -1,12 +1,19 @@
 # CRF content packs
 
-The story-optional desktop host can load one external JSON pack at startup. A pack places original NPCs and groups of ordinary monsters in existing, enterable public scenes and can define one solo hunt quest. The game catalogue provides scene navigation, NPC presentation, monster combat templates and reward items. Pack definitions and IDs belong to CRF. The standard profile uses the original catalogue and rejects a configured pack directory.
+The story-optional desktop host can load a catalogue of external JSON packs at startup. Packs place NPCs and groups of ordinary monsters in existing, enterable public scenes. The active catalogue can also define one solo hunt quest. The game catalogue provides scene navigation, NPC presentation, monster combat templates and reward items. Authored definitions and identities belong to CRF. The standard profile uses the original catalogue and rejects content pack options.
 
-## Activate a pack
+## Activate content packs
 
-Start with the [story-optional desktop profile](story-optional-sandbox.md), a dedicated loopback host and disposable state. Add `--Ro3Emu:CrfContentPackDir=/absolute/path/to/pack` to its usual server arguments. Put `manifest.json` at that path. Keep the pack and compatibility catalogue available to the host for reading. The author can edit the manifest and restart the host to apply changes. Omit the option to run the story-optional profile alone.
+Start with the [story-optional desktop profile](story-optional-sandbox.md), a dedicated loopback host and disposable state. For a single pack, add `--Ro3Emu:CrfContentPackDir=/absolute/path/to/pack` to its usual server arguments. For a catalogue, supply the absolute path to each selected pack directory as an indexed option. Use one option form per host, or omit both to run the profile alone. Each selected directory must contain a readable `manifest.json`. Restart the host to apply edits.
 
 [Mira's trail hunt](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-quest/manifest.json) is a complete example built against the invented catalogue in the protocol tests. For a desktop catalogue, substitute known scene, template, action and item references with suitable placements. Client-side display and selection of an adapter depend on the matched client and catalogue.
+
+The two invented fixture packs below show a catalogue selection. The [Ridge Watch manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/ridge-watch/manifest.json) declares the [Trail Crossing pack](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-crossing/manifest.json) as a dependency. Both own a `trail-guide` NPC and a `trail-patrol` spawn group. The Ridge Watch guide issues a hunt for `trail-crossing/trail-patrol`. Only kills of that group can count.
+
+```text
+--Ro3Emu:CrfContentPackDirs:0=/absolute/path/to/ridge-watch
+--Ro3Emu:CrfContentPackDirs:1=/absolute/path/to/trail-crossing
+```
 
 ## Manifest version 1
 
@@ -25,7 +32,19 @@ Start with the [story-optional desktop profile](story-optional-sandbox.md), a de
 
 IDs have 1–64 lowercase ASCII letters, digits or hyphens and begin with a letter. NPC, spawn group and quest IDs share a namespace within the pack. NPC names have 1–80 characters and contain visible text. Each list can hold up to 64 entries and the manifest must define at least one actor or group. Each group defines 1–32 distinct positions, a population from one to the number of points, and a 1–3,600 second respawn interval. The sum of group populations is capped at 128 before public-line replication.
 
-The loader validates the entire manifest before startup admits HTTP, micro or game connections. Startup errors give the file and entry or JSON path. Version 1 rejects unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Any failed entry rejects the whole pack.
+Version 1 uses local IDs for quest references. Existing version 1 packs require no edits and can be used on their own or in a mixed catalogue.
+
+## Manifest version 2
+
+Version 2 retains the version 1 fields and requires a `dependencies` array. Use `[]` for an independent pack. Each entry gives the selected pack's `id` and exact `schemaVersion`, for example `{"id":"trail-crossing","schemaVersion":1}`. The host loads explicitly selected directories. Select each dependency, including dependencies of dependencies. Duplicate pack and dependency IDs, missing packs, schema mismatches and dependency cycles reject the whole catalogue.
+
+A v2 quest can use a local ID or the qualified form `pack-id/local-id` for the NPC and objective. A qualified owner must be the current pack or a declared direct dependency. Resolution uses the expected kind for each field. The `npcId` field resolves an NPC, while `spawnId` resolves a spawn group. The NPC and group must share a scene. Local IDs can repeat across owners and remain unique within a pack.
+
+The loader visits pack IDs in ordinal order and follows each manifest's dependency list in its declared order. It registers dependencies before their consumers and preserves each pack's placement order. Selecting the same set of directories in a different option order yields the same catalogue.
+
+## Catalogue validation and limits
+
+Both versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total NPC, spawn group and quest entries, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Manifest errors report the file and field or JSON path.
 
 ## Runtime ownership
 
@@ -46,4 +65,4 @@ RO3EMU_NO_CLIENT_DATA=1 NO_PROXY=127.0.0.1 dotnet test tests/Ro3Emu.Tests -c Rel
   --filter 'FullyQualifiedName~StoryOptionalSandboxTests'
 ```
 
-The synthetic fixtures start local hosts with separate mutable state. They cover pre-listener rejection, 32700 and AOI behavior, scoped kill credit, failed writes, replay after lost acknowledgement, a lost turn-in reply, and quest edits across restart. The story-optional suite also covers ordinary combat, public-line retirement and original story bootstrap on a separate standard host.
+The synthetic fixtures start local hosts with separate mutable state. Use `--filter 'FullyQualifiedName~MultiPack'` with the same command to run the multi-pack cases separately. The full story-optional suite covers pre-listener rejection, 32700 and AOI behavior, scoped kill credit, failed writes, replay after lost acknowledgement, a lost turn-in reply, and quest edits across restart. It also covers ordinary combat, public-line retirement and original story bootstrap on a separate standard host.

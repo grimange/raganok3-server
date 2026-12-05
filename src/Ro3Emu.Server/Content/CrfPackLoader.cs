@@ -11,14 +11,14 @@ internal readonly record struct CrfContentId(string Pack, string Id);
 internal sealed record CrfNpcAction(CrfContentId Npc, string Action);
 internal sealed record CrfNpcInput(CrfNpcAction Action, int InteractionId);
 internal sealed record CrfPlacement(long Scene, IReadOnlyList<WorldNpc> Npcs, IReadOnlyList<SpawnGroup> Spawns);
-internal sealed record CrfPack(CrfPlacement[] Placements, CrfQuestDefinition? Quest);
+internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition? Quest);
 internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfContentId Spawn,
     int KillCount, int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId);
 
-/// <summary>Validate the entire startup-selected CRF pack against the host's read-only catalogue before registration.</summary>
-internal sealed class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
+/// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
+internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
 {
-    private const int SchemaVersion = 1;
+    private const int LegacySchema = 1, DependencySchema = 2;
     private const int MaxManifestBytes = 1024 * 1024;
     private const int MaxEntries = 64;
     private const int MaxGroupPoints = 32;
@@ -37,10 +37,9 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
 
     private readonly string _file = Path.Combine(directory, "manifest.json");
 
-    internal CrfPack Load()
+    private Pack ReadPack()
     {
         var pack = ReadManifest();
-        if (pack.SchemaVersion != SchemaVersion) throw Invalid("schemaVersion", "expected version 1");
         CheckId(pack.Id, "id");
         if (pack.Npcs.Length > MaxEntries || pack.Spawns.Length > MaxEntries)
             throw Invalid("npcs/spawns", $"each list allows at most {MaxEntries} entries");
@@ -50,17 +49,13 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var npcs = pack.Npcs.Select((entry, i) => LoadNpc(pack.Id, entry, Key("npcs", i), ids)).ToLookup(n => n.SceneEntry);
         var spawns = pack.Spawns.Select((entry, i) => LoadSpawn(pack.Id, entry, Key("spawns", i), ids)).ToLookup(s => s.Scene);
+        if (pack.Quest is { } quest) AddId(pack.Id, quest.Id, "quest", ids);
         if (spawns.SelectMany(g => g).Sum(s => s.Group.Total) > MaxPackPopulation)
             throw Invalid("spawns", $"total population exceeds {MaxPackPopulation} per set of public lines");
 
         CrfPlacement[] placements = [.. npcs.Select(g => g.Key).Union(spawns.Select(g => g.Key)).Select(scene =>
-        {
-            var actors = npcs[scene].ToArray();
-            if (world.Map(scene) is { } map && map.Npcs.Count + actors.Length > ushort.MaxValue + 1)
-                throw Invalid("npcs", $"scene {scene} has no room for the pack's NPC UIDs");
-            return new CrfPlacement(scene, actors, [.. spawns[scene].Select(s => s.Group)]);
-        })];
-        return new CrfPack(placements, pack.Quest == null ? null : LoadQuest(pack.Id, pack.Quest, placements, ids));
+            new CrfPlacement(scene, [.. npcs[scene]], [.. spawns[scene].Select(s => s.Group)]))];
+        return new Pack(this, pack, placements);
     }
 
     private Manifest ReadManifest()
@@ -73,7 +68,14 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
             byte[] json = new byte[(int)stream.Length];
             stream.ReadExactly(json);
             if (stream.ReadByte() != -1) throw Invalid("$", "manifest changed during the read");
-            return JsonSerializer.Deserialize<Manifest>(json, JsonOptions) ?? throw Invalid("$", "expected a manifest object");
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw Invalid("$", "expected a manifest object");
+            if (!root.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number
+                || !version.TryGetInt32(out int schema) || schema is not (LegacySchema or DependencySchema))
+                throw Invalid("schemaVersion", "expected version 1 or 2");
+            Manifest? manifest = schema == LegacySchema ? root.Deserialize<Manifest>(JsonOptions) : root.Deserialize<VersionTwo>(JsonOptions);
+            return manifest ?? throw Invalid("$", "expected a manifest object");
         }
         catch (JsonException error) { throw Invalid(error.Path ?? "$", error.Message, error); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -105,16 +107,16 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
         };
     }
 
-    private CrfQuestDefinition LoadQuest(string packId, Quest quest, CrfPlacement[] placements, HashSet<string> ids)
+    private CrfQuestDefinition LoadQuest(Pack pack, Quest quest, Dictionary<string, Pack> catalogue)
     {
-        var id = AddId(packId, quest.Id, "quest", ids);
-        var npcId = new CrfContentId(packId, quest.NpcId);
-        var npc = placements.SelectMany(p => p.Npcs).SingleOrDefault(n => n.CrfInput?.Action.Npc == npcId);
+        var id = new CrfContentId(pack.Manifest.Id, quest.Id);
+        var npcId = Reference(pack, quest.NpcId, "quest.npcId");
+        var npc = catalogue[npcId.Pack].Placements.SelectMany(p => p.Npcs).SingleOrDefault(n => n.CrfInput?.Action.Npc == npcId);
         if (npc?.CrfInput is not { } input || NPCConfig.Get(data, npc.NpcId) is not { } template)
-            throw Invalid("quest.npcId", "expected an NPC owned by this pack");
-        var spawn = new CrfContentId(packId, quest.Objective.SpawnId);
-        if (!placements.Single(p => p.Scene == npc.SceneEntry).Spawns.Any(s => s.CrfOwner == spawn))
-            throw Invalid("quest.objective.spawnId", "expected a pack spawn in the quest NPC's public scene");
+            throw Invalid("quest.npcId", $"'{quest.NpcId}' does not name an NPC in pack '{npcId.Pack}'");
+        var spawn = Reference(pack, quest.Objective.SpawnId, "quest.objective.spawnId");
+        if (!catalogue[spawn.Pack].Placements.Any(p => p.Scene == npc.SceneEntry && p.Spawns.Any(s => s.CrfOwner == spawn)))
+            throw Invalid("quest.objective.spawnId", $"'{quest.Objective.SpawnId}' does not name a spawn in pack '{spawn.Pack}' in the quest NPC's public scene");
         if (quest.Objective.KillCount is < 1 or > 1000)
             throw Invalid("quest.objective.killCount", "expected 1 to 1000 kills");
         if (string.IsNullOrWhiteSpace(quest.Briefing) || quest.Briefing.Length > 1000
@@ -201,7 +203,11 @@ internal sealed class CrfPackLoader(string directory, WorldData world, GameData 
     private InvalidOperationException Invalid(string key, string reason, Exception? inner = null) =>
         new($"CRF content pack '{_file}' at {key}: {reason}", inner);
 
-    private sealed record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Quest? Quest = null);
+    private record Manifest(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Quest? Quest = null);
+    private sealed record VersionTwo(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
+        Quest? Quest = null) : Manifest(SchemaVersion, Id, Npcs, Spawns, Quest);
+    private sealed record Dependency(string Id, int SchemaVersion);
+    private sealed record Pack(CrfPackLoader Loader, Manifest Manifest, CrfPlacement[] Placements);
     private sealed record Npc(string Id, string Name, long Scene, Position Position, string Action, NpcPresentation Presentation);
     private sealed record NpcPresentation(int NpcTemplateId, int InteractionId);
     private sealed record Spawn(string Id, long Scene, int MonsterTemplateId, int Population, int RespawnSeconds, Position?[] Points);

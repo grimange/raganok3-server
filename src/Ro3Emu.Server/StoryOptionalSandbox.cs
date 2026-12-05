@@ -21,6 +21,9 @@ internal static class StoryOptionalSandbox
         if (options.CrfContentPackDir is { } packDir
             && (options.StoryOptionalSpawnScene <= 0 || !Path.IsPathFullyQualified(packDir)))
             throw new InvalidOperationException("CrfContentPackDir requires the CRF desktop profile and an absolute pack directory.");
+        if (options.CrfContentPackDirs.Length > 0 && (options.StoryOptionalSpawnScene <= 0 || options.CrfContentPackDir != null
+            || options.CrfContentPackDirs.Any(dir => string.IsNullOrWhiteSpace(dir) || !Path.IsPathFullyQualified(dir))))
+            throw new InvalidOperationException("CrfContentPackDirs requires the CRF desktop profile, absolute directories and no CrfContentPackDir.");
         if (options.StoryOptionalSpawnScene == 0) return;
         if (options.StoryOptionalSpawnScene < 0)
             throw new InvalidOperationException("StoryOptionalSpawnScene must be a positive MapConfig id or zero for the standard realm.");
@@ -151,11 +154,12 @@ internal sealed class StoryOptionalPreload(
             throw new InvalidOperationException($"The CRF desktop requires the Novice normal attack SkillConfig row {attackId}.");
         if (TaskConfig.Get(data, TaskService.FirstTask) == null)
             throw new InvalidOperationException($"The CRF desktop requires the client-known TaskConfig row {TaskService.FirstTask} for task sync.");
-        if (options.Value.CrfContentPackDir is { } directory)
+        string[] directories = options.Value.CrfContentPackDir is { } directory ? [directory] : options.Value.CrfContentPackDirs;
+        if (directories.Length > 0)
         {
-            var pack = new Content.CrfPackLoader(directory, world, data, scenes).Load();
-            world.RegisterCrfPack(pack.Placements);
-            quests.Definition = pack.Quest;
+            var catalogue = Content.CrfPackLoader.Load(directories, world, data, scenes);
+            world.RegisterCrfCatalogue(catalogue.Placements);
+            quests.Definition = catalogue.Quest;
         }
         return Task.CompletedTask;
     }

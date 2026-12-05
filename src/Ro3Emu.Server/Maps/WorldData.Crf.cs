@@ -7,11 +7,11 @@ public sealed partial class WorldData
     private readonly Dictionary<long, CrfPlacement> _crfPlacements = [];
 
     // Called after validation, before any listener or game-loop work starts.
-    internal void RegisterCrfPack(CrfPlacement[] placements)
+    internal void RegisterCrfCatalogue(CrfPlacement[] placements)
     {
         lock (_sync)
         {
-            if (_crfPlacements.Count != 0) throw new InvalidOperationException("A CRF content pack is already registered.");
+            if (_crfPlacements.Count != 0) throw new InvalidOperationException("A CRF content catalogue is already registered.");
             foreach (var placement in placements)
             {
                 _crfPlacements.Add(placement.Scene, placement);
