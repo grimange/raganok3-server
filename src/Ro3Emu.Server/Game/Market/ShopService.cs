@@ -40,6 +40,8 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     private readonly FriendStore _friends = friends;
     private readonly MailService _mail = mail;
     private readonly ILogger<ShopService> _log = log;
+    private const int SeasonalLimitFamily = 5;
+    private const string FirstSeasonPeriod = "S1";
     private TimeSpan _lastTick;
     /// <summary>The game day the online roles were last synced for. Taken when the server starts: taken by the first
     /// throttled tick instead (a second into the loop), it missed a rollover that came before it.</summary>
@@ -52,9 +54,20 @@ public sealed partial class ShopService(GameData data, CharacterService characte
     /// </summary>
     public void Tick(GameTime time)
     {
-        if (time.Now - _lastTick < TimeSpan.FromSeconds(1)) return;
+        if (!BeginTick(time)) return;
+        SweepGifts();
+        SyncRollover();
+    }
+
+    private bool BeginTick(GameTime time)
+    {
+        if (time.Now - _lastTick < TimeSpan.FromSeconds(1)) return false;
         _lastTick = time.Now;
-        if (CrfActions == null) SweepGifts();
+        return true;
+    }
+
+    private void SyncRollover()
+    {
         var day = DailyActivityService.GameDay(_clock.GetLocalNow().DateTime);
         if (day == _gameDay) return;
         _gameDay = day;
@@ -80,29 +93,23 @@ public sealed partial class ShopService(GameData data, CharacterService characte
 
     public async Task LoginAsync(GameSession session)
     {
-        if (CrfActions is { HasMerchants: false }) return;
         long roleId = session.Role!.Id;
-        var saved = CrfActions == null ? _roles.LoadShop(roleId) : await _roles.ReadShopAsync(roleId);
-        session.Social.Shop = saved != null ? JsonSerializer.Deserialize<ShopState>(saved) ?? new ShopState() : new ShopState();
-        // Before explicit rollover existed all seasonal counters used the empty lifetime key in season 1.
-        // Preserve that purchase history in cycle 1; a later cycle naturally resets its seasonal allowance.
+        var shop = ReadState(_roles.LoadShop(roleId));
+        session.Social.Shop = shop;
         bool migrated = false;
-        foreach (var (id, counter) in session.Social.Shop.Bought)
-            if (counter.Period == "" && _data.Row("ShopCommodityConfig", id) is { } row && Family(row) == 5)
-            { counter.Period = "S1"; migrated = true; }
-        if (migrated)
+        foreach (var (id, counter) in shop.Bought)
         {
-            if (CrfActions == null) Save(session);
-            else
-            {
-                var tx = _roles.NewTransaction();
-                tx.RoleBlob(roleId, "shop", JsonSerializer.SerializeToUtf8Bytes(session.Social.Shop));
-                await _roles.CommitAsync(tx, "shop/season-counter");
-            }
+            if (_data.Row("ShopCommodityConfig", id) is not { } row || !IsLegacySeason(Family(row), counter)) continue;
+            counter.Period = FirstSeasonPeriod;
+            migrated = true;
         }
+        if (migrated) _roles.SaveShop(roleId, JsonSerializer.SerializeToUtf8Bytes(shop));
         await SyncAsync(session);
-        if (CrfActions == null) await LoginGiftsAsync(session);
+        await LoginGiftsAsync(session);
     }
+
+    private static ShopState ReadState(byte[]? saved) =>
+        saved != null ? JsonSerializer.Deserialize<ShopState>(saved) ?? new ShopState() : new ShopState();
 
     private Task SyncAsync(GameSession session)
     {
@@ -112,8 +119,6 @@ public sealed partial class ShopService(GameData data, CharacterService characte
         foreach (var id in session.Social.Shop.Favorites) info.CollectCommodities[id] = true; // removed favourites are deleted keys
         return CharacterService.SyncAsync(session, ShopSync, info);
     }
-
-    private void Save(GameSession session) => _roles.SaveShop(session.Role!.Id, JsonSerializer.SerializeToUtf8Bytes(session.Social.Shop));
 
     // ---- buying ----
 
@@ -412,15 +417,23 @@ public sealed partial class ShopService(GameData data, CharacterService characte
             1 => day.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
             2 => $"{ISOWeek.GetYear(day)}W{ISOWeek.GetWeekOfYear(day)}",
             3 => day.ToString("yyyyMM", CultureInfo.InvariantCulture),
-            5 => $"S{session.SeasonState?.SeasonId ?? 1}",
+            SeasonalLimitFamily => $"S{session.SeasonState?.SeasonId ?? 1}",
             _ => "",
         };
     }
 
-    private int Current(GameSession session, int commodityId, Counter? counter) =>
-        counter == null ? 0
-        : _data.Row("ShopCommodityConfig", commodityId) is { } row && counter.Period != Period(Family(row), session) ? 0
-        : counter.Count;
+    // The empty key counted seasonal purchases before explicit rollover existed in season 1.
+    private static bool IsLegacySeason(long family, Counter counter) =>
+        family == SeasonalLimitFamily && counter.Period == "";
+
+    private int Current(GameSession session, int commodityId, Counter? counter)
+    {
+        if (counter == null) return 0;
+        if (_data.Row("ShopCommodityConfig", commodityId) is not { } row) return counter.Count;
+        long family = Family(row);
+        var storedPeriod = IsLegacySeason(family, counter) ? FirstSeasonPeriod : counter.Period;
+        return storedPeriod == Period(family, session) ? counter.Count : 0;
+    }
 
     // ---- favourites ----
 

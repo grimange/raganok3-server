@@ -36,7 +36,7 @@ public sealed partial class StoryOptionalSandboxTests
         var field = typeof(GameLoop).GetField("_tickers", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var tickers = Assert.IsType<List<IGameTicker>>(field.GetValue(loop)).Select(t => t.GetType().Name);
         string[] fixedTickers = ["Deadlines", "MonsterService", "BuffService", "CombatService", "StealthEffects", "PassiveSkills",
-            "TeamService", "DailyActivityService", "KillBagSync", "WorldCoreService", "NightCycleService", "ShopService", "PositionPersistence",
+            "TeamService", "DailyActivityService", "KillBagSync", "WorldCoreService", "NightCycleService", "CrfShopLifecycle", "PositionPersistence",
             "SettingsPersistence", "SessionCensus"];
         Assert.Equal(fixedTickers.Order(), tickers.Where(name => name is not ("MapInstance" or "Rebalancer")).Order());
     }

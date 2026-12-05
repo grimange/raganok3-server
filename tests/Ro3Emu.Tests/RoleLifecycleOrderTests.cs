@@ -7,7 +7,7 @@ namespace Ro3Emu.Tests;
 
 /// <summary>
 /// Guards that <see cref="RoleSystems"/> stays small (&lt;=5 dependencies), every concrete <see cref="IRoleLifecycle"/>
-/// implementation in the server assembly is registered in DI, and the exact execution order of Load/Login/LoginKeys/
+/// implementation for the standard profile is registered in DI, and the exact execution order of Load/Login/LoginKeys/
 /// LeaveKeys/Move/Leave matches Snapshots/role-lifecycle-order.txt.
 /// Regenerate with RO3EMU_UPDATE_SNAPSHOTS=1 only when an ordering change is intentional.
 /// </summary>
@@ -26,7 +26,7 @@ public sealed class RoleLifecycleOrderTests
     public async Task EveryRoleLifecycleIsRegisteredAndOrderMatchesSnapshot()
     {
         var expectedTypes = typeof(ServerHost).Assembly.GetTypes()
-            .Where(t => t.IsClass && !t.IsAbstract && typeof(IRoleLifecycle).IsAssignableFrom(t))
+            .Where(t => t.IsClass && !t.IsAbstract && typeof(IRoleLifecycle).IsAssignableFrom(t) && t != typeof(CrfShopLifecycle))
             .OrderBy(t => t.FullName, StringComparer.Ordinal)
             .ToList();
 

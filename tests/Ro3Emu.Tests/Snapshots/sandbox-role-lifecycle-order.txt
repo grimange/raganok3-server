@@ -9,7 +9,7 @@ Login (11)
   140: TaskService.Login [checkpoint]
   150: DailyActivityService.Login [checkpoint]
   180: GuideService.Login [checkpoint]
-  290: ShopService.Login [checkpoint]
+  290: CrfShopLifecycle.Load [checkpoint]
   500: TaskService.Refresh
   560: FunctionService.Sync [checkpoint]
   600: SkillService.Sync [checkpoint]

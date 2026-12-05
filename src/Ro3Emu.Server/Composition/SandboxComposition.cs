@@ -33,7 +33,8 @@ internal static class SandboxComposition
         services.AddSingleton<RewardService>();
         services.AddSingleton<CrfQuestService>();
         services.AddSingleton<CrfActionService>();
-        Role<ShopService>();
+        services.AddSingleton<ShopService>();
+        Role<CrfShopLifecycle>();
         services.AddSingleton<SeasonService>();
         services.AddSingleton<TestingSwitches>();
         services.AddSingleton<ActivityClock>();
@@ -62,7 +63,7 @@ internal static class SandboxComposition
         Add<KillBagSync>();
         Add<WorldCoreService>();
         Add<NightCycleService>();
-        Add<ShopService>();
+        Add<CrfShopLifecycle>();
         Add<Game.Persistence.PositionPersistence>();
         Add<Game.Persistence.SettingsPersistence>();
         Add<Diagnostics.SessionCensus>();

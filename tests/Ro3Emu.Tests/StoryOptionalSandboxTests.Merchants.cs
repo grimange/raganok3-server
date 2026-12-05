@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Phonest.Proto;
 using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
@@ -225,6 +226,116 @@ public sealed partial class StoryOptionalSandboxTests
     }
 
     [Fact]
+    public async Task AuthoredMerchantPreservesLegacyShopStateUntilAnAuthorizedPurchase()
+    {
+        using var fixture = new MerchantFixture(seasonalCounters: true);
+        await using var host = await StartSyntheticAsync(fixture.Configure);
+        const string name = "LegacyPatrol";
+        long role;
+        await using (var initial = await host.InWorldAsync(name))
+        {
+            role = (long)initial.Self!.Uuid;
+            await FinishMerchantPatrol(host, initial);
+        }
+        await WaitForLogout(host);
+        var roles = host.Service<RoleStore>();
+        var state = SeedLegacyMerchantShop(roles, role);
+        byte[] original = JsonSerializer.SerializeToUtf8Bytes(state);
+        long revision = roles.ReadRevisionVector(role).Revision("shop");
+        await using (var player = await host.InWorldAsync(name, create: false))
+        {
+            var sync = await NextAsync(player, ShopService.ShopSync, DBShopInfoIncrement.Parser);
+            Assert.Equal(4, sync.CommodityBuyTimes[MerchantOffer].All);
+            Assert.Equal(2, sync.CommodityBuyTimes[StockOnlyOffer].All);
+            Assert.True(sync.CollectCommodities[StockOnlyOffer].All);
+            AssertShopSnapshot(roles, role, original, revision);
+            await ReconnectMerchantPlayer(host, player);
+            AssertShopSnapshot(roles, role, original, revision);
+            await AssertLegacyMerchantPurchase(host, fixture, player, role, original, revision);
+            state.Bought[MerchantOffer] = new() { Count = 6, Period = "S1" };
+            AssertShopSnapshot(roles, role, JsonSerializer.SerializeToUtf8Bytes(state), revision + 1);
+            await player.SwitchRoleAsync();
+        }
+        await WaitForLogout(host);
+        await host.RestartAsync();
+        await using var returned = await host.InWorldAsync(name, create: false);
+        await OpenMerchant(host, returned);
+        Assert.Equal(ErrorCodes.PurchaseLimit, (await MerchantBuy(returned, MerchantNpc(host), MerchantOffer, SupplyPrice)).Result);
+        AssertShopSnapshot(host.Service<RoleStore>(), role, JsonSerializer.SerializeToUtf8Bytes(state), revision + 1);
+    }
+
+    private static async Task ReconnectMerchantPlayer(TestServer host, BotClient player)
+    {
+        await host.UntilAsync(() => host.Session(player).Handoff == null, "selection ready");
+        var session = host.Session(player);
+        Assert.True(await player.CompleteGateAuthAsync());
+        await player.DropGameAsync(BotDrop.HalfOpen);
+        await player.ReconnectMicroAsync();
+        Assert.Equal(ConnectServerResp.Types.RespType.Reconnected, await player.TryReconnectGateAsync());
+        Assert.True(await player.CompleteGateAuthAsync());
+        await NextAsync(player, MsgId.LoginReconnect, UserLoginReconnectRsp.Parser);
+        Assert.Same(session, host.Session(player));
+    }
+
+    private static async Task AssertLegacyMerchantPurchase(TestServer host, MerchantFixture fixture, BotClient player, long role,
+        byte[] original, long revision)
+    {
+        var roles = host.Service<RoleStore>();
+        var balance = ReadMerchantBalance(host, role);
+        var cut = MerchantCut(host, fixture);
+        long npc = MerchantNpc(host);
+        await OpenMerchant(host, player);
+        AssertShopSnapshot(roles, role, original, revision);
+        Assert.Equal(ErrorCodes.PurchaseLimit, (await MerchantBuy(player, npc, MerchantOffer, SupplyPrice, count: 3)).Result);
+        AssertShopSnapshot(roles, role, original, revision);
+        Assert.Equal(balance, ReadMerchantBalance(host, role));
+        Assert.Equal(cut, MerchantCut(host, fixture));
+        var purchase = await MerchantBuy(player, npc, MerchantOffer, SupplyPrice, count: 2);
+        Assert.Equal((0, SupplyPrice, 6), (purchase.Result, purchase.Price, purchase.BuyTimes));
+        Assert.Equal((balance.Zeny - 2 * SupplyPrice, balance.Tokens, balance.Supplies + 4, balance.TokenGoods),
+            ReadMerchantBalance(host, role));
+        AssertMerchantLedger(host, fixture, cut, role, (-2 * SupplyPrice, 0, 4, 0), receipts: 1);
+    }
+
+    [Fact]
+    public async Task StandardNpcShopStillMigratesLegacySeasonalCountersOnLogin()
+    {
+        using var fixture = new MerchantFixture(seasonalCounters: true);
+        await using var host = await StartSyntheticAsync(fixture.ConfigureStandard);
+        const string name = "LegacyStockShop";
+        long role;
+        await using (var initial = await host.InWorldAsync(name))
+            role = (long)initial.Self!.Uuid;
+        await WaitForLogout(host);
+        var roles = host.Service<RoleStore>();
+        var state = SeedLegacyMerchantShop(roles, role);
+        long revision = roles.ReadRevisionVector(role).Revision("shop");
+        await using var returned = await host.InWorldAsync(name, create: false);
+        var sync = await NextAsync(returned, ShopService.ShopSync, DBShopInfoIncrement.Parser);
+        Assert.Equal(4, sync.CommodityBuyTimes[MerchantOffer].All);
+        Assert.Equal(2, sync.CommodityBuyTimes[StockOnlyOffer].All);
+        state.Bought[MerchantOffer].Period = "S1";
+        state.Bought[StockOnlyOffer].Period = "S1";
+        AssertShopSnapshot(roles, role, JsonSerializer.SerializeToUtf8Bytes(state), revision + 1);
+        Assert.Equal(ErrorCodes.PurchaseLimit, (await MerchantBuy(returned, 0, MerchantOffer, 19, count: 3)).Result);
+    }
+
+    private static ShopService.ShopState SeedLegacyMerchantShop(RoleStore roles, long role)
+    {
+        var state = new ShopService.ShopState { Favorites = [StockOnlyOffer] };
+        state.Bought[MerchantOffer] = new() { Count = 4 };
+        state.Bought[StockOnlyOffer] = new() { Count = 2 };
+        roles.SaveShop(role, JsonSerializer.SerializeToUtf8Bytes(state));
+        return state;
+    }
+
+    private static void AssertShopSnapshot(RoleStore roles, long role, byte[] bytes, long revision)
+    {
+        Assert.Equal(bytes, roles.LoadShop(role));
+        Assert.Equal(revision, roles.ReadRevisionVector(role).Revision("shop"));
+    }
+
+    [Fact]
     public async Task StandardNpcShopKeepsStockPricingAndQuoteSemantics()
     {
         using var fixture = new MerchantFixture();
@@ -332,7 +443,7 @@ public sealed partial class StoryOptionalSandboxTests
         public string Manifest => Path.Combine(_directory, "manifest.json");
         public EconomyCatalog Economy { get; }
 
-        public MerchantFixture()
+        public MerchantFixture(bool seasonalCounters = false)
         {
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", MerchantPack, "manifest.json"), Manifest);
             var catalogue = _dialogue.Compatibility;
@@ -343,13 +454,21 @@ public sealed partial class StoryOptionalSandboxTests
             inputs[BrowseInput.ToString(CultureInfo.InvariantCulture)] = new JsonObject { ["_iID"] = BrowseInput };
             catalogue.Write("config/NPCInteractConfig.json", inputs.ToJsonString());
             catalogue.Write("config/ShopConfig.json", """{"9870":{"_iID":9870,"_iClassID":9870,"_iShopType":3}}""");
-            catalogue.Write("config/ShopCommodityConfig.json", """
+            const string commodityConfig = "config/ShopCommodityConfig.json";
+            catalogue.Write(commodityConfig, """
                 {
                   "9871":{"_iID":9871,"_iClassID":9870,"_iItemId":3990004,"_iItemPerMount":2,"_iPurchaseNum":6,"_kItemPerPrice":[1,19]},
                   "9872":{"_iID":9872,"_iClassID":9870,"_iItemId":3990001,"_kItemPerPrice":[1,13]},
                   "9873":{"_iID":9873,"_iClassID":9870,"_iItemId":3990001,"_kItemPerPrice":[1,21]}
                 }
                 """);
+            if (seasonalCounters)
+            {
+                var commodities = ReadQuestManifest(Path.Combine(catalogue.Root, commodityConfig));
+                commodities["9871"]!["_iPurchaseTimesLimit"] = 5;
+                commodities["9873"]!["_iPurchaseTimesLimit"] = 5;
+                catalogue.Write(commodityConfig, commodities.ToJsonString());
+            }
             Economy = EconomyCatalog.Load(catalogue.Root);
         }
 

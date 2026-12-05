@@ -13,6 +13,18 @@ public sealed partial class ShopService
 {
     private const int MaxCrfBatchItems = 64;
 
+    internal async Task LoadCrfShopAsync(GameSession session)
+    {
+        if (CrfActions is not { HasMerchants: true } || session.Role is not { } role) return;
+        session.Social.Shop = ReadState(await _roles.ReadShopAsync(role.Id));
+        await SyncAsync(session);
+    }
+
+    internal void TickCrfShop(GameTime time)
+    {
+        if (BeginTick(time)) SyncRollover();
+    }
+
     private async Task<ShopPurchaseResult> BuyAuthoredAsync(GameSession session, CrfActionService actions, long npcUid,
         int commodityId, int count, int quote)
     {
@@ -40,4 +52,13 @@ public sealed partial class ShopService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "CRF merchant could not settle commodity {Commodity}")]
     private static partial void LogMerchantWriteFailure(ILogger logger, int commodity, Exception error);
+}
+
+/// <summary>Desktop shop projection and counter rollover for authored merchants.</summary>
+internal sealed class CrfShopLifecycle(ShopService shops) : IRoleLifecycle, IGameTicker
+{
+    public void RegisterLifecycle(RoleLifecycleBuilder builder) =>
+        builder.OnLogin(RoleLifecycleOrder.LoginShops, "CrfShopLifecycle.Load", shops.LoadCrfShopAsync);
+
+    public void Tick(GameTime time) => shops.TickCrfShop(time);
 }
