@@ -10,7 +10,8 @@ internal sealed partial class CrfPackLoader
     private sealed record Node(string Id, string Text, Choice?[] Choices);
     private sealed record Choice(string Id, string Text, string Next, int InteractionId, Condition?[] When, Effect? Action = null);
     private sealed record Condition(int? MinimumLevel = null, string? QuestId = null, string? State = null);
-    private sealed record Effect(string Type, string? QuestId = null, string? MerchantId = null);
+    private sealed record Effect(string Type, string? QuestId = null, string? MerchantId = null, CrfQuantity?[]? Cost = null,
+        int? SkillRowId = null, CrfQuantity? Output = null);
 
     private void CheckDialogueIds(VersionFour pack, HashSet<string> ids)
     {
@@ -94,9 +95,10 @@ internal sealed partial class CrfPackLoader
                 throw Invalid(path + ".interactionId", "expected a distinct non-travel interaction on the NPC template");
             var existing = refs.QuestInputs.GetValueOrDefault((input.Action.Npc, interaction));
             var merchant = LoadChoiceMerchant(pack, choice.Action, existing, refs, input.Action.Npc, path + ".action");
-            var action = merchant == null ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
+            var workshop = LoadWorkshop(pack, choice.Action, existing, path + ".action");
+            var action = merchant == null && workshop == null ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
             var when = LoadConditions(pack, choice.When, refs.Quests, path + ".when");
-            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant), interaction);
+            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant, workshop), interaction);
         }
         return result;
     }

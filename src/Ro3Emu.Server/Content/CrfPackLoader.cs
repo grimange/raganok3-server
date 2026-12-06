@@ -26,7 +26,7 @@ internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, str
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
 internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
 {
-    private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, MerchantSchema = 5;
+    private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, WorkshopSchema = 6;
     private const string LegacyObjectiveId = "hunt";
     private const int MaxManifestBytes = 1024 * 1024;
     private const int MaxEntries = 64;
@@ -85,13 +85,13 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw Invalid("$", "expected a manifest object");
             if (!root.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number
-                || !version.TryGetInt32(out int schema) || schema is < LegacySchema or > MerchantSchema)
-                throw Invalid("schemaVersion", "expected version 1, 2, 3, 4 or 5");
+                || !version.TryGetInt32(out int schema) || schema is < LegacySchema or > WorkshopSchema)
+                throw Invalid("schemaVersion", "expected version 1 through 6");
             Manifest? manifest = schema switch
             {
                 LegacySchema => root.Deserialize<Manifest>(JsonOptions),
                 DependencySchema => root.Deserialize<VersionTwo>(JsonOptions),
-                _ when root.TryGetProperty("quest", out _) => throw Invalid("quest", "schemas 3 through 5 use the quests array"),
+                _ when root.TryGetProperty("quest", out _) => throw Invalid("quest", "schemas 3 through 6 use the quests array"),
                 QuestSchema => root.Deserialize<VersionThree>(JsonOptions),
                 DialogueSchema => root.Deserialize<VersionFour>(JsonOptions),
                 _ => root.Deserialize<VersionFive>(JsonOptions)

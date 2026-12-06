@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 6,
+  "id": "crossing-workshop",
+  "dependencies": [{ "id": "trail-dialogue", "schemaVersion": 4 }],
+  "npcs": [
+    {
+      "id": "instructor", "name": "Crossing Instructor", "scene": 10112,
+      "position": { "x": 10, "y": 0, "z": 11 },
+      "action": "speak", "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [], "quests": [], "merchants": [],
+  "dialogues": [
+    {
+      "id": "fieldcraft", "npcId": "instructor",
+      "entries": [
+        { "node": "workbench", "when": [{ "minimumLevel": 2 }, { "questId": "trail-dialogue/marshal-patrol", "state": "completed" }] },
+        { "node": "recruits", "when": [] }
+      ],
+      "nodes": [
+        { "id": "recruits", "text": "Reach level two and finish the marshal's patrol first.", "choices": [] },
+        {
+          "id": "workbench", "text": "What would you like to practice?",
+          "choices": [
+            {
+              "id": "learn", "text": "Learn the field skill.", "next": "workbench", "interactionId": 9833, "when": [],
+              "action": { "type": "trainSkill", "skillRowId": 982501, "cost": [{ "itemId": 1, "count": 13 }] }
+            },
+            {
+              "id": "make", "text": "Make two field supplies.", "next": "workbench", "interactionId": 9834, "when": [],
+              "action": { "type": "craft", "cost": [{ "itemId": 3990003, "count": 1 }, { "itemId": 1, "count": 7 }],
+                "output": { "itemId": 3990004, "count": 2 } }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -33,6 +33,7 @@ internal static class SandboxComposition
         services.AddSingleton<RewardService>();
         services.AddSingleton<CrfQuestService>();
         services.AddSingleton<CrfActionService>();
+        services.AddSingleton<CrfWorkshopService>();
         services.AddSingleton<ShopService>();
         Role<CrfShopLifecycle>();
         services.AddSingleton<SeasonService>();
@@ -75,6 +76,7 @@ internal static class SandboxComposition
         var quests = services.GetRequiredService<CrfQuestService>();
         services.GetRequiredService<RewardService>().CrfQuests = quests;
         services.GetRequiredService<SceneService>().CrfQuests = quests;
+        services.GetRequiredService<SkillService>().UseCrfPlans = true;
         var actions = services.GetRequiredService<CrfActionService>();
         services.GetRequiredService<SceneService>().CrfActions = actions;
         services.GetRequiredService<ShopService>().CrfActions = actions;

@@ -134,9 +134,34 @@ On the desktop, send the selected live actor's UID in `npcId` on 82332 for one c
 
 The typed purchase entry uses the same ShopService admission and settlement. A successful line is `Committed` and a rejected line is `Refused`. On lost database acknowledgement the server resolves the same admitted operation through its durable receipt, including the original inventory IDs and quota. An internal replay of that operation returns the original receipt. The wire requests have no operation or retry token. Each new valid packet is a separate purchase, even when its contents match an earlier packet. These desktop routes use the existing messages and notice transport. Native client merchant presentation remains deferred.
 
+## Version 6 trainers and crafting
+
+Version 6 keeps the v5 manifest structure. Put a `trainSkill` or `craft` action on a dialogue choice. Each choice uses its own interaction on the NPC template. Its stable name is the pack, dialogue and choice ID. Use entry conditions to direct a player to a greeting, or choice conditions to gate individual services. The server checks the active entry, choice conditions, skill eligibility and available costs again when the player selects the offer.
+
+| Action field | Authoring rule |
+| --- | --- |
+| `cost` | One to eight distinct catalogue currencies or bag items, each with `itemId` and a `count` of 1–1,000. Materials come from unlocked, unequipped bag stacks. Cart, storage and reserved instances are excluded. Virtual experience entries are reserved. |
+| `trainSkill.skillRowId` | A mode-zero `SkillConfig` row specifying the group and the exact rank to teach. The active, unlocked career plan must be eligible for the next rank and have the required job-rank points. A manual allocation leaves the active preset. |
+| `craft.output` | One catalogue bag item with a fixed positive count up to 1,000. At least one cost must be a bag material, and the output must differ from every input. |
+
+For example, the instructor teaches a skill for 13 Zeny. The second choice takes one patrol reward and 7 Zeny for two supplies. Both become available at level two after completion of the marshal's patrol. The manifest uses invented catalogue IDs. Select `trail-crossing`, `trail-dialogue` and `crossing-workshop` together against the matching fixture catalogue. [Crossing Workshop manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/crossing-workshop/manifest.json)
+
+```json
+{ "type": "trainSkill", "skillRowId": 982501, "cost": [{ "itemId": 1, "count": 13 }] }
+```
+
+```json
+{ "type": "craft", "cost": [{ "itemId": 3990003, "count": 1 }, { "itemId": 1, "count": 7 }],
+  "output": { "itemId": 3990004, "count": 2 } }
+```
+
+The ordinary NPC notice shows the price, grant and offer token. The typed adapter returns the same terms. Each admitted selection uses a role-owned character exchange. Training joins the paid skill level and active plan to payment. Crafting grants the configured item through normal bag accounting. Each receipt binds its detached plan and retains the resolved terms. Its source is `crf/service/<role>/<pack>/<dialogue>/<choice>/<offer>`. A fresh eligible offer allows another craft. Repeating the consumed offer or reconnecting with it cannot charge or deliver again.
+
+The desktop projects historical skill data for play without migrating it at login. Training updates the target assignment and active preset in the saved format. Protobuf plans also store remaining points for the affected job rank. Legacy JSON derives points from role progression. Crafting leaves skill plans alone.
+
 ## Catalogue validation and limits
 
-All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, objectives, dialogues, entries, nodes, choices, merchants and offers, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 through v5 pack can define up to 64 quests. Each v4 or v5 pack can define up to 64 dialogues. Each v5 pack can define up to 64 merchants. Manifest errors report the file and field or JSON path.
+All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, objectives, dialogues, entries, nodes, choices, merchants and offers, and 512 authored monsters before public-line replication. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 through v6 pack can define up to 64 quests. Each v4 through v6 pack can define up to 64 dialogues. Each v5 or v6 pack can define up to 64 merchants. Manifest errors report the file and field or JSON path.
 
 ## Runtime ownership
 
@@ -172,7 +197,7 @@ Before publishing the catalogue or opening listeners, the host checks each selec
 
 The host refuses activation if this shape changes, including a change to an objective's type. It reports the manifest, quest and reason while preserving progress, completions, receipts and previously registered definitions. Use a new quest ID for an incompatible edit. Leave the older definition selected if players still need to finish it. Removing a quest leaves its stored progress and definition dormant. Reactivating the same ID requires the earlier shape. A prerequisite can use a completion only while its quest is selected and the stored progress is compatible. For repeatable quests that includes a completed earlier attempt while the next attempt is in progress.
 
-Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format. V3 through v5 share the same quest state format. A quest can move between versions that share its format when its stable shape and dependencies still resolve. Moving between the two state formats requires a new quest ID.
+Briefing, kill and collect thresholds, rewards, NPC placement, numeric interaction adapters and objective order can change under the same quest ID. The host applies those edits after restart, carries forward committed counts and completions, and uses the current reward on future turn-ins. V1 and v2 use the same hunt state format. V3 through v6 share the same quest state format. A quest can move between versions that share its format when its stable shape and dependencies still resolve. Moving between the two state formats requires a new quest ID.
 
 For the first startup with this check, use the last active manifests before editing or retiring their quests. The host can check the attempt format, repeatability and objective targets recorded by existing v3 progress. Legacy MVP and v1/v2 records contain only a count and completion flag for their hunt, so the first successful activation records the qualified target from the supplied manifest. The check leaves those role books and receipts in their original format.
 
@@ -196,6 +221,8 @@ For the Waystation routes, item accounting, rollback, reconnect, repeat attempts
 Use `--filter 'FullyQualifiedName~StoryOptionalSandboxTests.Dialogue'` for the Crossing Marshal. The protocol tests open the level-gated and eligible branches, accept the patrol, take the directions branch, and refuse a stale directions offer after an ordinary kill. They exercise role and scene scope, then check that protocol and typed calls settle the same three-item reward and source claim per role. The restart case drops the turn-in reply after the durable commit, edits the completed greeting, and verifies the new greeting and the single reward after reconnect. Invalid targets and conflicting adapter bindings are startup failures in the same filter.
 
 Use `--filter 'FullyQualifiedName~AuthoredMerchant|FullyQualifiedName~StandardNpcShop|FullyQualifiedName~MerchantCatalogue'` for the Crossing Quartermaster. The local fixture completes the patrol over NPC and combat routes, buys in both currencies, and checks denied requests and exact ledger movement for single, batch and typed purchases. A fault aborts the final ledger leg, then a lost database acknowledgement exercises recovery of the next admitted operation. The test replays that operation, checks its original inventory ID and unchanged revisions, and confirms that a new purchase and a restart preserve the expected quota. The historical-state cases seed seasonal counters and a favorite, then compare the saved bytes and shop revision across desktop login, reconnection, browsing, purchase and restart. Standard-profile controls verify stock pricing and seasonal migration.
+
+Use `--filter 'FullyQualifiedName~StoryOptionalSandboxTests.Workshop'` for the trainer and recipe. The route tests exercise paid training, repeat crafting, eligibility changes, insufficient funds and ingredients, a rejected ledger write and recovery from lost acknowledgement. A separate case disconnects after the craft commits and before the reply. After restarting, it resubmits the admitted database plan and checks the original inventory IDs and ledger cut. The tests compare the saved plans, shop, balances, revisions, receipts and ledger against the expected changes across reconnect and restart.
 
 The normal test run skips the executable upgrade case when no MVP data path is supplied. Run it with the disposable fixture generator.
 

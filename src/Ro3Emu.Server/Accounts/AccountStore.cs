@@ -307,6 +307,7 @@ public sealed partial class AccountStore : IDisposable
         catch { RequireOwnerRecovery(plan, intent.OperationId); throw; }
         return result;
     }
+    internal Action<DbPlan>? FamilyPlanSubmittedForTest { get; set; }
     internal async Task<object?[]> WriteFamilyEconomyAsync(DbPlan plan, EconomyMutation mutation, int expectedIds,
         int expectedChildren)
     {
@@ -321,6 +322,7 @@ public sealed partial class AccountStore : IDisposable
                 throw new InvalidOperationException("Async family commit did not reserve every entity.");
         }
         if (BeforeOwnedCommitForTest is { } beforeCommit) await beforeCommit(plan.Label);
+        FamilyPlanSubmittedForTest?.Invoke(plan);
         object?[] result;
         try { result = await Writer.ExecuteAsync<object?[]>(plan); }
         catch (EconomyOperationConflictException) { throw; }

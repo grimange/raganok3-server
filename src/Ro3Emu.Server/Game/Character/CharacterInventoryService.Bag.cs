@@ -338,6 +338,8 @@ public sealed partial class CharacterInventoryService
     /// tabs); BackpackConfig row 6 is the pet DecomposeTab, not a pack.</summary>
     private const int LastBagPack = 5;
 
+    internal static bool IsBagPack(int pack) => pack is >= PackItem and <= LastBagPack;
+
     /// <summary>
     /// The bag pack of an ItemConfig row: the first BackpackConfig tab whose _iTabContent lists the row's _iType (tab 1
     /// [2, 3, 9] consumables, packages and materials; 2 [5] equipment; 3 [4] cards; 4 [7] Divine Totems; 5 [8] Soul
@@ -364,7 +366,7 @@ public sealed partial class CharacterInventoryService
     /// packs. The cart (100) and the storages (101..103) are not bag packs.</summary>
     internal void MigrateBagPacks(GameSession session)
     {
-        var moved = session.Items.Where(i => i.Grid == 0 && i.Pack is >= PackItem and <= LastBagPack
+        var moved = session.Items.Where(i => i.Grid == 0 && IsBagPack(i.Pack)
             && data.Row("ItemConfig", i.Entry) is { } row && ConfigPack(data, row) != i.Pack).ToList();
         if (moved.Count == 0) return;
         var sorts = session.Items.Where(i => i.Grid == 0).GroupBy(i => i.Pack).ToDictionary(g => g.Key, g => g.Max(i => i.Sort));

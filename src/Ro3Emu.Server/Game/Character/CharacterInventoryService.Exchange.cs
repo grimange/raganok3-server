@@ -284,6 +284,7 @@ public sealed partial class CharacterInventoryService
             request.StageAfterGoods?.Invoke(s.StagedItems);
             var builder = roles.NewTransaction();
             s.ItemReceipt = builder.ItemDelta(session.Role!.Id, s.BeforeItems, s.StagedItems);
+            request.StageProgress?.Invoke(s.StagedProgress);
             builder.Progress(session.Role.Id, s.StagedProgress);
             request.Persist?.Invoke(builder);
             s.LifeUse?.Persist(builder);

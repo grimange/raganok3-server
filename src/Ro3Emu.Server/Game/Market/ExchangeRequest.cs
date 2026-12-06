@@ -28,6 +28,7 @@ public sealed record ExchangeRequest
     internal bool AsyncCommit { get; init; }
     internal Action? AppliedBeforeNotify { get; init; }
     public RewardSettlement? RewardSettlement { get; init; }
+    internal Action<RoleProgress>? StageProgress { get; init; }
     internal Action<List<InvItem>>? StageItems { get; init; }
     internal Action<List<InvItem>>? StageAfterGoods { get; init; }
     public EconomyMutation? Economy { get; init; }

@@ -442,6 +442,7 @@ public sealed partial class StoryOptionalSandboxTests
         private readonly string _directory = Directory.CreateTempSubdirectory("ro3emu-merchant-").FullName;
         public string Manifest => Path.Combine(_directory, "manifest.json");
         public EconomyCatalog Economy { get; }
+        public Catalogue Compatibility => _dialogue.Compatibility;
 
         public MerchantFixture(bool seasonalCounters = false)
         {

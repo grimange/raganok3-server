@@ -13,6 +13,9 @@ internal abstract record CrfDialogueCondition
 internal sealed record CrfDialogueEntry(string Node, CrfDialogueCondition[] When);
 internal sealed record CrfDialogueNode(string Id, string Text, CrfDialogueChoice[] Choices);
 internal sealed record CrfDialogueChoice(string Id, string Text, string Next, CrfDialogueCondition[] When,
-    CrfQuestAction? Action, CrfMerchant? Merchant);
+    CrfQuestAction? Action, CrfMerchant? Merchant, CrfWorkshopAction? Workshop);
+internal sealed record CrfQuantity(int ItemId, int Count);
+internal sealed record CrfSkillRank(int RowId, int Group, int Level);
+internal sealed record CrfWorkshopAction(CrfQuantity[] Cost, CrfSkillRank? Training, CrfQuantity? Output);
 internal sealed record CrfDialogue(CrfContentId Id, CrfContentId Npc, CrfDialogueEntry[] Entries,
     Dictionary<string, CrfDialogueNode> Nodes, Dictionary<int, string> ChoiceInputs);

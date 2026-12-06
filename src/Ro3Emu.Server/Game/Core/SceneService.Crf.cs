@@ -73,6 +73,13 @@ public sealed partial class SceneService
         {
             int id = dialogue.ChoiceInputs.Single(pair => pair.Value == choice.Id).Key;
             lines.Add(FormattableString.Invariant($"{choice.Id} [{id}]: {choice.Text}"));
+            if (choice.Workshop is { } service)
+            {
+                string cost = string.Join(", ", service.Cost.Select(c => FormattableString.Invariant($"{c.Count} x {c.ItemId}")));
+                string grant = service.Training is { } skill ? FormattableString.Invariant($"skill {skill.Group} rank {skill.Level}")
+                    : FormattableString.Invariant($"{service.Output!.Count} x {service.Output.ItemId}");
+                lines.Add($"Cost {cost} | Receive {grant}");
+            }
         }
         if (result.Merchant is { } merchant)
         {

@@ -430,6 +430,12 @@ public sealed partial class SkillService
     public async Task LoadAsync(GameSession session)
     {
         using var held = await CharacterService.Lock(session);
+        if (UseCrfPlans)
+        {
+            var raw = await _roles.ReadSkillPlansAsync(session.Role?.Id ?? throw new InvalidOperationException("No selected role."));
+            session.Combat.SkillPlans = CrfPlanView(session, raw);
+            return;
+        }
         var saved = _roles.LoadSkillPlans(session.Role!.Id);
         var original = session.Progress!;
         var priorPlans = session.Combat.SkillPlans;

@@ -136,7 +136,7 @@ public sealed partial class StoryOptionalSandboxTests
     }
 
     [Theory]
-    [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 6", "schemaVersion")]
+    [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 7", "schemaVersion")]
     [InlineData("\"schemaVersion\": 1", "\"schemaVersion\": 2, \"schemaVersion\": 1", "schemaVersion")]
     [InlineData("\"trail-patrol\"", "\"trail-guide\"", "spawns[0].id")]
     [InlineData("\"npcTemplateId\": 9831", "\"npcTemplateId\": 42", "npcs[0].presentation.npcTemplateId")]

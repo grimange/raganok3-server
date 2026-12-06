@@ -474,6 +474,7 @@ public sealed class RoleStore(AccountStore accounts)
     public long? FindGenreCode(string code, long now)
         => _accounts.ReadSync<long?>(new RoleGenreCodeReadPlan(code, now));
 
+    internal Task<byte[]?> ReadSkillPlansAsync(long id) => _accounts.ReadAsync<byte[]?>(new RoleBlobReadPlan(id, "skill_plans"));
     public byte[]? LoadSkillPlans(long id) => LoadBlob(id, "skill_plans");
     public void SaveSkillPlans(long id, byte[] state, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "skill_plans", state, transaction);
 
