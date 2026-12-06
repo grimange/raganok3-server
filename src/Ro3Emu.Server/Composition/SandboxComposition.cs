@@ -83,7 +83,9 @@ internal static class SandboxComposition
         var rewards = services.GetRequiredService<RewardService>();
         rewards.CrfQuests = quests;
         rewards.CrfEncounters = services.GetRequiredService<CrfEncounterService>();
-        rewards.CrfDungeons = services.GetRequiredService<CrfDungeonService>();
+        var dungeons = services.GetRequiredService<CrfDungeonService>();
+        rewards.CrfDungeons = dungeons;
+        services.GetRequiredService<CombatService>().PlayerDefeated.Subscribe(dungeons.OnPlayerDefeated);
         var scene = services.GetRequiredService<SceneService>();
         scene.CrfInstances = services.GetRequiredService<InstanceService>();
         scene.CrfQuests = quests;

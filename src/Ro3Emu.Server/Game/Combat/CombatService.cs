@@ -414,7 +414,9 @@ public sealed partial class CombatService : IGameTicker
     internal async Task PublishDurableKillAsync(GameSession player, MonsterUnit monster, Func<bool> current)
     {
         // Cancellation stops further effects; the original healthy owner still observes paid kills.
-        bool CanPublish() => current() && player.Owner?.State != Ownership.RoleOwnerState.RecoveryRequired;
+        // A closed CRF dungeon presents any admitted reward through its settlement and stops combat callbacks.
+        bool CanPublish() => current() && player.Owner?.State != Ownership.RoleOwnerState.RecoveryRequired
+            && monster.CrfDungeon is not { Closing: true };
         if (!monster.DeathDurable || monster.KillObserversStarted || !CanPublish()) return;
         monster.KillObserversStarted = true; // reserve the one callback pass across awaited observers
         foreach (var handler in Killed.Handlers) // snapshot: a service built lazily during a handler adds its own
@@ -425,6 +427,8 @@ public sealed partial class CombatService : IGameTicker
         }
     }
 
+    /// <summary>Runtime owners react to the alive-to-dead transition before death publication can yield.</summary>
+    internal SyncHook<GameSession> PlayerDefeated { get; } = new("Combat.PlayerDefeated");
     /// <summary>Dungeon owners settle a loss after authoritative player death (inferred).</summary>
     public AsyncHook<GameSession> PlayerDied { get; } = new("Combat.PlayerDied");
     /// <summary>A death some owner publishes its own 30112 for (a dungeon run's revive rule, a territory battle's
@@ -742,16 +746,8 @@ public sealed partial class CombatService : IGameTicker
         if (prevented) hp = _character.Stats(target)[2000];
         if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
         target.CurrentHp = hp;
-        if (hp == 0)
-        {
-            lock (_reviveClaims)
-            {
-                target.ReviveDeathSource = RewardSourceId.ProcessRun + "/" + Guid.NewGuid().ToString("N");
-                target.Dead = true;
-                _deathPublications.Add(target);
-            }
-        }
-        if (hp > 0 && !prevented) KingsGraceTook(target, Math.Max(0, before - hp));
+        if (hp == 0) ReserveDeathPublication(target);
+        else if (!prevented) KingsGraceTook(target, Math.Max(0, before - hp));
         return (damage, hp, Math.Max(0, before - hp), shieldDamage);
     }
 
@@ -958,17 +954,28 @@ public sealed partial class CombatService : IGameTicker
         StateInfo = new AoiObjStateInfo { Data = new CommonBigMask { Values = { (ulong)bits } } },
     };
 
+    private bool ReserveDeathPublication(GameSession player)
+    {
+        bool defeated, ownsPublication;
+        lock (_reviveClaims)
+        {
+            defeated = !player.Dead;
+            if (defeated || player.ReviveDeathSource == null)
+                player.ReviveDeathSource = RewardSourceId.ProcessRun + "/" + Guid.NewGuid().ToString("N");
+            player.Dead = true;
+            ownsPublication = _deathPublications.Add(player);
+        }
+        if (defeated) PlayerDefeated.Invoke(player);
+        return ownsPublication;
+    }
+
     /// <summary>the Dead state to the player and its viewers, the auto-revive countdown.</summary>
     internal async Task PlayerDiesAsync(GameSession p)
     {
-        bool ownsPublication;
-        lock (_reviveClaims) ownsPublication = _deathPublications.Add(p);
+        bool ownsPublication = ReserveDeathPublication(p);
         try
         {
             _eventAttacks.Remove(p);
-            if (!p.Dead || p.ReviveDeathSource == null)
-                p.ReviveDeathSource = RewardSourceId.ProcessRun + "/" + Guid.NewGuid().ToString("N");
-            p.Dead = true;
             await ClearSkillsAsync(p);
             await _buffs.ClearOnDeathAsync(p);
             _log.LogInformation("{Name} died", p.Role?.Name);
@@ -1013,12 +1020,7 @@ public sealed partial class CombatService : IGameTicker
         {
             if (p.Dead || p.Role == null || p.SceneLoading) return;
             p.CurrentHp = 0;
-            lock (_reviveClaims)
-            {
-                p.ReviveDeathSource = RewardSourceId.ProcessRun + "/" + Guid.NewGuid().ToString("N");
-                p.Dead = true;
-                _deathPublications.Add(p);
-            }
+            ReserveDeathPublication(p);
         }
         try
         {

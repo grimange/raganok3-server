@@ -70,6 +70,8 @@ CombatService.LethalHitRolledBack (0)
 CombatService.MonsterDamageAdjusters (0)
 CombatService.MonsterDamageApplied (0)
 CombatService.PlayerDamageAdjusters (0)
+CombatService.PlayerDefeated (1)
+  CrfDungeonService.OnPlayerDefeated
 CombatService.PlayerDied (0)
 CombatService.PlayerKilled (0)
 CombatService.PlayerRevived (0)

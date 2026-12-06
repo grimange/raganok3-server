@@ -96,6 +96,7 @@ internal sealed partial class CrfDungeonService(InstanceService instances, Chara
             {
                 run.WaveReady = false;
                 await instances.ClearMonstersAsync(run.Room);
+                if (!run.IsLive) return;
                 run.Wave.Clear();
                 run.WaveIndex++;
             }
@@ -124,11 +125,21 @@ internal sealed partial class CrfDungeonService(InstanceService instances, Chara
         await session.SendGameAsync(DungeonService.Leave, new LeaveDungeonRsp { Result = valid ? 0 : ErrorCodes.SceneMissing });
     }
 
+    internal void OnPlayerDefeated(GameSession session)
+    {
+        if (_runs.TryGetValue(session.InstanceId, out var run) && run.IsMember(session))
+            Close(run);
+    }
+
     private void Close(CrfDungeonRun run)
     {
         if (run.Closing) return;
         run.Closing = true; // combat closes before any actor, scene or economic await
-        loop.TrackRuntimeDetached("CRF dungeon clear actors", () => instances.ClearMonstersAsync(run.Room));
+        loop.TrackRuntimeDetached("CRF dungeon clear actors", async () =>
+        {
+            await Task.Yield(); // leave the closing transition before starting room removal
+            await instances.ClearMonstersAsync(run.Room);
+        });
     }
 
     private async Task ReturnAsync(CrfDungeonRun run)
