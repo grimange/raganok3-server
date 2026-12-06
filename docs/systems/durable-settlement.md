@@ -96,3 +96,24 @@ conflict.
   for a window that contains one. The walk starts from `economy_meta.expired_seq`.
 - New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
   `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).
+
+## Daily reset and equipment appraisal evidence
+
+A daily reset moves `progress` and `daily` in one commit with its currency sinks. The frozen reset outcome
+binds the hashes of the blobs it writes to the request fingerprint. The reader requires `tasks` and
+`wild_afk` revisions exactly when their corresponding hashes are present. Story-disabled resets carry
+the original task bytes and revision forward. The rule also validates earlier receipts with the same
+outcome format.
+
+Login equipment normalization commits the inventory change and its receipt together before login sync.
+Appraisal-only changes have zero-quantity metadata legs with both fingerprints. Splitting an old
+equipment stack uses paired inventory relocation legs and retains the original GUID for the first piece.
+
+Older starter grants for items `2010121` and `2550120` predate journaled appraisal. The checker can
+account for the original transition from empty metadata to the inferred appraisal marker once per
+instance. It requires the retained original starter receipt and its typed item GUID, the original unit
+grant at that location, and an exact fingerprint at the first later witness. The witness can be another
+ledger entry or the closing snapshot. The comparison exports these matches as
+`HistoricalStarterAppraisals`. Quantities, locations and other metadata still go through normal
+reconciliation. The comparison leaves the receipts and holdings as stored. A compacted grant or pruned
+entry can remove the evidence needed to certify the historical transition.

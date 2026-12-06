@@ -197,6 +197,12 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 x.Part is not (RevisionStore.Progress or "daily" or "tasks" or "wild_afk")) ||
             EntityWrites.Count != 0 || EntityDeltaWrites.Count != 0)
             throw new InvalidOperationException("Daily reset needs one typed daily/tasks/currency child and optional AFK rollover.");
+        var hashes = DailyResetEvidence.Read(mutation.Outcome, mutation.RequestFingerprint).BlobHashes();
+        var writes = child.Parts.SelectMany(part => part.WrittenBlobs).ToArray();
+        if (writes.Length != hashes.Count ||
+            writes.Any(write => write.Role != mutation.ActorRoleId ||
+                hashes.GetValueOrDefault(write.Column) != DailyResetEvidence.Hash(write.Value)))
+            throw new InvalidDataException("Daily reset outcome and typed blob writes differ.");
     }
 
     private void ValidateOwnedExchangeShape()

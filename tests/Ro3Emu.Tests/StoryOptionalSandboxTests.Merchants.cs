@@ -27,6 +27,7 @@ public sealed partial class StoryOptionalSandboxTests
     {
         using var fixture = new MerchantFixture();
         await using var host = await StartSyntheticAsync(fixture.Configure);
+        var genesis = EconomySnapshotReader.Read(host.Service<AccountStore>().DatabasePath, fixture.Economy, "auto");
         await using var player = await host.InWorldAsync("PatrolMerchant");
         await using var other = await host.InWorldAsync("MerchantVisitor");
         await AssertLocalEndpoints(host, player);
@@ -59,6 +60,9 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Equal((3, 2), ReadMerchantCounters(host, role));
         Assert.Equal(3, DurableQuestReward(host, role));
         AssertMerchantLedger(host, fixture, cut, role, (-3 * SupplyPrice, -2 * TokenPrice, 6, 2), receipts: 4);
+        var whole = AssertCertifiedHistory(host, fixture.Economy, genesis);
+        Assert.Contains(whole.Receipts, r => r.CommandKind == "npc-shop-buy");
+        Assert.Contains(whole.Receipts, r => r.CommandKind == EconomyMutation.CrfQuestTurnIn);
     }
 
     private static async Task AssertMerchantClosedBeforePatrol(TestServer host, BotClient player, long npc)
@@ -444,7 +448,7 @@ public sealed partial class StoryOptionalSandboxTests
         public EconomyCatalog Economy { get; }
         public Catalogue Compatibility => _dialogue.Compatibility;
 
-        public MerchantFixture(bool seasonalCounters = false)
+        public MerchantFixture(bool seasonalCounters = false, bool includeLiveness = false)
         {
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", MerchantPack, "manifest.json"), Manifest);
             var catalogue = _dialogue.Compatibility;
@@ -469,6 +473,12 @@ public sealed partial class StoryOptionalSandboxTests
                 commodities["9871"]!["_iPurchaseTimesLimit"] = 5;
                 commodities["9873"]!["_iPurchaseTimesLimit"] = 5;
                 catalogue.Write(commodityConfig, commodities.ToJsonString());
+            }
+            if (includeLiveness)
+            {
+                var items = ReadTable(catalogue, "ItemConfig");
+                items["5"] = JsonNode.Parse("""{"_iID":5,"_iType":1,"_iStackLimit":999}""");
+                catalogue.Write("config/ItemConfig.json", items.ToJsonString());
             }
             Economy = EconomyCatalog.Load(catalogue.Root);
         }

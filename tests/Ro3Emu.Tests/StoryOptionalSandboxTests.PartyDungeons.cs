@@ -20,6 +20,7 @@ public sealed partial class StoryOptionalSandboxTests
     {
         using var fixture = new DungeonFixture(CrossingKeep);
         await using var host = await StartSyntheticAsync(fixture.Configure, CreateFakeClock());
+        var genesis = CellarEconomy(host, fixture);
         await using var leader = await host.InWorldAsync("KeepLeader");
         await using var partner = await host.InWorldAsync("KeepPartner");
         await using var rival = await host.InWorldAsync("KeepRival");
@@ -62,6 +63,7 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Equal(0, WatchSupply(host, KeepRole(rival)));
         Assert.Equal(0, WatchSupply(host, KeepRole(scout)));
         AssertKeepLedger(host, fixture, opening, first.Room.Id, KeepRole(leader), KeepRole(partner));
+        AssertCertifiedHistory(host, fixture, genesis);
         AssertStockFieldMonster(host, outside);
     }
 
@@ -353,12 +355,8 @@ public sealed partial class StoryOptionalSandboxTests
         var exact = EconomyExactnessChecker.Check(opening, closing, ledger);
         Assert.All(exact.Assets, asset => Assert.Equal(("0", "0"), (asset.Residual, asset.LegResidual)));
         Assert.All(exact.Locations, location => Assert.Equal("0", location.Residual));
-        // The full ledger and quantities reconcile. Scope item-fingerprint evidence to the authored award.
+        Assert.DoesNotContain(exact.Issues, issue => issue.Kind == EconomyIssueKind.Corruption);
         var reward = new EconomyAsset(EconomyAssetKind.Item, SupplyItem);
-        var rewardOnly = EconomyExactnessChecker.Check(
-            opening with { Holdings = [.. opening.Holdings.Where(h => h.Asset == reward)] },
-            closing with { Holdings = [.. closing.Holdings.Where(h => h.Asset == reward)] }, ledger);
-        Assert.DoesNotContain(rewardOnly.Issues, issue => issue.Kind == EconomyIssueKind.Corruption);
         var earns = ledger.Receipts.Where(r => r.CommandKind == "dungeon-obligation-earn").ToArray();
         var deliveries = ledger.Receipts.Where(r => r.CommandKind == EconomyMutation.CrfPartyDungeonReward).ToArray();
         Assert.Equal(roles.Order(), earns.Select(r => r.ActorRoleId).Order());

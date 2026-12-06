@@ -89,7 +89,7 @@ public sealed partial class CharacterService
             // The kit and its Zeny enter the economy ledger as starter grants (EconomyReason.StarterGrant), so the
             // panel's duplication check sees where a new character's first items came from.
             tx.WithEconomy(FamilyEconomy(session, StarterKitEconomyKind, [], StarterKit,
-                new { Operation = "starter-kit", Items = session.Items, Progress = progress }));
+                new { Operation = "starter-kit", Items = session.Items, Progress = progress, EquipmentMigrationJournaled = true }));
             var items = session.Items;
             await roles.CommitAsync(tx, "character/starter-kit", receipts =>
             {
@@ -171,13 +171,14 @@ public sealed partial class CharacterService
                 additions.Add(copy);
             }
         }
+        List<InvItem> migrated = [.. session.Items.Select(i => replacements.GetValueOrDefault(i.Guid, i)), .. additions];
         var builder = roles.NewTransaction();
-        foreach (var item in replacements.Values) builder.ItemUpdate(item);
-        var inserted = additions.Select(item => builder.Add(new ItemWritePlan(ItemWriteKind.Insert,
-            role: session.Role!.Id, items: [item]))).ToArray();
-        var receipts = roles.Commit(builder, "character/equipment-migration");
-        for (int i = 0; i < additions.Count; i++) additions[i].Guid = ((long[])receipts[inserted[i]]!)[0];
-        session.Items = [.. session.Items.Select(i => replacements.GetValueOrDefault(i.Guid, i)), .. additions];
+        int itemReceipt = builder.ItemDelta(session.Role!.Id, session.Items, migrated);
+        builder.WithEconomy(FamilyEconomy(session, CharacterFamilyEconomy.EquipmentMigrationKind, [], [],
+            new { Version = 1 }));
+        var guids = (long[])roles.Commit(builder, "character/equipment-migration")[itemReceipt]!;
+        for (int i = 0; i < migrated.Count; i++) migrated[i].Guid = guids[i];
+        session.Items = migrated;
     }
 
     /// <summary>Full syncs of the role datasets, after role select (5066 must precede 5009: currency merges into it).</summary>

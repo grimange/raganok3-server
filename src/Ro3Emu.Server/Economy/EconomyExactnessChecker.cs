@@ -21,6 +21,7 @@ public static class EconomyExactnessChecker
         var after = Balances(closing, "closing", issues);
         var assets = new List<EconomyResidual>();
         var locations = new List<EconomyLocationResidual>();
+        var appraisals = new List<EconomyStarterAppraisal>();
         void Unknown(string key, string detail) => issues.Add(new(EconomyIssueKind.Coverage, key, detail));
         void Fail(string key, string detail) => issues.Add(new(EconomyIssueKind.Corruption, key, detail));
 
@@ -79,13 +80,14 @@ public static class EconomyExactnessChecker
                 locations.Add(new(key.Asset, key.Location, N(residual)));
                 if (residual != 0) Fail($"location/{key}", $"Unexplained owner/location delta {residual}");
             }
-            ValidateFingerprints(opening, closing, ledger, issues);
+            ValidateFingerprints(opening, closing, ledger, appraisals, issues);
             ValidateCommittedBalances(before, ledger, issues);
             ValidateRewardProgress(opening, closing, ledger, issues);
         }
         var verdict = issues.Any(x => x.Kind == EconomyIssueKind.Corruption) ? EconomyVerdict.Fail
             : issues.Count != 0 || uncovered.Length != 0 ? EconomyVerdict.NotMeasured : EconomyVerdict.Pass;
-        return new(verdict, assets, locations, [.. issues.Distinct()], uncovered);
+        return new(verdict, assets, locations, [.. issues.Distinct()], uncovered)
+        { HistoricalStarterAppraisals = appraisals };
     }
 
     private static void ValidateRewardProgress(EconomySnapshot opening, EconomySnapshot closing,
@@ -270,13 +272,17 @@ public static class EconomyExactnessChecker
             issues.Add(new(EconomyIssueKind.Corruption, key, "Invalid denomination, owner or location identity"));
     }
 
-    private static void ValidateFingerprints(EconomySnapshot opening, EconomySnapshot closing, EconomyLedgerWindow ledger, List<EconomyIssue> issues)
+    private static void ValidateFingerprints(EconomySnapshot opening, EconomySnapshot closing, EconomyLedgerWindow ledger,
+        List<EconomyStarterAppraisal> appraisals, List<EconomyIssue> issues)
     {
         var initial = opening.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
         var final = closing.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
         var states = new Dictionary<BalanceKey, string?>(initial.ToDictionary(x => x.Key, x => (string?)x.Value));
+        var originalGrants = ledger.CompleteHistory
+            ? ledger.HistoricalStarterGrants.ToDictionary(g => new BalanceKey(g.Asset, g.Location))
+            : [];
         var order = ledger.Receipts.GroupBy(x => x.OperationId).ToDictionary(x => x.Key, x => x.First().CommitOrder);
         foreach (var leg in ledger.Legs.OrderBy(x => x.CommitSequence).ThenBy(x => order.GetValueOrDefault(x.OperationId)).ThenBy(x => x.LegNumber))
         {
@@ -285,13 +291,25 @@ public static class EconomyExactnessChecker
                 ((leg.Delta < 0 && string.IsNullOrEmpty(leg.BeforeFingerprint)) || (leg.Delta > 0 && string.IsNullOrEmpty(leg.AfterFingerprint))))
                 issues.Add(new(EconomyIssueKind.Coverage, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Item debit/credit lacks fingerprint evidence"));
             if (leg.BeforeFingerprint == null && leg.AfterFingerprint == null && !initial.ContainsKey(key) && !final.ContainsKey(key)) continue;
-            if (leg.BeforeFingerprint != states.GetValueOrDefault(key))
+            if (!Matches(key, leg.BeforeFingerprint))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Before fingerprint does not match the committed state chain"));
+            if (originalGrants.TryGetValue(key, out var grant) && grant.GrantOperationId != leg.OperationId)
+                originalGrants.Remove(key);
             states[key] = leg.AfterFingerprint;
         }
         foreach (var key in states.Keys.Concat(final.Keys).Distinct())
-            if (states.GetValueOrDefault(key) != final.GetValueOrDefault(key))
+            if (!Matches(key, final.GetValueOrDefault(key)))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{key}", "Closing instance fingerprint differs from ledger evidence"));
+
+        bool Matches(BalanceKey key, string? witnessed)
+        {
+            string? expected = states.GetValueOrDefault(key);
+            if (expected == witnessed) return true;
+            if (expected != HistoricalStarterAppraisal.Before || witnessed != HistoricalStarterAppraisal.After ||
+                !originalGrants.Remove(key, out var evidence)) return false;
+            appraisals.Add(evidence);
+            return true;
+        }
     }
 
     private static void ValidateCommittedBalances(Dictionary<BalanceKey, BigInteger> before, EconomyLedgerWindow ledger, List<EconomyIssue> issues)

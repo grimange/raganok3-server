@@ -11,6 +11,9 @@ namespace Ro3Emu.Server.Accounts;
 /// </summary>
 public sealed class InvItem
 {
+    /// <summary>ItemAttrTypeEnum appraisal marker. A value of 1 permits wearing the item.</summary>
+    internal const int AppraisalAttribute = 3;
+
     public long Guid { get; set; }
     public int Entry { get; set; }
     public int Stack { get; set; }

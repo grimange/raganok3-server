@@ -124,7 +124,11 @@ public sealed partial class StoryOptionalSandboxTests
         }
 
         await host.RestartAsync();
+        var restart = ReadWatchEconomy(host, fixture);
+        Assert.Equal(settlement?.Receipt.CommitSequence ?? opening.Cut.CommitSequence, restart.Cut.CommitSequence);
         await using var returned = await host.InWorldAsync("WatchRecovery", create: false);
+        var relog = AssertCertifiedHistory(host, fixture.Merchant.Economy, restart);
+        Assert.Equal(CharacterFamilyEconomy.EquipmentMigrationKind, Assert.Single(relog.Receipts).CommandKind);
         var map = host.Session(returned).RuntimeMap;
         Assert.Equal(committed ? 3 : 0, WatchSupply(host, role));
         Assert.Empty((await WatchOffer(host, returned)).Choices);
@@ -136,11 +140,10 @@ public sealed partial class StoryOptionalSandboxTests
             var receipt = Assert.IsType<EconomyPersistedReceipt>(EconomyReceiptReader.Read(database, paid.Receipt.OperationId));
             Assert.Equal(paid.Receipt.SourceKey, receipt.SourceKey);
             Assert.Equal(paid.Receipt.Outcome, receipt.Outcome);
-            Assert.Equal(receipt.CommitSequence, ReadWatchEconomy(host, fixture).Cut.CommitSequence);
+            Assert.Equal(restart.Cut.CommitSequence, receipt.CommitSequence);
             await ReplayWatchReward(host, returned, role, paid.Plan, receipt);
-            Assert.Equal(receipt.CommitSequence, ReadWatchEconomy(host, fixture).Cut.CommitSequence);
         }
-        else Assert.Equal(opening.Cut.CommitSequence, ReadWatchEconomy(host, fixture).Cut.CommitSequence);
+        Assert.Equal(relog.ThroughInclusive, ReadWatchEconomy(host, fixture).Cut.CommitSequence);
 
         host.FakeClock!.Advance(TimeSpan.FromDays(1));
         await host.AdvanceAsync(TimeSpan.FromSeconds(1));

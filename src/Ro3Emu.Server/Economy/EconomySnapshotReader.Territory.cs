@@ -328,6 +328,8 @@ public static partial class EconomySnapshotReader
                 {
                     switch (stateKey)
                     {
+                        // The CRF calendar origin drives seasonal gates; the resulting assets have their own stores.
+                        case "crf_server_open_date":
                         case "season_start":
                             if (!DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                                 DateTimeStyles.None, out _)) throw new FormatException("Invalid season start date.");

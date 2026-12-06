@@ -204,12 +204,13 @@ public sealed partial class StoryOptionalSandboxTests
 
     private sealed class DungeonFixture : IDisposable
     {
-        internal MerchantFixture Merchant { get; } = new();
+        internal MerchantFixture Merchant { get; }
         private readonly string _directory = Directory.CreateTempSubdirectory("ro3emu-cellar-").FullName;
         internal string Manifest => Path.Combine(_directory, "manifest.json");
 
-        internal DungeonFixture(string pack = CrossingCellar)
+        internal DungeonFixture(string pack = CrossingCellar, bool includeLiveness = false)
         {
+            Merchant = new MerchantFixture(includeLiveness: includeLiveness);
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", pack, "manifest.json"), Manifest);
             if (pack != CrossingKeep) return;
             var catalogue = Merchant.Compatibility;

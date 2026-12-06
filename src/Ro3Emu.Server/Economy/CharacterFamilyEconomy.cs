@@ -3,6 +3,12 @@ namespace Ro3Emu.Server.Economy;
 /// <summary>Bounded family command/part/reason policy. Existing NPC, reward, and pet receipts retain their schemas.</summary>
 internal static class CharacterFamilyEconomy
 {
+    /// <summary>A new character's kit grants a Novice Dagger and a Cotton Shirt.</summary>
+    internal const int StarterWeapon = 2010121, StarterArmor = 2550120;
+
+    /// <summary>The receipt for the first-login starter grant. Earlier kits have no receipt.</summary>
+    internal const string StarterKitKind = "cd13a/character-starter-kit";
+
     internal static bool IsKind(string kind) => kind.StartsWith("cd13a/", StringComparison.Ordinal) &&
         new[] { "character", "equipment", "appraisal", "enchant", "card", "shop" }
             .Any(family => kind[6..].StartsWith(family + "-", StringComparison.Ordinal));
@@ -19,6 +25,7 @@ internal static class CharacterFamilyEconomy
     /// theme or background (personal), 349 a chat cosmetic (social_outfit), 112 / 105 / 2 nothing but the item;
     /// bag_state carries the item's cooldown.</summary>
     internal const string ItemActionKind = "cd13a/character-item-action";
+    internal const string EquipmentMigrationKind = "cd13a/character-equipment-migration";
 
     internal static IReadOnlySet<string> AllowedBlobs(string kind)
     {
@@ -46,7 +53,7 @@ internal static class CharacterFamilyEconomy
         "cd13a/character-gm-grant" or "cd13a/character-gm-remove" or "cd13a/character-gm-clear" =>
             (EconomyReason.GmRemove, EconomyReason.GmGrant),
         // A new character's kit at its first login (CharacterService.FinishLoadAsync): goods only.
-        "cd13a/character-starter-kit" => (EconomyReason.ItemUse, EconomyReason.StarterGrant),
+        StarterKitKind => (EconomyReason.ItemUse, EconomyReason.StarterGrant),
         // Login replacement of legacy unusable 1255010 Blue Cards placeholders with rolled Blue Cards (CharacterService.FinishLoadAsync).
         "cd13a/character-blue-card-migration" => (EconomyReason.ItemUse, EconomyReason.ActivityReward),
         _ => kind[6..].Split('-')[0] switch

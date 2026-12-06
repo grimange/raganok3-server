@@ -112,6 +112,9 @@ public sealed record EconomyReceipt(long CommitSequence, string OperationId, int
 }
 public sealed record EconomySourceClaim(string SourceKey, string OperationId);
 
+/// <summary>Original starter grant whose instance can account for the historical appraisal marker transition.</summary>
+public sealed record EconomyStarterAppraisal(string GrantOperationId, EconomyAsset Asset, EconomyLocation Location);
+
 /// <summary>
 /// An adapter must certify the entire (FromExclusive, ThroughInclusive] range and retained source claims.
 /// In-memory boundary bound to the persisted receipt/watermark and archive reader.
@@ -129,6 +132,8 @@ public sealed record EconomyLedgerWindow(string RealmId, string CatalogVersion, 
     /// <summary>Receipts read whose intent was compacted (ReceiptRetention): their sequence, legs and source claims
     /// were certified, their intent amounts and leg reasons could not be.</summary>
     public int CompactedReceipts { get; init; }
+
+    internal IReadOnlyList<EconomyStarterAppraisal> HistoricalStarterGrants { get; init; } = [];
 }
 
 public enum EconomyVerdict { Pass, Fail, NotMeasured }
@@ -138,4 +143,7 @@ public sealed record EconomyResidual(EconomyAsset Asset, string Opening, string 
 public sealed record EconomyLocationResidual(EconomyAsset Asset, EconomyLocation Location, string Residual);
 public sealed record EconomyCheckResult(EconomyVerdict Verdict, IReadOnlyList<EconomyResidual> Assets,
     IReadOnlyList<EconomyLocationResidual> Locations, IReadOnlyList<EconomyIssue> Issues,
-    IReadOnlyList<string> UncoveredMutationFamilies);
+    IReadOnlyList<string> UncoveredMutationFamilies)
+{
+    public IReadOnlyList<EconomyStarterAppraisal> HistoricalStarterAppraisals { get; init; } = [];
+}

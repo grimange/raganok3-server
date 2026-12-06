@@ -44,8 +44,8 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal const int BaseExpItem = ItemId.BaseExp;
     internal const int JobExpItem = ItemId.JobExp;
 
-    /// <summary>ItemAttrTypeEnum keys: 3 = appraised (equipment can be worn only when 1), 10001 = set-up source.</summary>
-    internal const int AttrAppraise = 3;
+    internal const int AttrAppraise = InvItem.AppraisalAttribute;
+    /// <summary>ItemAttrTypeEnum key for the set-up source.</summary>
     internal const int AttrSetUpSource = 10001;
 
     /// <summary>Assigned by EmblemService: per-instance generated itemInfos for ItemConfig type 8/subtype 800.</summary>
@@ -105,11 +105,12 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     internal KillBagSync? KillBags { get; set; }
 
     /// <summary>What a new character finds in the bag: Beginner Potions, a Novice Dagger, a Cotton Shirt, some Zeny.</summary>
-    internal static readonly (int Entry, int Count)[] StarterKit = [(1000000, 20), (2010121, 1), (2550120, 1), (ZenyId, 1000)];
+    internal const int StarterWeapon = CharacterFamilyEconomy.StarterWeapon, StarterArmor = CharacterFamilyEconomy.StarterArmor;
+    internal static readonly (int Entry, int Count)[] StarterKit = [(1000000, 20), (StarterWeapon, 1), (StarterArmor, 1), (ZenyId, 1000)];
 
     /// <summary>The ledger receipt of a starter kit (CharacterFamilyEconomy: its goods are StarterGrant sources). A
     /// character with the kit and no such receipt got it before the kit was recorded (PanelBackend's duplication check).</summary>
-    internal const string StarterKitEconomyKind = "cd13a/character-starter-kit";
+    internal const string StarterKitEconomyKind = CharacterFamilyEconomy.StarterKitKind;
 
     /// <summary>The ledger receipt of replacing legacy unusable 1255010 Blue Cards placeholders at login.</summary>
     internal const string BlueCardMigrationEconomyKind = "cd13a/character-blue-card-migration";

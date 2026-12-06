@@ -148,6 +148,8 @@ internal sealed class FamilyEconomyTransactionPlan(RoleItemPlan child, EconomyMu
                 !allowedBlobs.Contains(key.Part)) ||
             !RoleWrites.Contains(RevisionStore.Role(mutation.ActorRoleId, RevisionStore.Inventory)) ||
             RoleWrites.Distinct().Count() != child.Parts.Count ||
+            mutation.CommandKind == CharacterFamilyEconomy.EquipmentMigrationKind &&
+                (child.Parts.Count != 1 || child.Guards.Count != 0 || mutation.Costs.Count != 0 || mutation.Goods.Count != 0) ||
             mutation.CommandKind == "cd13b/genre-apply" &&
                 (child.Parts.Count != 11 || !child.Parts.Any(part => part is RoleProgressWritePlan) ||
                  genreParts.Any(name => child.Parts.Count(part => part is RoleBlobWritePlan blob &&

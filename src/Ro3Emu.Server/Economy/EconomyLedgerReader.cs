@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Numerics;
@@ -36,7 +37,10 @@ public static class EconomyLedgerReader
         bool complete = issues.Count == 0;
         return new(storedRealm, catalog.Version, EconomySnapshotReader.CoverageVersion, fromExclusive, throughInclusive, complete,
             pass.Legs, pass.Receipts, pass.Prior, issues, EconomySnapshotReader.UncoveredFamilies)
-        { CompactedReceipts = pass.CompactedOps.Count };
+        {
+            CompactedReceipts = pass.CompactedOps.Count,
+            HistoricalStarterGrants = [.. pass.HistoricalStarterGrants.Values]
+        };
     }
 
     private static (string StoredRealm, long Watermark, long PrunedSequence) ReadMetadata(SqliteConnection db, SqliteTransaction tx,
@@ -74,6 +78,9 @@ public static class EconomyLedgerReader
         internal List<EconomySourceClaim> Prior { get; } = [];
         internal List<EconomyLeg> Legs { get; } = [];
         internal HashSet<string> CompactedOps { get; } = new(StringComparer.Ordinal);
+
+        internal Dictionary<(EconomyAsset, EconomyLocation), EconomyStarterAppraisal> HistoricalStarterGrants { get; } = [];
+        private readonly Dictionary<string, long[]> _originalStarterKits = new(StringComparer.Ordinal);
 
         private readonly List<EconomyLeg> _allTransferLegs = [];
         private readonly Dictionary<long, (string Operation, int Count, string Source, long Actor, string Kind)> _allReceipts = [];
@@ -306,11 +313,16 @@ public static class EconomyLedgerReader
         private (EconomyRewardEvidence? Reward, long? Before, long? After) ValidateEconomicReceipt(
             SqliteDataReader row, long seq, string op, string source, string commandKind, object?[] typedChildren)
         {
-            var (beforeProgress, afterProgress) = ValidateRevisions(row.GetString(12), row.GetString(13),
-                row.GetInt64(6), commandKind, typedChildren);
+            var outcome = (byte[])row.GetValue(10);
             var parsed = ValidateIntentPayload((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source,
-                row.GetInt64(14), (byte[])row.GetValue(10));
+                row.GetInt64(14), outcome);
+            var reset = commandKind == "cd13e/daily-reset" ? DailyResetEvidence.Read(outcome, row.GetString(8)) : null;
+            var (beforeProgress, afterProgress) = ValidateRevisions(row.GetString(12), row.GetString(13),
+                row.GetInt64(6), commandKind, typedChildren, reset);
+            if (commandKind == CharacterFamilyEconomy.StarterKitKind &&
+                HistoricalStarterAppraisal.IsOriginalOutcome(outcome))
+                _originalStarterKits.Add(op, (long[])typedChildren[0]!);
             bool dungeonReceipt = commandKind is "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward or "dungeon-obligation-earn";
             if (dungeonReceipt && !_obligationSchemaChecked)
             {
@@ -424,6 +436,7 @@ public static class EconomyLedgerReader
                 Counterparty: counterparty,
                 BeforeFingerprint: row.IsDBNull(15) ? null : row.GetString(15),
                 AfterFingerprint: row.IsDBNull(16) ? null : row.GetString(16), SourceKey: source);
+            TrackHistoricalStarterGrant(leg);
             if (_escrowTransfers.ContainsKey(op))
             {
                 if (!_escrowAllLegs.TryGetValue(op, out var economicLegs))
@@ -447,6 +460,20 @@ public static class EconomyLedgerReader
             AccumulateEntryTotals(op, asset, leg, command, economic, escrow, isEvent);
             ValidateEntryReason(seq, op, asset, leg, command, economic, escrow, isEvent, eventIntent);
             ValidateEntryFingerprintsAndLocation(seq, op, source, asset, location, leg, command, economic, escrow, isEvent);
+        }
+
+        private void TrackHistoricalStarterGrant(EconomyLeg leg)
+        {
+            if (!HistoricalStarterAppraisal.IsStarterEquipment(leg.Asset)) return;
+            var key = (leg.Asset, leg.Location);
+            if (_originalStarterKits.TryGetValue(leg.OperationId, out var guids) &&
+                long.TryParse(leg.Location.Instance, NumberStyles.None, CultureInfo.InvariantCulture, out long guid) &&
+                guids.Contains(guid) &&
+                leg is { Kind: EconomyLegKind.Source, Reason: EconomyReason.StarterGrant, Delta: 1, BeforeFingerprint: null } &&
+                leg.AfterFingerprint == HistoricalStarterAppraisal.Before)
+                HistoricalStarterGrants.TryAdd(key, new(leg.OperationId, leg.Asset, leg.Location));
+            else if (leg.CommitSequence <= fromExclusive)
+                HistoricalStarterGrants.Remove(key);
         }
 
         private void AccumulateEntryTotals(string op, EconomyAsset asset, EconomyLeg leg, string? command,
@@ -1009,7 +1036,7 @@ public static class EconomyLedgerReader
     }
 
     private static (long? BeforeProgress, long? AfterProgress) ValidateRevisions(string beforeJson, string afterJson, long actorRole,
-        string commandKind, object?[] childReceipts)
+        string commandKind, object?[] childReceipts, DailyResetEvidence? reset)
     {
         using var before = JsonDocument.Parse(beforeJson);
         using var after = JsonDocument.Parse(afterJson);
@@ -1025,11 +1052,9 @@ public static class EconomyLedgerReader
         if (EconomyMutation.IsFamilyKind(commandKind) || EconomyMutation.IsProgressionKind(commandKind))
             return ValidateFamilyRevisions(bParts, aParts, commandKind, childReceipts);
 
-        var (required, allowed) = RequiredAndAllowedRevisionParts(commandKind);
+        var (required, allowed) = reset == null ? RequiredAndAllowedRevisionParts(commandKind) : DailyResetParts(reset);
         bool library = bParts.ContainsKey("library"), followup = bParts.ContainsKey("task_followup");
-        if (commandKind == "cd13e/daily-reset" &&
-            (childReceipts.Length != (bParts.ContainsKey("wild_afk") ? 2 : 1) ||
-             bParts.ContainsKey("wild_afk") != (childReceipts.Length == 2)))
+        if (reset != null && childReceipts.Length != (reset.Afk == null ? 1 : 2))
             throw new InvalidDataException("Daily reset child/revision shape is incomplete.");
         int expectedChildren = commandKind switch
         {
@@ -1068,6 +1093,7 @@ public static class EconomyLedgerReader
             : FamilyEconomyTransactionPlan.AllowedBlobsForKind(commandKind)).Append("inventory").Append("progress")
             .ToHashSet(StringComparer.Ordinal);
         if (bParts.Count != childCount || !bParts.ContainsKey("inventory") || bParts.Keys.Except(familyParts).Any() ||
+            commandKind == CharacterFamilyEconomy.EquipmentMigrationKind && childCount != 1 ||
             commandKind == "cd13b/genre-apply" &&
                 (childCount != 11 || bParts.Count != 11 ||
                  new[] { "inventory", "progress", "genre", "stat_plans", "skill_plans", "equip_plans",
@@ -1077,6 +1103,12 @@ public static class EconomyLedgerReader
                 !aParts.TryGetValue(x.Key, out long next) || next != checked(x.Value + 1)))
             throw new InvalidDataException("Receipt revision vector is incomplete or nonconsecutive.");
         return bParts.TryGetValue("progress", out long familyBefore) ? (familyBefore, aParts["progress"]) : (null, null);
+    }
+
+    private static (string[] Required, string[] Allowed) DailyResetParts(DailyResetEvidence reset)
+    {
+        string[] parts = ["progress", .. reset.BlobHashes().Keys];
+        return (parts, parts);
     }
 
     private static (string[] Required, string[] Allowed) RequiredAndAllowedRevisionParts(string commandKind)
@@ -1099,7 +1131,6 @@ public static class EconomyLedgerReader
             "cd13e/library-award" => ["inventory", "progress", "library"],
             "cd13e/firstheart-award" => ["inventory", "progress", "first_heart"],
             "cd13e/daily-stage" => ["inventory", "progress", "daily"],
-            "cd13e/daily-reset" => ["progress", "daily", "tasks"],
             "cd13e/journey-victory" => ["inventory", "progress", "new_activities", "dungeons"],
             "dungeon-obligation-earn" => [],
             _ => ["inventory", "progress"]
@@ -1108,7 +1139,6 @@ public static class EconomyLedgerReader
         {
             "monster-kill" => ["inventory", "progress", "library", "task_followup", "tower", "tasks", "wild_afk", "area_concur",
                 "life_restrict", RoleStore.CrfQuestColumn],
-            "cd13e/daily-reset" => [.. required, "wild_afk"],
             "gather-yield" or EconomyMutation.CrfPartyDungeonReward => [.. required, "library", "task_followup"],
             "dungeon-reward" => [.. required, "auction_order", "library", "task_followup"],
             // The Job EXP catch-up commits its marker with its EXP (CharacterService.JobExpCatchUp).
@@ -1332,6 +1362,8 @@ public static class EconomyLedgerReader
         var goods = root.GetProperty("Goods").Deserialize<EconomyQuantity[]>()
             ?? throw new InvalidDataException("Intent goods are absent.");
         bool family = EconomyMutation.IsFamilyKind(command) || EconomyMutation.IsProgressionKind(command);
+        if (command == CharacterFamilyEconomy.EquipmentMigrationKind && (costs.Length != 0 || goods.Length != 0))
+            throw new InvalidDataException("Equipment migration cannot authorize item or currency amounts.");
         bool reward = EconomyMutation.IsRewardCommand(command);
         bool earned = command == "dungeon-obligation-earn";
         if ((!family && !reward && !earned && command != "cd13e/daily-reset" && costs.Length + goods.Length == 0) ||

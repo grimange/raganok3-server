@@ -110,3 +110,25 @@ dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~StoryOpti
 The tests use invented catalogue data, dedicated temporary state and real loopback protocol connections.
 They compare the sandbox and standard profiles on separate databases. Visual behavior and compatibility
 with the reconstructed client are tracked separately in CRF-2 and Phase 2.
+
+For a disposable whole-history ledger run, append these options when starting the isolated host and keep
+them set on restart.
+
+```text
+--Ro3Emu:ReceiptRetention:Days=0 --Ro3Emu:ReceiptRetention:MailDays=0
+--Ro3Emu:ReceiptRetention:LedgerDays=0 --Ro3Emu:ReceiptRetention:ExpireDays=0
+```
+
+With `CRF_DATABASE` set to the isolated SQLite database path, take an opening snapshot after host startup
+and before creating roles. Use the same database and catalogue for the final comparison.
+
+```sh
+dotnet run --project tools/EconomyProbe -c Release -- snapshot \
+  "$CRF_DATABASE" "$CRF_CATALOGUE" auto "$CRF_STATE/ledger-opening"
+dotnet run --project tools/EconomyProbe -c Release -- compare \
+  "$CRF_DATABASE" "$CRF_CATALOGUE" auto "$CRF_STATE/ledger-opening.json" "$CRF_STATE/ledger-final"
+```
+
+Check the report for complete history, zero asset and location residuals, and fingerprint or schema
+errors. `NotMeasured` reports declared coverage limits. The applicable ledger checks and the report of
+historical appraisal matches remain available in the JSON artifact.
