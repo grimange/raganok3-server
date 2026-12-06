@@ -397,13 +397,16 @@ public sealed partial class DungeonService
     /// <summary>The auction runs of the role's pending obligations, read before the role select admits so it
     /// can reserve them up front.</summary>
     internal async Task<Ownership.ReservationKey[]> LoginKeysAsync(long roleId) =>
-        [.. (await _obligations.PendingAsync(roleId)).Select(row => RunKey(row.RoomId)).Distinct()];
+        [.. (await _obligations.PendingAsync(roleId)).Where(StockObligation).Select(row => RunKey(row.RoomId)).Distinct()];
+
+    private static bool StockObligation(DungeonRewardObligation row) =>
+        !row.Key.StartsWith(EconomyMutation.CrfPartyDungeonSource, StringComparison.Ordinal);
 
     /// <summary>Login and new entry both drain already earned grants before a later dungeon can spend allowances.</summary>
     public async Task DeliverPendingAsync(GameSession s)
     {
         if (s.Role == null || s.Instances.Dungeons == null) return;
-        foreach (var row in _obligations.Pending(s.Role.Id))
+        foreach (var row in _obligations.Pending(s.Role.Id).Where(StockObligation))
         {
             // Inside the role select only the obligations it reserved are delivered; one frozen after its admission
             // stays durable and pending for the next entry or login.

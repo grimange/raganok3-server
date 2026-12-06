@@ -129,6 +129,7 @@ internal static class StoryOptionalSandbox
         CharacterService.PackItems => AllowsFunction(Bag),
         SceneService.SceneTeleport or SceneService.NpcInteraction or MsgId.SceneLineInfo or MsgId.SwitchSceneLine => AllowsFunction(Map),
         ShopService.BuyCommodity or ShopService.BatchBuyCommodity or DungeonService.Leave => true,
+        _ when PartyMessages.Includes(id) => true,
         MsgId.Heartbeat or MsgId.LoginRoleCreate or MsgId.LoginRoleSelect or MsgId.UploadClientSdkInfo
             or MsgId.PreSwitchRole or MsgId.Logout or MsgId.SceneLoaded or MsgId.ClientEnterMainUi or MsgId.SaveSetting
             or MsgId.Walk or MsgId.ChangeFace or GuideService.UpdateGuide or GuideService.CompleteGuide => true,

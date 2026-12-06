@@ -6,7 +6,7 @@ using Ro3Emu.Server.Maps;
 namespace Ro3Emu.Server.Content;
 
 internal sealed record CrfDungeonDefinition(CrfContentId Id, long Scene, int DurationSeconds,
-    CrfDialogueCondition[] EntryWhen, CrfDungeonWave[] Waves, CrfQuantity Reward);
+    CrfDialogueCondition[] EntryWhen, CrfDungeonWave[] Waves, CrfQuantity Reward, int PartySize = 1);
 
 internal sealed record CrfDungeonWave(int MonsterTemplateId, MapPoint[] Points);
 
@@ -20,7 +20,7 @@ internal sealed partial class CrfPackLoader
         : VersionSeven(SchemaVersion, Id, Npcs, Spawns, Dependencies, Quests, Dialogues, Merchants, Encounters);
 
     private sealed record AuthoredDungeon(string Id, long Scene, int DurationSeconds, Condition?[] EntryWhen,
-        AuthoredWave?[] Waves, string Completion, string Return, CrfQuantity Reward);
+        AuthoredWave?[] Waves, string Completion, string Return, CrfQuantity Reward, int PartySize = 1);
     private sealed record AuthoredWave(int MonsterTemplateId, Position?[] Points);
 
     private void CheckDungeonIds(VersionEight pack, HashSet<string> ids)
@@ -56,23 +56,28 @@ internal sealed partial class CrfPackLoader
     {
         if (entry.DurationSeconds is < 1 or > MaxDungeonDurationSeconds)
             throw Invalid(key + ".durationSeconds", $"expected 1 to {MaxDungeonDurationSeconds} seconds");
-        if (entry.Completion != "defeatAllWaves") throw Invalid(key + ".completion", "expected defeatAllWaves");
+        if (entry.PartySize is not (1 or 2)) throw Invalid(key + ".partySize", "expected 1 or 2");
+        string completion = entry.PartySize == 2 ? "defeatBoss" : "defeatAllWaves";
+        if (entry.Completion != completion) throw Invalid(key + ".completion", $"expected {completion}");
         if (entry.Return != "entryPoint") throw Invalid(key + ".return", "expected entryPoint");
         if (entry.Waves.Length != 2) throw Invalid(key + ".waves", "expected two ordered waves");
         CheckCrfReward(entry.Reward.ItemId, entry.Reward.Count, key);
         var map = ReadMap(entry.Scene, key);
         if (scenes.BornPoint(entry.Scene) is not { } born || map.Nav is not { } nav || !nav.IsWalkable(born.X, born.Y, born.Z))
             throw Invalid(key + ".scene", "the scene needs a walkable born point");
-        var waves = entry.Waves.Select((wave, i) => LoadDungeonWave(map, wave, Key(key + ".waves", i))).ToArray();
+        var waves = entry.Waves.Select((wave, i) => LoadDungeonWave(map, wave, entry.PartySize == 2 && i == 1, Key(key + ".waves", i))).ToArray();
+        if (entry.PartySize == 2 && waves[^1].Points.Length != 1)
+            throw Invalid(key + ".waves[1].points", "expected one boss spawn point");
         return new(new(pack.Manifest.Id, entry.Id), entry.Scene, entry.DurationSeconds,
-            LoadConditions(pack, entry.EntryWhen, quests, key + ".entryWhen"), waves, entry.Reward);
+            LoadConditions(pack, entry.EntryWhen, quests, key + ".entryWhen"), waves, entry.Reward, entry.PartySize);
     }
 
-    private CrfDungeonWave LoadDungeonWave(MapWorld map, AuthoredWave? input, string key)
+    private CrfDungeonWave LoadDungeonWave(MapWorld map, AuthoredWave? input, bool boss, string key)
     {
         var wave = input ?? throw Invalid(key, "expected a wave");
-        if (wave.MonsterTemplateId < 1 || NPCConfig.Get(data, wave.MonsterTemplateId) is not { IsOrdinaryMonster: true })
-            throw Invalid(key + ".monsterTemplateId", "expected an ordinary monster NPCConfig template");
+        var template = NPCConfig.Get(data, wave.MonsterTemplateId);
+        if (!(boss ? template?.IsBossMonster : template?.IsOrdinaryMonster).GetValueOrDefault())
+            throw Invalid(key + ".monsterTemplateId", boss ? "expected a boss NPCConfig template" : "expected an ordinary monster NPCConfig template");
         if (wave.Points.Length is < 1 or > MaxGroupPoints)
             throw Invalid(key + ".points", $"expected 1 to {MaxGroupPoints} spawn points");
         var points = wave.Points.Select((point, i) => ReadPoint(map, point, Key(key + ".points", i))).ToArray();

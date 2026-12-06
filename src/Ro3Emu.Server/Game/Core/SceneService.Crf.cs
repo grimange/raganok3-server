@@ -32,6 +32,12 @@ public sealed partial class SceneService
             new Vec3 { X = to.X, Y = end.Height, Z = to.Z });
     }
 
+    internal bool IsPartyDungeonSelection(NpcInteractionReq request) =>
+        worldData.Npc(request.NpcUid) is { CrfInput: { } input } && request.InteractionId != input.InteractionId
+        && CrfActions?.Dialogue(input.Action.Npc) is { } dialogue
+        && dialogue.ChoiceInputs.TryGetValue(request.InteractionId, out var choice)
+        && CrfActionService.IsPartyChoice(dialogue, choice);
+
     private async Task InteractCrfAsync(GameSession session, NpcInteractionReq request, WorldNpc npc, CrfNpcInput input)
     {
         int result = await DispatchCrfAsync(session, request, npc, input);
@@ -51,7 +57,8 @@ public sealed partial class SceneService
         {
             if (open) return await SendDialogueAsync(session, actions, dialogue, new(npc.Uid));
             if (dialogue.ChoiceInputs.TryGetValue(request.InteractionId, out string? choice))
-                return await SendDialogueAsync(session, actions, dialogue, new(npc.Uid, new(choice, request.Timestamp)));
+                return await SendDialogueAsync(session, actions, dialogue, new(npc.Uid, new(choice, request.Timestamp)),
+                    CrfActionService.IsPartyChoice(dialogue, choice));
         }
 
         var quests = CrfQuests;
@@ -70,9 +77,9 @@ public sealed partial class SceneService
     }
 
     // 32700 has no choice payload. The desktop notice supplies interaction IDs and an opaque timestamp token.
-    private static async Task<int> SendDialogueAsync(GameSession session, CrfActionService actions, CrfDialogue dialogue, CrfActionRequest request)
+    private static async Task<int> SendDialogueAsync(GameSession session, CrfActionService actions, CrfDialogue dialogue, CrfActionRequest request, bool party = false)
     {
-        var result = await actions.ExecuteAsync(session, request);
+        var result = party ? await actions.ExecutePartyAsync(session, request) : await actions.ExecuteAsync(session, request);
         if (result.Dialogue is not { } view) return result.Error;
         List<string> lines = [view.Text];
         if (view.Offer != 0) lines.Add(FormattableString.Invariant($"Offer {view.Offer}."));

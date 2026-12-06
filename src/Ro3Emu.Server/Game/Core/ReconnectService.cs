@@ -221,8 +221,9 @@ public sealed class ReconnectService
     /// </summary>
     internal bool TryEnterGrace(GameSession session)
     {
+        bool departed = DepartureOnDisconnect?.Invoke(session) == true;
         if (!_bySession.TryGetValue(session, out var ticket)) return false;
-        bool eligible = !_closed && _loop.Phase == GameLoopPhase.Accepting && _options.ReconnectGraceSeconds > 0
+        bool eligible = !departed && !_closed && _loop.Phase == GameLoopPhase.Accepting && _options.ReconnectGraceSeconds > 0
             && ticket.ClientReady && !session.ReconnectBlocked && !session.WorldState.SceneRecoveryRequired
             && session.Role != null && session.Owner is { State: Ownership.RoleOwnerState.Attached, Detaching: null }
             && ticket.Attachment != null && ReferenceEquals(session.Attachment, ticket.Attachment) && !ticket.Attachment.Cancelled
@@ -252,6 +253,8 @@ public sealed class ReconnectService
             session.Account, ticket.EntityId, _options.ReconnectGraceSeconds);
         return true;
     }
+
+    internal Func<GameSession, bool>? DepartureOnDisconnect { get; set; }
 
     /// <summary>Today's logout for a session whose grace ended: handover cleanup, then unregister.</summary>
     private void Expire(ReconnectTicket ticket, string why)

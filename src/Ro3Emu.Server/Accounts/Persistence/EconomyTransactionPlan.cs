@@ -262,13 +262,13 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             "dungeon-reward" => ["dungeons"],
             "tower-reward" => ["tower"],
             EconomyMutation.CrfQuestTurnIn => [RoleStore.CrfQuestColumn],
-            "monster-kill" or "world-revive" or EconomyMutation.CrfEncounterReward or EconomyMutation.CrfDungeonReward => [],
+            "monster-kill" or "world-revive" or EconomyMutation.CrfEncounterReward or EconomyMutation.CrfDungeonReward or EconomyMutation.CrfPartyDungeonReward => [],
             _ => throw new InvalidOperationException("Unknown E04 command.")
         };
         var blobs = child.Parts.Skip(2).OfType<RoleBlobWritePlan>().ToArray();
         string[] actualColumns = [.. blobs.Select(x => x.Column)];
         var extra = child.Parts.Skip(2).ToArray();
-        int cardSuffix = mutation.CommandKind is "gather-yield" or "dungeon-reward"
+        int cardSuffix = mutation.CommandKind is "gather-yield" or "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward
             ? extra is [.., RoleBlobWritePlan { Column: "library" }, RoleBlobWritePlan { Column: "task_followup" }] ? 2
                 : extra is [.., RoleBlobWritePlan { Column: "library" }] ? 1 : 0
             : 0;
@@ -284,7 +284,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             : actualColumns.SequenceEqual(requiredColumns.Concat(cardColumns));
         string[] allowedColumns = mutation.CommandKind == "monster-kill"
             ? ["library", "task_followup", "tower", "tasks", "wild_afk", "area_concur", "life_restrict", RoleStore.CrfQuestColumn]
-            : mutation.CommandKind is "gather-yield" or "dungeon-reward"
+            : mutation.CommandKind is "gather-yield" or "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward
                 ? [.. requiredColumns, "library", "task_followup"] : requiredColumns;
         var activation = extra.OfType<DungeonObligationActivatePlan>().SingleOrDefault();
         var ordinaryExtra = extra.Where(x => x is not DungeonObligationActivatePlan and not KillTaskProgressPlan).ToArray();
@@ -323,6 +323,9 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 complete.SourceKey == mutation.SourceKey ||
                 sourceExtra is [RoleBlobWritePlan { Column: "dungeons" }, AuctionRunClearPlan, DungeonObligationCompletePlan completed] &&
                 completed.SourceKey == mutation.SourceKey,
+            EconomyMutation.CrfPartyDungeonReward => sourceExtra is [DungeonObligationCompletePlan partyComplete] &&
+                partyComplete.SourceKey == mutation.SourceKey &&
+                mutation.SourceKey.StartsWith(EconomyMutation.CrfPartyDungeonSource, StringComparison.Ordinal),
             "tower-reward" => trailing is [TowerFirstPassWritePlan],
             _ => trailing.Length == 0
         };
@@ -335,15 +338,19 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             RoleWrites.Any(x => x.Part is not (RevisionStore.Inventory or RevisionStore.Progress) &&
                 !allowedColumns.Contains(x.Part) && !(mutation.CommandKind == "dungeon-reward" && x.Part == RevisionStore.AuctionOrder)))
             throw new InvalidOperationException("E04 reward has an unapproved source child, guard or revision part.");
-        bool AllowedEntity(OwnerRevisionKey key) => mutation.CommandKind == "dungeon-reward" &&
-            key.Kind is "auction_run" or "dungeon_reward_obligation";
+        bool AllowedEntity(OwnerRevisionKey key) => mutation.CommandKind switch
+        {
+            "dungeon-reward" => key.Kind is "auction_run" or "dungeon_reward_obligation",
+            EconomyMutation.CrfPartyDungeonReward => key.Kind == "dungeon_reward_obligation",
+            _ => false
+        };
     }
 
     private List<EconomyLeg> BuildLegs(Dictionary<(EconomyAsset Asset, EconomyLocation Location), EconomyHolding> before,
         Dictionary<(EconomyAsset Asset, EconomyLocation Location), EconomyHolding> after,
         SqliteConnection db, SqliteTransaction tx)
     {
-        if (mutation.CommandKind == "dungeon-reward")
+        if (mutation.CommandKind is "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward)
             return BuildDungeonTransferLegs(before, after, EconomyRoleAssetRead.ReadItemBinds(db, tx, mutation.ActorRoleId));
         return PurchaseLegs(before, after, Sum(mutation.Costs), Sum(mutation.Goods), mutation.CommandKind, mutation.OperationId,
             mutation.SourceKey);
@@ -663,6 +670,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
         {
             "gather-yield" => sourceValues.Length is >= 5 and <= 7 ? sourceValues.Length : -1,
             "dungeon-reward" => sourceValues.Length is >= 4 and <= 7 ? sourceValues.Length : -1,
+            EconomyMutation.CrfPartyDungeonReward => sourceValues.Length is >= 3 and <= 5 ? sourceValues.Length : -1,
             "tower-reward" => 4,
             EconomyMutation.CrfQuestTurnIn => 3,
             "monster-kill" => sourceValues.Length is >= 2 and <= 8 ? sourceValues.Length : -1,
@@ -670,7 +678,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
         };
         if (sourceValues.Length != expected) throw new InvalidDataException("Reward child result count is invalid.");
         if (commandKind == "dungeon-reward" && sourceValues[^1] is not 1 ||
-            commandKind == "gather-yield" && sourceValues.Skip(2).Any(x => x is not 1) ||
+            commandKind is "gather-yield" or EconomyMutation.CrfPartyDungeonReward && sourceValues.Skip(2).Any(x => x is not 1) ||
             commandKind == "monster-kill" && sourceValues.Skip(2).Where((_, index) => index != 1)
                 .Any(x => x is not 1) ||
             commandKind == "dungeon-reward" && sourceValues[2] is not 1 ||

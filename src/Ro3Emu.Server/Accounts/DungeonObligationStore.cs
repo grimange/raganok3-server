@@ -24,6 +24,9 @@ public sealed class DungeonObligationStore(AccountStore accounts)
     public IReadOnlyList<DungeonRewardObligation> FrozenRoom(long room) =>
         _accounts.ReadSync<List<DungeonRewardObligation>>(new DungeonObligationReadPlan(0, room, includePrepared: true));
 
+    internal Task<bool> IsActivatedAsync(long room) =>
+        _accounts.ReadAsync<bool>(new DungeonObligationActivatedReadPlan(room));
+
     public bool IsActivated(long room) =>
         _accounts.ReadSync<bool>(new DungeonObligationActivatedReadPlan(room));
 

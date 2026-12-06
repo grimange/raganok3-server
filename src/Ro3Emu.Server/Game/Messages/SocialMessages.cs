@@ -62,12 +62,9 @@ public sealed class SocialMessages(
 
     private void MapTeams(MessageRoutes routes)
     {
-        routes.Map<TeamCreateReq>(TeamService.TeamCreate, "teams", RouteAdmission.Economic, teams.CreateAsync);
-        routes.Map(TeamService.TeamLeave, "teams", RouteAdmission.Economic, teams.LeaveAsync);
+        PartyMessages.Map(routes, teams);
         routes.Map<ChangeTeamTypeReq>(TeamService.TeamChangeType, "teams", RouteAdmission.Economic, teams.ChangeTypeAsync);
         routes.Map<ChangeTeamInfoReq>(TeamService.TeamChangeInfo, "teams", RouteAdmission.Economic, teams.ChangeInfoAsync);
-        routes.Map<InviteIntoTeamReq>(TeamService.TeamInvite, "teams", RouteAdmission.Economic, teams.InviteAsync);
-        routes.Map<InviteeResp>(TeamService.TeamInviteeResp, "teams", RouteAdmission.Economic, teams.InviteeRespAsync);
         routes.Map<TeamOperateReq>(TeamService.TeamOperate, "teams", RouteAdmission.Economic, teams.OperateAsync);
         routes.Map<RallyTeamReq>(TeamService.TeamRally, "teams", RouteAdmission.Economic, teams.RallyAsync);
         routes.Map<RallyTeamMemberResponse>(TeamService.TeamRallyResp, "teams", RouteAdmission.Economic, teams.RallyResponseAsync);

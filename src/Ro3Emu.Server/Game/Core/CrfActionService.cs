@@ -20,7 +20,7 @@ internal sealed record CrfMerchantView(CrfContentId Id, CrfMerchantOffer[] Offer
 
 /// <summary>CRF NPC actions for an authenticated actor on the game loop under that actor's role reservation.</summary>
 internal sealed partial class CrfActionService(WorldData world, OwnerRegistry owners, CrfQuestService quests, CrfWorkshopService workshop,
-    CrfEncounterService encounters, CrfDungeonService dungeons, ILogger<CrfActionService> log)
+    CrfEncounterService encounters, CrfDungeonService dungeons, TeamService teams, ILogger<CrfActionService> log)
 {
     private sealed record Permitted(CrfDialogueChoice Choice, long Attempt);
     private sealed record Offer(long Token, CrfActorContext Actor, long NpcUid, string Entry,
@@ -68,7 +68,9 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
         && session.SceneGeneration == origin.Actor.SceneGeneration && session.Channel == origin.Channel
         && owners.IsCurrentAttachedTimer(session, session.Owner, origin.Attachment) && !session.TransportLost;
 
-    internal async Task<CrfActionResult> ExecuteAsync(GameSession session, CrfActionRequest request)
+    internal Task<CrfActionResult> ExecuteAsync(GameSession session, CrfActionRequest request) => ExecuteAsync(session, request, null);
+
+    private async Task<CrfActionResult> ExecuteAsync(GameSession session, CrfActionRequest request, PartyEntry? party)
     {
         if (world.Npc(request.NpcUid) is not { CrfInput: { } input } npc || Dialogue(input.Action.Npc) is not { } dialogue)
             return new(ErrorCodes.NpcMissing);
@@ -93,7 +95,7 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
             var state = new Evaluation(session, stats.Level, book);
             string entry = Entry(dialogue, state);
             return request.Selection is { } selection
-                ? await SelectAsync(actor, npc, state, dialogue, entry, selection)
+                ? await SelectAsync(actor, npc, state, dialogue, entry, selection, party)
                 : Present(actor, npc, state, dialogue, entry, entry, CrfActionStatus.Observed);
         }
         catch (Exception failure) when (CrfQuestService.IsQuestWriteFailure(failure))
@@ -104,7 +106,7 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
     }
 
     private async Task<CrfActionResult> SelectAsync(CrfActorContext actor, WorldNpc npc, Evaluation state,
-        CrfDialogue dialogue, string entry, CrfActionSelection selection)
+        CrfDialogue dialogue, string entry, CrfActionSelection selection, PartyEntry? party)
     {
         var session = state.Session;
         var offer = session.GetSlot(_offer);
@@ -117,8 +119,7 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
             return new(ErrorCodes.TaskRequirements);
 
         if (allowed.Choice.Dungeon is { } dungeon)
-            return await dungeons.EnterAsync(session, dungeon, () => IsCurrent(session, offer) && CheckNpc(session, npc) == 0)
-                ? new(0, CrfActionStatus.Committed) : new(ErrorCodes.TaskRequirements);
+            return await EnterDungeonAsync(state, dungeon, npc, offer, party);
 
         var status = CrfActionStatus.Observed;
         if (allowed.Choice.Action is { } action)

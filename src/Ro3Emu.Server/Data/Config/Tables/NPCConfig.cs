@@ -9,6 +9,8 @@ public readonly partial record struct NPCConfig(JsonElement Row)
     /// <summary>NPCConfig monster type 1, ordinary normal (1) and elite (2) subtypes.</summary>
     internal bool IsOrdinaryMonster => NPCType == 1 && NPCSubType is 1 or 2;
 
+    internal bool IsBossMonster => NPCType == 1 && NPCSubType is 3 or 4 or 6;
+
     /// <summary>_kBornEventBuff tuples carry the buff, lifetime in ms (-1 permanent), count and optional chance per 10000.</summary>
     internal IEnumerable<(int Buff, int Ms, int Chance)> BirthBuffs => BornEventBuff
         .Where(tuple => tuple.Length >= 2 && tuple[0] > 0)

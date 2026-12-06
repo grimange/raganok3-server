@@ -64,7 +64,7 @@ public sealed partial class CombatService
 
     internal bool IsMonsterTargetAllowed(GameSession attacker, MonsterUnit target)
     {
-        if (target.EncounterUnavailable) return false;
+        if (target.EncounterUnavailable || target.CrfDungeon is { } dungeon && !dungeon.IsMember(attacker)) return false;
         foreach (var rule in _rules)
             if (!rule.CanHitMonster(attacker, target)) return false;
         return true;

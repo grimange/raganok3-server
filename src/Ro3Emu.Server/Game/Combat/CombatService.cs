@@ -313,6 +313,7 @@ public sealed partial class CombatService : IGameTicker
             && ReferenceEquals(player.Attachment, attachment) && attachment?.Cancelled != true
             && !player.SceneLoading && player.SceneGeneration == sceneGeneration
             && player.WorldScene == worldScene && player.WorldScene == monster.WorldScene
+            && (monster.CrfDungeon is not { } dungeon || dungeon.IsMember(player))
             && _sessions.Contains(player);
         InstanceDeathGate? gate = null;
         if (monster.InstanceId != 0)
@@ -378,6 +379,7 @@ public sealed partial class CombatService : IGameTicker
             && ReferenceEquals(player.Attachment, attachment) && attachment?.Cancelled != true
             && !player.SceneLoading && player.SceneGeneration == sceneGeneration
             && player.WorldScene == worldScene && player.WorldScene == monster.WorldScene
+            && (monster.CrfDungeon is not { } dungeon || dungeon.IsMember(player))
             && _sessions.Contains(player);
         try
         {
@@ -639,7 +641,7 @@ public sealed partial class CombatService : IGameTicker
     private async Task MonsterAttackAsync(MonsterUnit m, GameSession p)
     {
         if (m.Dead || m.Hp <= 0 || m.EncounterUnavailable || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
-            || !_buffs.CanSeePosition(m, p.Position)) return;
+            || m.CrfDungeon is { } dungeon && !dungeon.IsMember(p) || !_buffs.CanSeePosition(m, p.Position)) return;
         var targetRole = p.Role;
         if (targetRole == null) return;
         long targetScene = p.WorldScene;
@@ -684,7 +686,7 @@ public sealed partial class CombatService : IGameTicker
                 () => !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && ReferenceEquals(p.Role, targetRole)
                     && p.WorldScene == targetScene && m.WorldScene == targetScene
                     && p.SceneGeneration == targetGeneration && ReferenceEquals(p.Attachment, targetLease)
-                    && targetLease?.Cancelled != true,
+                    && targetLease?.Cancelled != true && (m.CrfDungeon is not { } run || run.IsMember(p)),
                 sourceElement: m.Template.Element, directHit: true);
             if (committed == null) return;
             (damage, long hp, _, long shieldDamage) = committed.Value;

@@ -34,15 +34,18 @@ public sealed class PublicGameplayMessages(CharacterService character, SkillServ
 }
 
 /// <summary>On the desktop the shared cast, revive, guide and NPC requests have only their ordinary owners.</summary>
-internal sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene, ShopService shops, CrfDungeonService dungeons) : IMessageModule
+internal sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene, ShopService shops,
+    CrfDungeonService dungeons, TeamService teams) : IMessageModule
 {
     public void Map(MessageRoutes routes)
     {
+        PartyMessages.Map(routes, teams);
         routes.Map(DungeonService.Leave, "crf-dungeon", RouteAdmission.Runtime, dungeons.LeaveRequestAsync);
         routes.Map<CastSkillReq>(CombatService.UseSkill, "combat", RouteAdmission.Economic, combat.CastAsync);
         routes.Map<EntityReliveReq>(CombatService.Relive, "combat", RouteAdmission.Role, combat.ReviveAsync);
         routes.Map<ClientCompleteGuideReq>(GuideService.CompleteGuide, "guides", RouteAdmission.Role, guides.CompleteAsync);
-        routes.Map<NpcInteractionReq>(SceneService.NpcInteraction, "scene", RouteAdmission.Role, scene.InteractAsync);
+        routes.Map<NpcInteractionReq>(SceneService.NpcInteraction, "scene", RouteAdmission.Role, scene.InteractAsync,
+            economicWhen: (_, _, body) => scene.IsPartyDungeonSelection(NpcInteractionReq.Parser.ParseFrom(body.Span)));
         routes.Map<BuyCommodityReq>(ShopService.BuyCommodity, "shops", RouteAdmission.Role, shops.BuyAsync);
         routes.Map<BatchBuyCommodityReq>(ShopService.BatchBuyCommodity, "shops", RouteAdmission.Role, shops.BatchBuyAsync);
     }

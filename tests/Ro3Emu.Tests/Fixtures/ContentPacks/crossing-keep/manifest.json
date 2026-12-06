@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 8,
+  "id": "crossing-keep",
+  "dependencies": [],
+  "npcs": [
+    {
+      "id": "keep-warden",
+      "name": "Crossing Keep Warden",
+      "scene": 10112,
+      "position": { "x": 10, "y": 0, "z": 10 },
+      "action": "keep-briefing",
+      "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [],
+  "merchants": [],
+  "encounters": [],
+  "dungeons": [
+    {
+      "id": "keep",
+      "scene": 10112,
+      "durationSeconds": 45,
+      "entryWhen": [{ "minimumLevel": 2 }],
+      "partySize": 2,
+      "completion": "defeatBoss",
+      "return": "entryPoint",
+      "waves": [
+        {
+          "monsterTemplateId": 16320099,
+          "points": [{ "x": 10, "y": 0, "z": 11 }]
+        },
+        {
+          "monsterTemplateId": 16320002,
+          "points": [{ "x": 11, "y": 0, "z": 10 }]
+        }
+      ],
+      "reward": { "itemId": 3990004, "count": 3 }
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "keep-briefing",
+      "npcId": "keep-warden",
+      "entries": [{ "node": "briefing", "when": [] }],
+      "nodes": [
+        {
+          "id": "briefing",
+          "text": "Bring your party to clear the gate and defeat the Crossing Keep boss.",
+          "choices": [
+            {
+              "id": "enter-keep",
+              "text": "Enter the keep with your party.",
+              "next": "briefing",
+              "interactionId": 9833,
+              "when": [],
+              "action": { "type": "enterDungeon", "dungeonId": "keep" }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -138,11 +138,11 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         }
     });
 
-    private MonsterTemplate? Build(int npcId, bool machine)
+    private MonsterTemplate? Build(int npcId, bool machine, bool authoredBoss = false)
     {
         if (_data.Row("NPCConfig", npcId) is not { } npc || !machine && GameData.Int(npc, "_iNPCType") != 1) return null;
         var config = new Data.Config.NPCConfig(npc);
-        if (_ordinaryFieldOnly && (machine || !config.IsOrdinaryMonster)) return null;
+        if (authoredBoss ? !config.IsBossMonster : _ordinaryFieldOnly && (machine || !config.IsOrdinaryMonster)) return null;
         int level = (int)GameData.Int(npc, "_iLevel");
         var attr = TemplateAttributes(_data, npc, level);
         long A(long id) => (long)Math.Round(attr.GetValueOrDefault(id));
@@ -185,7 +185,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
                 && uf.GetArrayLength() > 0 && GameData.Number(uf[0]) is { } leash ? (float)leash / 100 : Cm("_iChaseDistance", 18),
             skill, skillMs, hitPoint, swing, range, (int)Math.Max(500, GameData.Int(npc, "_iBodyRemainTime")))
         {
-            Skills = BossBook(npcId, npc, skill),
+            Skills = authoredBoss ? null : BossBook(npcId, npc, skill), // CRF Alpha uses standard attacks and the template's stats.
             CastSpeed = A(AttributeId.CastSpeed),
             SurroundDistance = SurroundSpacing(_data, ai),
             BattleCallRange = aiRow is { } call && new Data.Config.AIConfig(call).BattleCallType == 1 ? new Data.Config.AIConfig(call).BattleCallDistance / 100f : 0,
@@ -399,8 +399,13 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     internal Task<MonsterUnit?> SpawnCrfEncounterAsync(CrfEncounterRun run, MapPoint at) =>
         SpawnSingleCoreAsync(run.Map, run.Definition.MonsterTemplateId, at, 10000, 10000, null, false, null, 0, new(Encounter: run));
 
-    internal Task<MonsterUnit?> SpawnCrfDungeonAsync(CrfDungeonRun run, int npcId, MapPoint at, Func<MonsterUnit, bool> track) =>
-        SpawnSingleCoreAsync(run.Map, npcId, at, 10000, 10000, null, false, null, 0, new(Dungeon: run, Track: track));
+    internal Task<MonsterUnit?> SpawnCrfDungeonAsync(CrfDungeonRun run, int npcId, MapPoint at, Func<MonsterUnit, bool> track)
+    {
+        var boss = run.Definition.PartySize == 2 && run.WaveIndex == run.Definition.Waves.Length - 1;
+        var template = boss ? Build(npcId, machine: false, authoredBoss: true) : Template(npcId);
+        return template == null ? Task.FromResult<MonsterUnit?>(null)
+            : SpawnSingleCoreAsync(run.Map, npcId, at, 10000, 10000, template, false, null, 0, new(Dungeon: run, Track: track));
+    }
 
     private readonly record struct AuthoredSpawn(CrfEncounterRun? Encounter = null, CrfDungeonRun? Dungeon = null,
         Func<MonsterUnit, bool>? Track = null);

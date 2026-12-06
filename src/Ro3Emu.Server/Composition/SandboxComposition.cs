@@ -37,6 +37,7 @@ internal static class SandboxComposition
         services.AddSingleton<CrfWorkshopService>();
         services.AddSingleton<CrfEncounterService>();
         services.AddSingleton<CrfDungeonService>();
+        services.AddSingleton<DungeonObligationStore>();
         services.AddSingleton<ShopService>();
         Role<CrfShopLifecycle>();
         services.AddSingleton<SeasonService>();
@@ -86,7 +87,9 @@ internal static class SandboxComposition
         var dungeons = services.GetRequiredService<CrfDungeonService>();
         rewards.CrfDungeons = dungeons;
         services.GetRequiredService<CombatService>().PlayerDefeated.Subscribe(dungeons.OnPlayerDefeated);
+        services.GetRequiredService<ReconnectService>().DepartureOnDisconnect = dungeons.OnPlayerDisconnected;
         var scene = services.GetRequiredService<SceneService>();
+        scene.AfterLoaded.Subscribe(dungeons.ScheduleDeliveryAsync);
         scene.CrfInstances = services.GetRequiredService<InstanceService>();
         scene.CrfQuests = quests;
         services.GetRequiredService<SkillService>().UseCrfPlans = true;

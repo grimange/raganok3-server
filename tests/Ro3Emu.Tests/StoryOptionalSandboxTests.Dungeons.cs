@@ -208,8 +208,17 @@ public sealed partial class StoryOptionalSandboxTests
         private readonly string _directory = Directory.CreateTempSubdirectory("ro3emu-cellar-").FullName;
         internal string Manifest => Path.Combine(_directory, "manifest.json");
 
-        internal DungeonFixture() => File.Copy(
-            Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", CrossingCellar, "manifest.json"), Manifest);
+        internal DungeonFixture(string pack = CrossingCellar)
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", pack, "manifest.json"), Manifest);
+            if (pack != CrossingKeep) return;
+            var catalogue = Merchant.Compatibility;
+            var npcs = ReadTable(catalogue, "NPCConfig");
+            npcs["16320002"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                {"_iID":16320002,"_iNPCType":1,"_iNPCSubType":3,"_iLevel":2,"_iAttribute":9812,"_iCamp":2,"_iSpeed":0,"_iDrop":9813}
+                """);
+            catalogue.Write("config/NPCConfig.json", npcs.ToJsonString());
+        }
 
         internal void Replace(string from, string to)
         {

@@ -12,6 +12,12 @@ internal sealed partial class CrfDungeonService
         if (run.WaveIndex != run.Definition.Waves.Length - 1 || run.Wave.Any(actor => actor != monster && !actor.DeathDurable))
             return;
 
+        if (run.Definition.PartySize > 1)
+        {
+            await AdmitPartyClearAsync(monster, run);
+            return;
+        }
+
         using var held = await CharacterService.Lock(player);
         CheckKill(player, monster, run);
         var source = FormattableString.Invariant($"crf/dungeon/{run.Definition.Id.Qualified}/{run.Room.Id}/{run.Member.Role.Id}");
@@ -43,7 +49,7 @@ internal sealed partial class CrfDungeonService
 
     private static void CheckKill(GameSession session, MonsterUnit monster, CrfDungeonRun run)
     {
-        if (!run.IsMember(session) || monster.EncounterUnavailable || !run.Wave.Contains(monster))
+        if (session.Dead || !run.IsMember(session) || monster.EncounterUnavailable || !run.Wave.Contains(monster))
             throw new OperationCanceledException("CRF dungeon combat has ended or the actor is outside the current wave.");
     }
 

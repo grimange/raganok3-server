@@ -311,14 +311,19 @@ public static class EconomyLedgerReader
             var parsed = ValidateIntentPayload((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source,
                 row.GetInt64(14), (byte[])row.GetValue(10));
-            bool dungeonReceipt = commandKind is "dungeon-reward" or "dungeon-obligation-earn";
+            bool dungeonReceipt = commandKind is "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward or "dungeon-obligation-earn";
             if (dungeonReceipt && !_obligationSchemaChecked)
             {
                 RequireObligationSchema(db, tx);
                 _obligationSchemaChecked = true;
             }
-            if (commandKind == "dungeon-reward")
+            if (commandKind is "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward)
+            {
+                if ((commandKind == EconomyMutation.CrfPartyDungeonReward) !=
+                    source.StartsWith(EconomyMutation.CrfPartyDungeonSource, StringComparison.Ordinal))
+                    throw new InvalidDataException("Dungeon delivery command and source kind differ.");
                 ValidateDungeonObligation(db, tx, source, row.GetInt64(6), parsed);
+            }
             if (commandKind == "dungeon-obligation-earn")
                 ValidateEarnedObligation(db, tx, source, row.GetInt64(6), seq, throughInclusive, parsed,
                     (byte[])row.GetValue(15), (byte[])row.GetValue(10));
@@ -457,7 +462,7 @@ public static class EconomyLedgerReader
                 posted.Add(leg);
             }
             if ((economic || isEvent) && (leg.Kind is EconomyLegKind.Sink or EconomyLegKind.Source ||
-                command == "dungeon-reward" && leg.Kind == EconomyLegKind.Transfer && leg.Delta > 0))
+                command is "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward && leg.Kind == EconomyLegKind.Transfer && leg.Delta > 0))
             {
                 var amountKey = (op, asset, leg.Kind == EconomyLegKind.Sink);
                 _ledgerAmounts[amountKey] = _ledgerAmounts.GetValueOrDefault(amountKey) +
@@ -564,7 +569,7 @@ public static class EconomyLedgerReader
             "gather-yield" when kind == EconomyLegKind.Sink => EconomyReason.LifeCost,
             "tower-reward" or EconomyMutation.CrfEncounterReward or EconomyMutation.CrfDungeonReward when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
             "dungeon-obligation-earn" when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
-            "dungeon-reward" when kind == EconomyLegKind.Transfer => EconomyReason.DungeonRewardDelivery,
+            "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward when kind == EconomyLegKind.Transfer => EconomyReason.DungeonRewardDelivery,
             "world-revive" when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,
             EconomyMutation.CrfQuestDelivery when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,
             "npc-shop-buy" when kind == EconomyLegKind.Source => EconomyReason.NpcShopGoods,
@@ -610,7 +615,7 @@ public static class EconomyLedgerReader
             if (asset.Kind == EconomyAssetKind.Item &&
                 (!ValidFingerprint(leg.BeforeFingerprint) || !ValidFingerprint(leg.AfterFingerprint)) ||
                 economic && location.Compartment == EconomyCompartment.Pending &&
-                    (command is not ("dungeon-obligation-earn" or "dungeon-reward") ||
+                    (command is not ("dungeon-obligation-earn" or "dungeon-reward" or EconomyMutation.CrfPartyDungeonReward) ||
                      !location.Key.StartsWith("dungeon/", StringComparison.Ordinal) ||
                      location.Instance.Length != 0) ||
                 (!economic || location.Compartment != EconomyCompartment.Pending) &&
@@ -1031,6 +1036,7 @@ public static class EconomyLedgerReader
             "gather-yield" => 5 + (library ? 1 : 0) + (followup ? 1 : 0),
             "dungeon-reward" => 4 + (bParts.ContainsKey("auction_order") ? 1 : 0) +
                 (library ? 1 : 0) + (followup ? 1 : 0),
+            EconomyMutation.CrfPartyDungeonReward => 3 + (library ? 1 : 0) + (followup ? 1 : 0),
             _ => childReceipts.Length
         };
         bool creditedKill = commandKind == "monster-kill" && childReceipts.Length > 2 &&
@@ -1080,6 +1086,7 @@ public static class EconomyLedgerReader
             "npc-shop-buy" => ["inventory", "progress", "shop"],
             "gather-yield" => ["inventory", "progress", "lifejob", "life_restrict", "life_runtime"],
             "dungeon-reward" => ["inventory", "progress", "dungeons"],
+            EconomyMutation.CrfPartyDungeonReward => ["inventory", "progress"],
             "tower-reward" => ["inventory", "progress", "tower"],
             EconomyMutation.CrfQuestTurnIn or EconomyMutation.CrfQuestDelivery => ["inventory", "progress", RoleStore.CrfQuestColumn],
             "cd13e/tower-milestone" => ["inventory", "progress", "tower"],
@@ -1102,7 +1109,7 @@ public static class EconomyLedgerReader
             "monster-kill" => ["inventory", "progress", "library", "task_followup", "tower", "tasks", "wild_afk", "area_concur",
                 "life_restrict", RoleStore.CrfQuestColumn],
             "cd13e/daily-reset" => [.. required, "wild_afk"],
-            "gather-yield" => [.. required, "library", "task_followup"],
+            "gather-yield" or EconomyMutation.CrfPartyDungeonReward => [.. required, "library", "task_followup"],
             "dungeon-reward" => [.. required, "auction_order", "library", "task_followup"],
             // The Job EXP catch-up commits its marker with its EXP (CharacterService.JobExpCatchUp).
             "cd13e/grant" => [.. required, "daily", "library", "task_followup", "activity_runtime", "mounts", "job_exp_catchup"],
