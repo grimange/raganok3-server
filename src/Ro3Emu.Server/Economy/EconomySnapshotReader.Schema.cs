@@ -37,6 +37,7 @@ public static partial class EconomySnapshotReader
         ["mail_delivery_replay"] = "realm_id source_key operation_id role_id delivery_key semantic_hash letter_id",
         ["dungeon_reward_obligation"] = "source_key role_id room_id activated completed state",
         ["crf_quest_definition"] = "quest_id state_shape",
+        ["crf_encounter_window"] = "encounter_id scene_id line_id game_day",
         ["role"] = "id account area name sex career level hair create_time last_login_time scene_entry pos_x pos_y pos_z face "
             + "settings job_level exp job_exp stats bonus_points currency starter_kit skills skill_bar paragon_level paragon_exp "
             + "skill_plans tasks task_runtime task_followup guides emoji_play achievements achievement_runtime adventure_group "

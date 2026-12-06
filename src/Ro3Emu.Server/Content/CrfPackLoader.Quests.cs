@@ -103,9 +103,14 @@ internal sealed partial class CrfPackLoader
     {
         if (string.IsNullOrWhiteSpace(briefing) || briefing.Length > 1000 || briefing.Any(c => char.IsControl(c) && c != '\n'))
             throw Invalid(key + ".briefing", "expected 1 to 1000 characters of text");
-        if (reward.ItemId is <= 0 or ItemId.BaseExp or ItemId.JobExp || ItemConfig.Get(data, reward.ItemId) == null)
+        CheckCrfReward(reward.ItemId, reward.Count, key);
+    }
+
+    private void CheckCrfReward(int itemId, int count, string key)
+    {
+        if (itemId is <= 0 or ItemId.BaseExp or ItemId.JobExp || ItemConfig.Get(data, itemId) == null)
             throw Invalid(key + ".reward.itemId", "expected a catalogue item or currency");
-        if (reward.Count is < 1 or > 1000) throw Invalid(key + ".reward.count", "expected a positive reward count of at most 1000");
+        if (count is < 1 or > 1000) throw Invalid(key + ".reward.count", "expected a positive reward count of at most 1000");
     }
 
     private void CheckQuestActions(NPCConfig template, int brief, int accept, int turnIn, string key)

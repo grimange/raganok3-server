@@ -262,8 +262,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
             "dungeon-reward" => ["dungeons"],
             "tower-reward" => ["tower"],
             EconomyMutation.CrfQuestTurnIn => [RoleStore.CrfQuestColumn],
-            "monster-kill" => [],
-            "world-revive" => [],
+            "monster-kill" or "world-revive" or EconomyMutation.CrfEncounterReward => [],
             _ => throw new InvalidOperationException("Unknown E04 command.")
         };
         var blobs = child.Parts.Skip(2).OfType<RoleBlobWritePlan>().ToArray();
@@ -424,7 +423,7 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                     {
                         "gather-yield" => EconomyReason.GatherYield,
                         "monster-kill" => EconomyReason.MonsterDrop,
-                        "dungeon-reward" or "tower-reward" or "cd13e/tower-milestone" or
+                        "dungeon-reward" or "tower-reward" or "cd13e/tower-milestone" or EconomyMutation.CrfEncounterReward or
                             "cd13e/journey-victory" => EconomyReason.ActivityReward,
                         "cd13e/quest-award" or EconomyMutation.CrfQuestTurnIn => EconomyReason.QuestReward,
                         "cd13e/achievement-award" => EconomyReason.AchievementReward,

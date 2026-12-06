@@ -200,7 +200,7 @@ public sealed partial class StoryOptionalSandboxTests
             await FinishMerchantPatrol(host, player);
             offer = await BenchOffer(host, player);
             var accounts = host.Service<AccountStore>();
-            accounts.FamilyPlanSubmittedForTest = plan =>
+            accounts.OwnedPlanSubmittedForTest = plan =>
             {
                 if (plan.Label == "economy/cd13c/life-crf-craft") submitted = plan;
             };
@@ -226,7 +226,7 @@ public sealed partial class StoryOptionalSandboxTests
             finally
             {
                 accounts.BeforeOwnedApplyForTest = null;
-                accounts.FamilyPlanSubmittedForTest = null;
+                accounts.OwnedPlanSubmittedForTest = null;
                 release.TrySetResult();
             }
         }

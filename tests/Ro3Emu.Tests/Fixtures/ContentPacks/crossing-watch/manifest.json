@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 7,
+  "id": "crossing-watch",
+  "dependencies": [],
+  "npcs": [
+    {
+      "id": "watch-captain",
+      "name": "Crossing Watch Captain",
+      "scene": 10112,
+      "position": { "x": 10, "y": 0, "z": 10 },
+      "action": "crossing-watch",
+      "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [],
+  "merchants": [],
+  "encounters": [
+    {
+      "id": "watch",
+      "scene": 10112,
+      "monsterTemplateId": 16320099,
+      "population": 4,
+      "points": [
+        { "x": 10, "y": 0, "z": 11 },
+        { "x": 11, "y": 0, "z": 10 },
+        { "x": 11, "y": 0, "z": 11 },
+        { "x": 10, "y": 0, "z": 12 },
+        { "x": 11, "y": 0, "z": 12 }
+      ],
+      "opensAt": "12:00",
+      "windowSeconds": 120,
+      "autoStartAfterSeconds": 30,
+      "durationSeconds": 45,
+      "minimumLevel": 2,
+      "killsPerReward": 2,
+      "reward": { "itemId": 3990004, "count": 3 }
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "watch-briefing",
+      "npcId": "watch-captain",
+      "entries": [{ "node": "briefing", "when": [] }],
+      "nodes": [
+        {
+          "id": "briefing",
+          "text": "Can you hold the crossing until help arrives?",
+          "choices": [
+            {
+              "id": "sound-the-alarm",
+              "text": "Sound the alarm.",
+              "next": "started",
+              "interactionId": 9833,
+              "when": [],
+              "action": { "type": "startEncounter", "encounterId": "watch" }
+            }
+          ]
+        },
+        { "id": "started", "text": "The watch has begun.", "choices": [] }
+      ]
+    }
+  ]
+}

@@ -114,7 +114,10 @@ public sealed partial class TaskService
         StoryEnabled = options.Value.StoryOptionalSpawnScene == 0;
         if (!StoryEnabled) return;
         combat.Killed.Subscribe(OnKillAsync);
-        combat.Dealt.Subscribe((s, m, damage) => { if (damage > 0 && s.Role != null) _participants.GetOrCreateValue(m).Add(s.Role.Id); });
+        combat.Dealt.Subscribe((s, m, damage) =>
+        {
+            if (m.CrfEncounter == null && damage > 0 && s.Role != null) _participants.GetOrCreateValue(m).Add(s.Role.Id);
+        });
         character.JobChanged.Subscribe(s => { QueueRefresh(s); return Task.CompletedTask; });
         // Level, stat and skill point targets are checked after the change settles (the handlers run inside
         // CharacterService's lock; a delivery grants exp, which takes it again).

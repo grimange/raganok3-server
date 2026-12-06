@@ -80,6 +80,7 @@ public class MonsterUnit : WorldUnit
     internal RewardSettlement? RewardSettlement { get; set; }
     internal Task? RewardCommit { get; set; }
     internal long RewardRecipient { get; set; }
+    internal CrfEncounterRun? CrfEncounter { get; init; }
     internal bool DeathDurable { get; set; }
     internal long StagedLethalDamage { get; set; }
     internal bool KillObserversStarted { get; set; }

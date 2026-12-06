@@ -20,6 +20,7 @@ namespace Ro3Emu.Server.Game;
 public sealed class RewardService
 {
     internal CrfQuestService? CrfQuests { get; set; }
+    internal CrfEncounterService? CrfEncounters { get; set; }
     internal Func<GameSession, List<(int Entry, int Count)>, List<(int Entry, int Count)>>? ModifyKillDrops { get; set; }
     internal ExplorationNoteDrops? ExplorationNotes { get; set; }
     internal Func<GameSession, MonsterUnit, bool>? IsFieldAutoBattle { get; set; }
@@ -99,6 +100,8 @@ public sealed class RewardService
     {
         if (monster.RewardSettlement?.Committed == true) return Task.CompletedTask;
         if (monster.RewardCommit != null) return monster.RewardCommit;
+        if (monster.CrfEncounter is { } encounter && CrfEncounters is { } encounters)
+            return monster.RewardCommit = encounters.SettleKillAsync(player, monster, encounter);
         if (player.Role == null) throw new OperationCanceledException("Kill has no recipient.");
         if (monster.RewardRecipient != 0 && monster.RewardRecipient != player.Role.Id)
             throw new InvalidOperationException("Staged kill belongs to another recipient.");
@@ -347,6 +350,11 @@ public sealed class RewardService
 
     private async Task KilledAsync(GameSession player, MonsterUnit monster)
     {
+        if (monster.CrfEncounter != null)
+        {
+            if (monster.RewardSettlement is { Committed: true } settlement) await settlement.PresentAsync();
+            return;
+        }
         await PrepareKilledAsync(player, monster); // also covers existing service/test callbacks
         if (!_outcomes.TryGetValue(monster, out var outcome) || outcome.Published) return;
         outcome.Published = true;

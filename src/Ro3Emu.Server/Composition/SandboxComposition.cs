@@ -34,6 +34,7 @@ internal static class SandboxComposition
         services.AddSingleton<CrfQuestService>();
         services.AddSingleton<CrfActionService>();
         services.AddSingleton<CrfWorkshopService>();
+        services.AddSingleton<CrfEncounterService>();
         services.AddSingleton<ShopService>();
         Role<CrfShopLifecycle>();
         services.AddSingleton<SeasonService>();
@@ -65,6 +66,8 @@ internal static class SandboxComposition
         Add<WorldCoreService>();
         Add<NightCycleService>();
         Add<CrfShopLifecycle>();
+        var encounters = services.GetRequiredService<CrfEncounterService>();
+        if (encounters.HasDefinitions) loop.Add(encounters);
         Add<Game.Persistence.PositionPersistence>();
         Add<Game.Persistence.SettingsPersistence>();
         Add<Diagnostics.SessionCensus>();
@@ -74,7 +77,9 @@ internal static class SandboxComposition
     {
         var services = app.Services;
         var quests = services.GetRequiredService<CrfQuestService>();
-        services.GetRequiredService<RewardService>().CrfQuests = quests;
+        var rewards = services.GetRequiredService<RewardService>();
+        rewards.CrfQuests = quests;
+        rewards.CrfEncounters = services.GetRequiredService<CrfEncounterService>();
         services.GetRequiredService<SceneService>().CrfQuests = quests;
         services.GetRequiredService<SkillService>().UseCrfPlans = true;
         var actions = services.GetRequiredService<CrfActionService>();

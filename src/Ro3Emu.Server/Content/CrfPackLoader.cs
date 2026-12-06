@@ -14,7 +14,7 @@ internal readonly record struct CrfContentId(string Pack, string Id)
 internal sealed record CrfNpcAction(CrfContentId Npc, string Action);
 internal sealed record CrfNpcInput(CrfNpcAction Action, int InteractionId);
 internal sealed record CrfPlacement(long Scene, IReadOnlyList<WorldNpc> Npcs, IReadOnlyList<SpawnGroup> Spawns);
-internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition[] Quests, CrfDialogue[] Dialogues);
+internal sealed record CrfCatalogue(CrfPlacement[] Placements, CrfQuestDefinition[] Quests, CrfDialogue[] Dialogues, CrfEncounterDefinition[] Encounters);
 internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, string Briefing, CrfQuestObjective[] Objectives,
     int ItemId, int RewardCount, int BriefInteractionId, int AcceptInteractionId, int TurnInInteractionId,
     int MinimumLevel, CrfContentId[] Requires, bool Repeatable, bool Legacy, string Source)
@@ -26,7 +26,7 @@ internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, str
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
 internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
 {
-    private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, WorkshopSchema = 6;
+    private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, WorkshopSchema = 6, EncounterSchema = 7;
     private const string LegacyObjectiveId = "hunt";
     private const int MaxManifestBytes = 1024 * 1024;
     private const int MaxEntries = 64;
@@ -53,8 +53,9 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         if (pack.Npcs.Length > MaxEntries || pack.Spawns.Length > MaxEntries)
             throw Invalid("npcs/spawns", $"each list allows at most {MaxEntries} entries");
         if (pack.Npcs.Length + pack.Spawns.Length == 0 && pack is not VersionThree { Quests.Length: > 0 }
-            && pack is not VersionFour { Dialogues.Length: > 0 } && pack is not VersionFive { Merchants.Length: > 0 })
-            throw Invalid("npcs/spawns", "define at least one NPC or spawn group");
+            && pack is not VersionFour { Dialogues.Length: > 0 } && pack is not VersionFive { Merchants.Length: > 0 }
+            && pack is not VersionSeven { Encounters.Length: > 0 })
+            throw Invalid("npcs/spawns", "define at least one content entry");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var npcs = pack.Npcs.Select((entry, i) => LoadNpc(pack.Id, entry, Key("npcs", i), ids)).ToLookup(n => n.SceneEntry);
@@ -63,6 +64,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         if (pack is VersionThree advanced) CheckQuestIds(advanced, ids);
         if (pack is VersionFour dialoguePack) CheckDialogueIds(dialoguePack, ids);
         if (pack is VersionFive merchantPack) CheckMerchantIds(merchantPack, ids);
+        if (pack is VersionSeven encounterPack) CheckEncounterIds(encounterPack, ids);
         if (spawns.SelectMany(g => g).Sum(s => s.Group.Total) > MaxPackPopulation)
             throw Invalid("spawns", $"total population exceeds {MaxPackPopulation} per set of public lines");
 
@@ -85,15 +87,16 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw Invalid("$", "expected a manifest object");
             if (!root.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number
-                || !version.TryGetInt32(out int schema) || schema is < LegacySchema or > WorkshopSchema)
-                throw Invalid("schemaVersion", "expected version 1 through 6");
+                || !version.TryGetInt32(out int schema) || schema is < LegacySchema or > EncounterSchema)
+                throw Invalid("schemaVersion", "expected version 1 through 7");
             Manifest? manifest = schema switch
             {
                 LegacySchema => root.Deserialize<Manifest>(JsonOptions),
                 DependencySchema => root.Deserialize<VersionTwo>(JsonOptions),
-                _ when root.TryGetProperty("quest", out _) => throw Invalid("quest", "schemas 3 through 6 use the quests array"),
+                _ when root.TryGetProperty("quest", out _) => throw Invalid("quest", "schemas 3 through 7 use the quests array"),
                 QuestSchema => root.Deserialize<VersionThree>(JsonOptions),
                 DialogueSchema => root.Deserialize<VersionFour>(JsonOptions),
+                EncounterSchema => root.Deserialize<VersionSeven>(JsonOptions),
                 _ => root.Deserialize<VersionFive>(JsonOptions)
             };
             return manifest ?? throw Invalid("$", "expected a manifest object");
@@ -220,7 +223,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         AuthoredQuest?[] Quests) : VersionTwo(SchemaVersion, Id, Npcs, Spawns, Dependencies);
     private record VersionFour(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
         AuthoredQuest?[] Quests, AuthoredDialogue?[] Dialogues) : VersionThree(SchemaVersion, Id, Npcs, Spawns, Dependencies, Quests);
-    private sealed record VersionFive(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
+    private record VersionFive(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
         AuthoredQuest?[] Quests, AuthoredDialogue?[] Dialogues, AuthoredMerchant?[] Merchants)
         : VersionFour(SchemaVersion, Id, Npcs, Spawns, Dependencies, Quests, Dialogues);
     private sealed record Dependency(string Id, int SchemaVersion);

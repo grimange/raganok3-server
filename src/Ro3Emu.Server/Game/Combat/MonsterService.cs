@@ -391,9 +391,17 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
 
     /// <summary>Spawn an independent actor on an explicit public line/private room/event runtime; <paramref name="grounded"/>
     /// false keeps the given height (NpcLevelPointRespawnConfig _iNotGroundBorn).</summary>
-    public async Task<MonsterUnit?> SpawnSingleAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
+    public Task<MonsterUnit?> SpawnSingleAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
         int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true,
-        IEnumerable<CustomData>? customData = null, long treasureOwner = 0)
+        IEnumerable<CustomData>? customData = null, long treasureOwner = 0) =>
+        SpawnSingleCoreAsync(runtime, npcId, at, hpRatio, damageRatio, customTemplate, grounded, customData, treasureOwner, null);
+
+    internal Task<MonsterUnit?> SpawnCrfEncounterAsync(CrfEncounterRun run, MapPoint at) =>
+        SpawnSingleCoreAsync(run.Map, run.Definition.MonsterTemplateId, at, 10000, 10000, null, false, null, 0, run);
+
+    private async Task<MonsterUnit?> SpawnSingleCoreAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
+        int hpRatio, int damageRatio, MonsterTemplate? customTemplate, bool grounded, IEnumerable<CustomData>? customData,
+        long treasureOwner, CrfEncounterRun? encounter)
     {
         if ((customTemplate ?? Template(npcId)) is not { } template || template.NpcId != npcId
             || _worldData.Map(runtime.SceneEntry) is not { } map
@@ -419,11 +427,12 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
                 InstanceId = runtime.Kind == RuntimeMapKind.PublicLine ? 0 : runtime.Id,
                 X = pos.X, Y = pos.Y, Z = pos.Z, Face = at.Face, Template = template,
                 Group = new SpawnGroup(-1, false, 1, 0, [], [point]), Home = point, Hp = template.MaxHp, BornTimeMs = NowMs,
-                DamageRatio = damageRatio, TreasureOwner = treasureOwner,
+                DamageRatio = damageRatio, TreasureOwner = treasureOwner, CrfEncounter = encounter,
                 NextRoamMs = NowMs + _random.Next(template.RoamTimeMs), Brain = this,
             };
             if (customData != null) monster.CustomData.AddRange(customData); // in its first AOI entity
             state?.Units.Add(monster);
+            encounter?.Units.Add(monster);
             await _world.AddUnitAsync(monster);
             if (state is not { Retired: true })
             {
@@ -1075,6 +1084,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         m.PetTarget = null;
         await _world.ToUnitViewersAsync(m, CombatService.AoiAttrChange, Hp(m));
         await _world.ToUnitViewersAsync(m, CombatService.EntityBaseChange, m.StateChange());
+        if (m.CrfEncounter != null) return; // the encounter owns its corpses and cleanup
         if (m.RuntimeMap.Kind != RuntimeMapKind.PublicLine)
         {
             // Private/event room ownership stays with InstanceService; its one-shot corpse timer does not

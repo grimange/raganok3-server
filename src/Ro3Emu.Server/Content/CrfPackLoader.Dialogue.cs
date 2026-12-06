@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Ro3Emu.Server.Data.Config;
 using Ro3Emu.Server.Game;
+using Ro3Emu.Server.Maps;
 
 namespace Ro3Emu.Server.Content;
 
@@ -11,7 +13,7 @@ internal sealed partial class CrfPackLoader
     private sealed record Choice(string Id, string Text, string Next, int InteractionId, Condition?[] When, Effect? Action = null);
     private sealed record Condition(int? MinimumLevel = null, string? QuestId = null, string? State = null);
     private sealed record Effect(string Type, string? QuestId = null, string? MerchantId = null, CrfQuantity?[]? Cost = null,
-        int? SkillRowId = null, CrfQuantity? Output = null);
+        int? SkillRowId = null, CrfQuantity? Output = null, JsonElement EncounterId = default);
 
     private void CheckDialogueIds(VersionFour pack, HashSet<string> ids)
     {
@@ -44,12 +46,13 @@ internal sealed partial class CrfPackLoader
     }
 
     private sealed record DialogueReferences(Dictionary<string, Pack> Packs, Dictionary<CrfContentId, CrfQuestDefinition> Quests,
-        Dictionary<(CrfContentId, int), CrfQuestAction> QuestInputs, Dictionary<CrfContentId, CrfMerchant> Merchants);
+        Dictionary<(CrfContentId, int), CrfQuestAction> QuestInputs, Dictionary<CrfContentId, CrfMerchant> Merchants,
+        Dictionary<CrfContentId, CrfEncounterDefinition> Encounters);
 
     private CrfDialogue LoadDialogue(Pack pack, AuthoredDialogue dialogue, DialogueReferences refs, string key)
     {
         var npcId = Reference(pack, dialogue.NpcId, key + ".npcId");
-        var (_, template, input) = QuestNpc(npcId, refs.Packs, key + ".npcId");
+        var (npc, template, input) = QuestNpc(npcId, refs.Packs, key + ".npcId");
         if (refs.QuestInputs.TryGetValue((npcId, input.InteractionId), out var open) && open.Command != CrfQuestCommand.Brief)
             throw Invalid(key + ".npcId", "dialogue opening cannot replace a mutating NPC action");
 
@@ -63,7 +66,7 @@ internal sealed partial class CrfPackLoader
             CheckId(node.Id, path + ".id");
             CheckDialogueText(node.Text, 1000, path + ".text");
             if (node.Choices.Length > 8) throw Invalid(path + ".choices", "at most 8 choices are allowed");
-            var choices = LoadChoices(pack, node.Choices, path + ".choices", refs, template, input);
+            var choices = LoadChoices(pack, node.Choices, path + ".choices", refs, (npc, template, input));
             foreach (var (choice, interaction) in choices)
             {
                 if (!choiceIds.Add(choice.Id)) throw Invalid(path + ".choices", $"duplicate choice ID '{choice.Id}'");
@@ -81,8 +84,9 @@ internal sealed partial class CrfPackLoader
     }
 
     private (CrfDialogueChoice Choice, int Interaction)[] LoadChoices(Pack pack, Choice?[] choices, string key, DialogueReferences refs,
-        NPCConfig template, CrfNpcInput input)
+        (WorldNpc Npc, NPCConfig Template, CrfNpcInput Input) source)
     {
+        var (npc, template, input) = source;
         var result = new (CrfDialogueChoice, int)[choices.Length];
         for (int i = 0; i < choices.Length; i++)
         {
@@ -96,9 +100,11 @@ internal sealed partial class CrfPackLoader
             var existing = refs.QuestInputs.GetValueOrDefault((input.Action.Npc, interaction));
             var merchant = LoadChoiceMerchant(pack, choice.Action, existing, refs, input.Action.Npc, path + ".action");
             var workshop = LoadWorkshop(pack, choice.Action, existing, path + ".action");
-            var action = merchant == null && workshop == null ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
+            var encounter = LoadEncounterEffect(pack, choice.Action, existing, refs.Encounters, npc.SceneEntry, path + ".action");
+            var action = merchant == null && workshop == null && encounter == null
+                ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
             var when = LoadConditions(pack, choice.When, refs.Quests, path + ".when");
-            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant, workshop), interaction);
+            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant, workshop, encounter), interaction);
         }
         return result;
     }

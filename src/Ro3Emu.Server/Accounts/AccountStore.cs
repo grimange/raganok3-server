@@ -233,6 +233,7 @@ public sealed partial class AccountStore : IDisposable
     }
     internal Func<string, Task>? BeforeOwnedCommitForTest { get; set; }
     internal Func<string, Task>? BeforeOwnedApplyForTest { get; set; }
+    internal Action<DbPlan>? OwnedPlanSubmittedForTest { get; set; }
     internal Action<string>? AfterWriterCommitForTest { set => Writer.AfterCommitForTest = value; }
     /// <summary>Converted owner families retain their full capability through receipt/apply.
     /// This does not enable async writes for legacy families.</summary>
@@ -249,6 +250,7 @@ public sealed partial class AccountStore : IDisposable
                 throw new InvalidOperationException("Async owner commit did not reserve every entity.");
         }
         if (BeforeOwnedCommitForTest is { } beforeCommit) await beforeCommit(plan.Label);
+        OwnedPlanSubmittedForTest?.Invoke(plan);
         T result;
         try { result = await Writer.ExecuteAsync<T>(plan); }
         catch (OwnerOutcomeUnknownException) { RequireOwnerRecovery(plan); throw; }
@@ -307,7 +309,6 @@ public sealed partial class AccountStore : IDisposable
         catch { RequireOwnerRecovery(plan, intent.OperationId); throw; }
         return result;
     }
-    internal Action<DbPlan>? FamilyPlanSubmittedForTest { get; set; }
     internal async Task<object?[]> WriteFamilyEconomyAsync(DbPlan plan, EconomyMutation mutation, int expectedIds,
         int expectedChildren)
     {
@@ -322,7 +323,7 @@ public sealed partial class AccountStore : IDisposable
                 throw new InvalidOperationException("Async family commit did not reserve every entity.");
         }
         if (BeforeOwnedCommitForTest is { } beforeCommit) await beforeCommit(plan.Label);
-        FamilyPlanSubmittedForTest?.Invoke(plan);
+        OwnedPlanSubmittedForTest?.Invoke(plan);
         object?[] result;
         try { result = await Writer.ExecuteAsync<object?[]>(plan); }
         catch (EconomyOperationConflictException) { throw; }
