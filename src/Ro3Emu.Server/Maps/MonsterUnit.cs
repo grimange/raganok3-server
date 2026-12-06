@@ -81,6 +81,7 @@ public class MonsterUnit : WorldUnit
     internal Task? RewardCommit { get; set; }
     internal long RewardRecipient { get; set; }
     internal CrfEncounterRun? CrfEncounter { get; init; }
+    internal bool EncounterUnavailable => CrfEncounter is { } encounter && (Removed || !encounter.IsLive);
     internal bool DeathDurable { get; set; }
     internal long StagedLethalDamage { get; set; }
     internal bool KillObserversStarted { get; set; }
@@ -138,7 +139,7 @@ public class MonsterUnit : WorldUnit
     /// that crosses <see cref="GuardHp"/> lands but leaves it alive and invulnerable. Returns the damage to show.</summary>
     public long Wound(long damage)
     {
-        if (Invulnerable || damage <= 0) return 0;
+        if (Invulnerable || damage <= 0 || EncounterUnavailable) return 0;
         long after = Math.Max(0, Hp - damage);
         if (GuardHp > 0 && after <= GuardHp)
         {

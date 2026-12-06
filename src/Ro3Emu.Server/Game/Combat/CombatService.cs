@@ -339,7 +339,7 @@ public sealed partial class CombatService : IGameTicker
             monster.DeathDurable = true;
             // Keep a room's concurrent lethal admissions ordered through the damage-stat update.
             // The next final-actor prehook sees all earlier durable actors and their report counters.
-            if (OriginalRecipient())
+            if (OriginalRecipient() && !monster.EncounterUnavailable)
                 Dealt.Invoke(player, monster, damage);
         }
         catch
@@ -352,7 +352,7 @@ public sealed partial class CombatService : IGameTicker
             }
             else if (monster.RewardSettlement?.OutcomeUnknown != true)
             {
-                monster.Hp = previousHp;
+                if (!monster.EncounterUnavailable) monster.Hp = previousHp;
                 monster.RewardCommit = null;
                 monster.RewardSettlement = null;
                 monster.RewardRecipient = 0;
@@ -405,7 +405,7 @@ public sealed partial class CombatService : IGameTicker
         {
             // A proven reward refusal restores HP inside CommitMonsterDeathAsync. An already
             // committed event source remains frozen and is retried without another event hit.
-            if (monster.Hp == 0 && !monster.DeathDurable && monster.RewardSettlement?.OutcomeUnknown != true)
+            if (monster.Hp == 0 && !monster.EncounterUnavailable && !monster.DeathDurable && monster.RewardSettlement?.OutcomeUnknown != true)
                 RestoreUnpublishedLethalHit(monster, previousHp);
             throw;
         }
@@ -634,7 +634,7 @@ public sealed partial class CombatService : IGameTicker
 
     private async Task MonsterAttackAsync(MonsterUnit m, GameSession p)
     {
-        if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
+        if (m.Dead || m.Hp <= 0 || m.EncounterUnavailable || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
             || !_buffs.CanSeePosition(m, p.Position)) return;
         var targetRole = p.Role;
         if (targetRole == null) return;
@@ -655,7 +655,7 @@ public sealed partial class CombatService : IGameTicker
         ScheduleRuntime(m.WorldScene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
         {
             if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || p.Dead || p.Role == null || p.SceneLoading || p.WorldScene != m.WorldScene) return;
-            if (!ReferenceEquals(p.Role, targetRole) || p.WorldScene != targetScene
+            if (m.EncounterUnavailable || !ReferenceEquals(p.Role, targetRole) || p.WorldScene != targetScene
                 || p.SceneGeneration != targetGeneration || !ReferenceEquals(p.Attachment, targetLease)
                 || targetLease?.Cancelled == true) return;
             if (MonsterService.Distance(m, p) > m.Template.AttackRange + 2f || !_buffs.CanSeePosition(m, p.Position)) return; // stepped away
@@ -677,7 +677,7 @@ public sealed partial class CombatService : IGameTicker
             foreach (var adjust in MonsterDamageAdjusters.Handlers) damage = adjust(m, damage, true);
             if (damage > 0) foreach (var modifier in IncomingDamageAdjusters.Handlers) damage = Math.Max(0, await modifier(m, p, result, damage));
             var committed = await CommitPlayerDamageAsync(p, damage, row,
-                () => !m.Dead && m.Hp > 0 && ReferenceEquals(p.Role, targetRole)
+                () => !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && ReferenceEquals(p.Role, targetRole)
                     && p.WorldScene == targetScene && m.WorldScene == targetScene
                     && p.SceneGeneration == targetGeneration && ReferenceEquals(p.Attachment, targetLease)
                     && targetLease?.Cancelled != true,

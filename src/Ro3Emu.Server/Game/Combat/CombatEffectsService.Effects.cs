@@ -363,27 +363,28 @@ public sealed partial class CombatEffectsService
         foreach (var target in targets)
         {
             if (!ctx.CanApplyMoreEffects()) break; // a previous target's awaited callback may have invalidated the caster
-            if (target.Dead || target.Hp <= 0) continue; // another awaited cast may already own this death source
+            if (target.Dead || target.Hp <= 0 || target.EncounterUnavailable) continue;
             processed.Add(target);
             if (damage) await ApplyMonsterHitDamageAsync(ctx, target, attacker, hit, killed);
-            if (ctx.CanApplyMoreEffects())
-                foreach (var tuple in HostileBuffs(ctx.Row))
-                    // Signum Crucis on Holy Light: "reduces the Physical DEF of Undead-property targets and Demon Race targets"
-                    if (ctx.CanApplyMoreEffects() && (ctx.Script != "HolyLight2" || target.Template.Race == DemonRace || target.Template.Element == UndeadElement)
-                        && (ctx.Script != "LexDivina" || !target.Template.IsBoss) // "inflicts Silence on normal monsters or players"
-                        && PetCombatService.GuardianAllowsHostileBuff(ctx.Row, tuple, alreadySlowed.Contains(target.Uid))
-                        && RollHostileBuff(tuple, s, null, null, target, out int id, out int duration))
-                    {
-                        await _buffs.AddSupportAsync(target, id, duration, ctx.CastingRole.Id,
-                            attributeMultiplier: GuardianPetRules.BuffMultiplier(ctx.Row), guardianOwned: PetCombatService.IsGuardianEffect(ctx.Row));
-                        ctx.Action.StatusLanded?.Add(target.Uid);
-                    }
+            foreach (var tuple in CombatService.HostileBuffs(ctx.Row))
+                // Signum Crucis on Holy Light reduces the Physical DEF of Undead-property and Demon Race targets.
+                if (ctx.CanApplyMoreEffects() && !target.EncounterUnavailable && (ctx.Script != "HolyLight2" || target.Template.Race == DemonRace || target.Template.Element == UndeadElement)
+                    && (ctx.Script != "LexDivina" || !target.Template.IsBoss) // "inflicts Silence on normal monsters or players"
+                    && PetCombatService.GuardianAllowsHostileBuff(ctx.Row, tuple, alreadySlowed.Contains(target.Uid))
+                    && RollHostileBuff(tuple, s, null, null, target, out int id, out int duration))
+                {
+                    await _buffs.AddSupportAsync(target, id, duration, ctx.CastingRole.Id,
+                        attributeMultiplier: GuardianPetRules.BuffMultiplier(ctx.Row), guardianOwned: PetCombatService.IsGuardianEffect(ctx.Row));
+                    ctx.Action.StatusLanded?.Add(target.Uid);
+                }
+            if (target.EncounterUnavailable) continue;
             if (ctx.CanApplyMoreEffects() && ctx.Row.TryGetField(SkillConfig.GuaranteedStatusField, out var guarantee)
                 && ctx.Action.StatusLanded?.Contains(target.Uid) == false
                 && RollHostileBuff(guarantee, s, null, null, target, out int sureId, out int sureDuration))
                 await _buffs.AddSupportAsync(target, sureId, sureDuration, ctx.CastingRole.Id);
-            if (ctx.CanApplyMoreEffects() && ctx.Script is ("Provoke" or "Taunt")) _monsters.Provoke(target, s);
-            if (ctx.CanApplyMoreEffects() && !target.Dead && target.Hp > 0) await DisplaceTargetAsync(s, ctx.Action, target, ctx.Center);
+            if (ctx.CanApplyMoreEffects() && !target.EncounterUnavailable && ctx.Script is ("Provoke" or "Taunt")) _monsters.Provoke(target, s);
+            if (ctx.CanApplyMoreEffects() && !target.EncounterUnavailable && !target.Dead && target.Hp > 0)
+                await DisplaceTargetAsync(s, ctx.Action, target, ctx.Center);
         }
     }
 
@@ -394,6 +395,7 @@ public sealed partial class CombatEffectsService
         var (amount, result) = MonsterHitDamage(s, attacker, target, ctx.Row, ctx.Script);
         long beforeShield = amount;
         if (!target.Invulnerable) amount = await _buffs.AbsorbAsync(target, amount); // a protected unit keeps its shield too
+        if (target.EncounterUnavailable) return;
         long shieldDamage = beforeShield - amount;
         long beforeHp = target.Hp;
         amount = target.Wound(amount);
@@ -403,21 +405,20 @@ public sealed partial class CombatEffectsService
         if (target.Hp == 0) killed.Add(target); // reserve before awaited damage callbacks
         if (effective > 0 && target.Hp > 0) await _buffs.BreakHitControlsAsync(target);
         await SettleMonsterHitAsync(s, target, beforeHp, amount);
-        if (ctx.CanApplyMoreEffects())
-            foreach (var handler in DealtAsync.Handlers)
-            {
-                if (!ctx.CanApplyMoreEffects()) break;
-                await handler(s, target, ctx.Row, amount);
-            }
-        // The hit is already committed; an unchanged (even cancelled) lease
-        // still owns its damage callback, while a replacement lease does not.
-        if (effective > 0 && ctx.CurrentKillRecipient())
+        foreach (var handler in DealtAsync.Handlers)
+        {
+            if (!ctx.CanApplyMoreEffects() || target.EncounterUnavailable) break;
+            await handler(s, target, ctx.Row, amount);
+        }
+        // An unchanged lease still owns the committed damage callback even if cancelled.
+        if (effective > 0)
             foreach (var handler in MonsterDamageApplied.Handlers)
             {
-                if (!ctx.CurrentKillRecipient()) break;
+                if (!ctx.CurrentKillRecipient() || target.EncounterUnavailable) break;
                 try { await handler(s, target, effective); }
                 catch (Exception ex) { _log.LogError(ex, "Monster damage callback failed for {Uid}", target.Uid); }
             }
+        if (target.EncounterUnavailable) return;
         if (ctx.Field is { TouchesLeft: > 0 } && result != DamageHitResult.Miss) ctx.Field.TouchesLeft--;
         hit.Dsts.Add(new DamageInfo
         { DstID = target.Uid, Damage = amount, SheildDamage = shieldDamage, HitResult = result, DstElement = target.Template.Element, IsDead = target.Hp == 0 });
@@ -508,7 +509,7 @@ public sealed partial class CombatEffectsService
             await ShowBuffHitAsync(s, ctx.Action, ctx.Row, hit, buffed, ctx.Script);
         foreach (var target in processed)
         {
-            if (!damage) continue;
+            if (!damage || target.EncounterUnavailable) continue;
             if (target.Hp == 0 && !target.DeathDurable) continue; // another cast is still committing that death
             if (target.Hp > 0) await _world.ToUnitViewersAsync(target, AoiAttrChange, MonsterService.Hp(target)); // HP 0: KillAsync
             await FightingAsync(target);
@@ -1173,7 +1174,7 @@ public sealed partial class CombatEffectsService
         HashSet<long> alreadySlowed, long sourceRoleId, Func<bool> canApply)
     {
         foreach (var player in players.ToArray())
-            foreach (var tuple in HostileBuffs(row))
+            foreach (var tuple in CombatService.HostileBuffs(row))
                 if (canApply() && CanPlayerHit(s, player)
                     && PetCombatService.GuardianAllowsHostileBuff(row, tuple, alreadySlowed.Contains(player.Role!.Id))
                     && RollHostileBuff(GuardianPetRules.PlayerBuffTuple(row, tuple), s, null, player, null, out int id, out int duration))

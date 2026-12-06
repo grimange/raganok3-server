@@ -436,7 +436,11 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             await _world.AddUnitAsync(monster);
             if (state is not { Retired: true })
             {
-                foreach (var handler in Born.Handlers) await handler(monster);
+                foreach (var handler in Born.Handlers)
+                {
+                    if (monster.EncounterUnavailable) break;
+                    await handler(monster);
+                }
                 return monster;
             }
             if (state.Units.Remove(monster)) await _world.RemoveUnitAsync(monster);
@@ -490,6 +494,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
 
     public void Tick(MonsterUnit monster, MapInstance map)
     {
+        if (monster.EncounterUnavailable) return;
         if (monster.Viewers.Count == 0 && Dormant(monster))
         {
             // Nothing below acts for it: only the roam clock runs, as it would (see the end of this method). It reads
@@ -1067,7 +1072,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     /// </summary>
     public async Task KillAsync(MonsterUnit m)
     {
-        if (m.Dead) return;
+        if (m.Dead || m.EncounterUnavailable) return;
         // A corpse must not slide on: stop it where it is, and tell the viewers before they see it die.
         if (m.Moving)
         {
@@ -1076,6 +1081,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
             m.Moving = false;
             await _world.MoveUnitAsync(m, new MovementChangeNtf { Uid = m.Uid, MovementInfo = m.CurrentMovement(stoppedAt) });
         }
+        if (m.EncounterUnavailable) return;
         m.Dead = true;
         m.Moving = false;
         m.ThreatTable.Clear();

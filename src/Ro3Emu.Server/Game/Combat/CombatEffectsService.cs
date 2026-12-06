@@ -160,7 +160,6 @@ public sealed partial class CombatEffectsService
     private static string Script(JsonElement row) => CombatService.Script(row);
     private static float Range(JsonElement row) => CombatService.Range(row);
     private static bool IsResurrection(JsonElement row) => CombatService.IsResurrection(row);
-    private static IEnumerable<JsonElement> HostileBuffs(JsonElement row) => CombatService.HostileBuffs(row);
     private bool CanPlayerHit(GameSession source, GameSession target) => _combat.CanPlayerHit(source, target);
     private bool CanHitMonster(GameSession source, MonsterUnit target) => _combat.CanHitMonster(source, target);
     private bool IsPlayerHostile(GameSession a, GameSession b) => _combat.IsPlayerHostile(a, b);

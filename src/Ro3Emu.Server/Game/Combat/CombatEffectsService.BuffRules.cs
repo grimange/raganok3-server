@@ -171,6 +171,7 @@ public sealed partial class CombatEffectsService
                 _log.LogDebug(e, "Periodic tick of {Buff} on {Uid} not settled", buff.ConfigId, m.Uid);
                 return;
             }
+            if (m.EncounterUnavailable) return; // the finally still presents any admitted reward
             var hit = new SkillHitInfo
             {
                 SrcID = role.Id, SessionId = NextSessionId(), SrcElement = rule.Element,

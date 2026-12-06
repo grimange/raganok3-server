@@ -37,7 +37,7 @@ public sealed partial class PetCombatService
     }
 
     private static bool Reaches(CompanionUnit companion, MonsterUnit target, CompanionUnit.Skill skill, float slack) =>
-        !companion.Dead && companion.Hp > 0 && !companion.Removed && !target.Dead && target.Hp > 0
+        !companion.Dead && companion.Hp > 0 && !companion.Removed && !target.Dead && target.Hp > 0 && !target.EncounterUnavailable
         && target.InstanceId == companion.InstanceId && target.WorldScene == companion.WorldScene
         && MonsterService.Distance(companion.X, companion.Z, target.X, target.Z) <= skill.Range + slack;
 
@@ -56,6 +56,11 @@ public sealed partial class PetCombatService
         damage = target.Wound(damage);
         bool lethal = target.Hp == 0; // reserved before the awaited settlement, as a player's hit does
         await SettleMonsterHitAsync(player, target, previousHp, damage);
+        if (target.EncounterUnavailable)
+        {
+            if (lethal) await PublishDurableKillAsync(player, target, Current);
+            return;
+        }
         var hit = new SkillHitInfo
         {
             SrcID = companion.Uid, SkillId = skill.Id, ShowPoint = HitEffect(new SkillConfig(row).ScriptShow),

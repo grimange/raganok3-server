@@ -39,7 +39,7 @@ public sealed partial class CombatEffectsService
 
     private static bool Strikes(MonsterUnit source, MonsterUnit target, float reach) =>
         !source.Dead && source.Hp > 0 && !target.Dead && target.Hp > 0 && source.InstanceId == target.InstanceId
-        && source.WorldScene == target.WorldScene
+        && source.WorldScene == target.WorldScene && !source.EncounterUnavailable && !target.EncounterUnavailable
         && MonsterService.Distance(source.X, source.Z, target.X, target.Z) <= reach;
 
     private async Task StrikeAsync(MonsterUnit source, MonsterUnit target, SkillConfig? skill, long castId, Func<long, long> adjust)
