@@ -54,6 +54,12 @@ public sealed class ServerOptions
     /// <summary>Explicit set of absolute CRF pack directories, mutually exclusive with CrfContentPackDir.</summary>
     public string[] CrfContentPackDirs { get; set; } = [];
 
+    /// <summary>Use immutable CRF content revisions and the loopback authoring panel on the desktop profile.</summary>
+    public bool CrfManageContent { get; set; }
+
+    /// <summary>Start the managed desktop with an empty catalogue so its selected revision can be repaired.</summary>
+    public bool CrfContentRecovery { get; set; }
+
     /// <summary>Story dungeons whose encounter scripts are not in the client use the reconstructed waves in
     /// Reconstructed/dungeon-monsters.json (inferred, marked "odtworzone"); off refuses them as before.</summary>
     public bool ReconstructedDungeons { get; set; } = true;

@@ -139,7 +139,7 @@ public sealed partial class PanelBackend
         var (map, league) = (await TerritoryAsync(), await LeagueAsync());
         var online = (await OnlineRowsAsync()).Select(r => r.RoleId).ToHashSet();
         var current = await accounts.ReadPanelAsync<Dictionary<long, (string Name, int Career, int Level)>>(new PanelRoleNamesRead([.. guild.Members.Keys]));
-        var merit = (await ranks.TopAsync(RankService.BattleGlory, MeritBoardRows)).ToDictionary(r => r.Id, r => r.Score);
+        var merit = (await Ranks.TopAsync(RankService.BattleGlory, MeritBoardRows)).ToDictionary(r => r.Id, r => r.Score);
         var members = guild.Members.Values
             .Select(m => (Member: m, Now: current.TryGetValue(m.RoleId, out var c) ? c : (m.Name, m.Career, m.Level)))
             .OrderBy(m => PositionSort(m.Member.Official)).ThenByDescending(m => m.Now.Level).ThenBy(m => m.Now.Name, StringComparer.OrdinalIgnoreCase)
@@ -162,9 +162,9 @@ public sealed partial class PanelBackend
         var positions = new List<PanelRankPosition>();
         foreach (var (info, board) in BoardList.Where(b => b.Info.Guild))
         {
-            int rank = await ranks.RankOfAsync(board, id);
+            int rank = await Ranks.RankOfAsync(board, id);
             if (rank is <= 0 or > BoardSize) continue;
-            var top = await ranks.TopAsync(board, rank);
+            var top = await Ranks.TopAsync(board, rank);
             positions.Add(new PanelRankPosition(info.Id, info.Title, rank, top.Count >= rank ? top[rank - 1].Score : 0, info.Score));
         }
         return positions;

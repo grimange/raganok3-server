@@ -17,7 +17,7 @@ public sealed partial class PanelSite
 
     internal sealed record CodeForm(string? Challenge, string? Code);
 
-    private IEnumerable<Route> SecurityRoutes() =>
+    private IEnumerable<Route> AccountSecurityRoutes() =>
     [
         Post("/api/login/2fa", Access.Public, LoginCodeAsync),
         Get("/api/account/security", Access.Player, SecurityAsync),
@@ -27,6 +27,10 @@ public sealed partial class PanelSite
         Post("/api/account/2fa/recovery", Access.Player, RecoveryCodesAsync),
         Post("/api/account/sessions/{}/end", Access.Player, EndSessionAsync),
         Post("/api/account/sessions/end-others", Access.Player, EndOtherSessionsAsync),
+    ];
+
+    private IEnumerable<Route> SecurityRoutes() =>
+    [
         Get("/api/admin/accounts/{}/logins", Access.Moderator, AccountLoginsAsync),
         Post("/api/admin/accounts/{}/logout", Access.Admin, LogOutAccountAsync),
         Post("/api/admin/accounts/{}/2fa-reset", Access.Admin, ResetTwoFactorAsync),

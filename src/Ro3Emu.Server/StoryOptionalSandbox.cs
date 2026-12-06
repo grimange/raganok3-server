@@ -26,6 +26,7 @@ internal static class StoryOptionalSandbox
         if (options.CrfContentPackDirs.Length > 0 && (options.StoryOptionalSpawnScene <= 0 || options.CrfContentPackDir != null
             || options.CrfContentPackDirs.Any(dir => string.IsNullOrWhiteSpace(dir) || !Path.IsPathFullyQualified(dir))))
             throw new InvalidOperationException("CrfContentPackDirs requires the CRF desktop profile, absolute directories and no CrfContentPackDir.");
+        ValidateContentManagement(options);
         if (options.StoryOptionalSpawnScene == 0) return;
         if (options.StoryOptionalSpawnScene < 0)
             throw new InvalidOperationException("StoryOptionalSpawnScene must be a positive MapConfig id or zero for the standard realm.");
@@ -42,13 +43,28 @@ internal static class StoryOptionalSandbox
             throw new InvalidOperationException("The CRF desktop requires three distinct HTTP, micro and game ports.");
         ValidateDirectories(options);
 
-        options.Panel.Enabled = false;
+        if (!options.CrfManageContent) options.Panel.Enabled = false;
         options.Voice.Port = 0;
         options.ChatVoice.Enabled = false;
         options.Updates.Check = false;
         options.Feedback.DiscordWebhookUrl = null;
         options.SoloWorld.Bots = 0;
         options.PreloadGameData = true;
+    }
+
+    private static void ValidateContentManagement(ServerOptions options)
+    {
+        if (options.CrfContentRecovery && !options.CrfManageContent)
+            throw new InvalidOperationException("CrfContentRecovery requires CrfManageContent.");
+        if (!options.CrfManageContent) return;
+        if (options.StoryOptionalSpawnScene <= 0 || options.CrfContentPackDir != null || options.CrfContentPackDirs.Length > 0)
+            throw new InvalidOperationException("CrfManageContent requires the CRF desktop and an unset CrfContentPackDir and CrfContentPackDirs.");
+        if (!options.Panel.Enabled || !options.LocalOnly() || !options.PanelListenAddress().Equals(options.ListenAddress()))
+            throw new InvalidOperationException("CrfManageContent requires the panel on the desktop loopback address with no proxy or public URL.");
+        if (options.Panel.Port is < 1 or > 65535 || options.Panel.Port == options.HttpPort
+            || options.Panel.Port == options.MicroGatePort || options.Panel.Port == options.GameGatePort)
+            throw new InvalidOperationException("CrfManageContent requires a separate local panel port.");
+        options.Panel.Registration = false;
     }
 
     // Run during option resolution: the CLI can process a pending restore before it constructs the host.
@@ -145,9 +161,25 @@ internal static class StoryOptionalSandbox
 
 internal sealed class StoryOptionalPreload(
     IOptions<ServerOptions> options, WorldData world, GameData data, SceneService scenes, SkillService skills,
-    CrfQuestService quests, CrfActionService actions, CrfEncounterService encounters, AccountStore accounts) : IHostedService
+    CrfQuestService quests, CrfActionService actions, CrfEncounterService encounters, AccountStore accounts,
+    CrfContentService? content = null) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        ValidateSpawn();
+        if (content != null)
+        {
+            var revision = await content.ReadSelectedAsync();
+            if (options.Value.CrfContentRecovery) return;
+            await ActivateAsync(content.Load(revision));
+            content.Running = revision.Info.Id;
+            return;
+        }
+        string[] directories = options.Value.CrfContentPackDir is { } directory ? [directory] : options.Value.CrfContentPackDirs;
+        if (directories.Length > 0) await ActivateAsync(CrfPackLoader.Load(directories, world, data, scenes));
+    }
+
+    private void ValidateSpawn()
     {
         long scene = options.Value.StoryOptionalSpawnScene;
         if (!StoryOptionalSandbox.IsPublicScene(data, scene) || scenes.Unplaceable(scene) != null
@@ -158,18 +190,16 @@ internal sealed class StoryOptionalPreload(
             throw new InvalidOperationException($"The CRF desktop requires the Novice normal attack SkillConfig row {attackId}.");
         if (TaskConfig.Get(data, TaskService.FirstTask) == null)
             throw new InvalidOperationException($"The CRF desktop requires the client-known TaskConfig row {TaskService.FirstTask} for task sync.");
-        string[] directories = options.Value.CrfContentPackDir is { } directory ? [directory] : options.Value.CrfContentPackDirs;
-        if (directories.Length > 0)
-        {
-            var catalogue = CrfPackLoader.Load(directories, world, data, scenes);
-            if (catalogue.Quests.Length > 0)
-                await accounts.WriteAsync<bool>(new CrfQuestActivationPlan(
-                    [.. catalogue.Quests.Select(quest => (quest.Id.Qualified, quest.Source, quest.StateShape))]));
-            await encounters.PublishAsync(catalogue.Encounters);
-            world.RegisterCrfCatalogue(catalogue.Placements);
-            quests.Publish(catalogue.Quests);
-            actions.Publish(catalogue.Dialogues);
-        }
+    }
+
+    private async Task ActivateAsync(CrfCatalogue catalogue)
+    {
+        if (catalogue.Quests.Length > 0)
+            await accounts.WriteAsync<bool>(new CrfQuestActivationPlan(CrfQuestActivationPlan.Shapes(catalogue)));
+        await encounters.PublishAsync(catalogue.Encounters);
+        world.RegisterCrfCatalogue(catalogue.Placements);
+        quests.Publish(catalogue.Quests);
+        actions.Publish(catalogue.Dialogues);
     }
 
     private static bool WalkableBorn(MapWorld map, MapPoint born)

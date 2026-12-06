@@ -24,11 +24,11 @@ internal sealed record CrfQuestDefinition(CrfContentId Id, CrfContentId Npc, str
 }
 
 /// <summary>Validate startup-selected CRF content against the host's read-only catalogue before registration.</summary>
-internal sealed partial class CrfPackLoader(string directory, WorldData world, GameData data, SceneService scenes)
+internal sealed partial class CrfPackLoader(CrfManifestSource source, WorldData world, GameData data, SceneService scenes)
 {
     private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, WorkshopSchema = 6, EncounterSchema = 7, DungeonSchema = 8;
     private const string LegacyObjectiveId = "hunt";
-    private const int MaxManifestBytes = 1024 * 1024;
+    internal const int MaxManifestBytes = 1024 * 1024;
     private const int MaxEntries = 64;
     private const int MaxGroupPoints = 32;
     private const int MaxPackPopulation = 128;
@@ -43,8 +43,6 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         AllowDuplicateProperties = false
     };
     private static readonly JsonElement EmptyEditorEntry = JsonElement.Parse("{}");
-
-    private readonly string _file = Path.Combine(directory, "manifest.json");
 
     private Pack ReadPack()
     {
@@ -78,13 +76,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
     {
         try
         {
-            using var stream = File.OpenRead(_file);
-            if (stream.Length > MaxManifestBytes) throw Invalid("$", $"manifest exceeds {MaxManifestBytes} bytes");
-            // Keep the read bounded even if the file is edited while the host starts.
-            byte[] json = new byte[(int)stream.Length];
-            stream.ReadExactly(json);
-            if (stream.ReadByte() != -1) throw Invalid("$", "manifest changed during the read");
-            using var document = JsonDocument.Parse(json);
+            using var document = JsonDocument.Parse(ReadManifestBytes());
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) throw Invalid("$", "expected a manifest object");
             if (!root.TryGetProperty("schemaVersion", out var version) || version.ValueKind != JsonValueKind.Number
@@ -108,6 +100,19 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
         {
             throw Invalid("$", error.Message, error);
         }
+    }
+
+    private byte[] ReadManifestBytes()
+    {
+        if (source.Body is { } body) return body.Length <= MaxManifestBytes
+            ? body : throw Invalid("$", $"manifest exceeds {MaxManifestBytes} bytes");
+        using var stream = File.OpenRead(source.Name);
+        if (stream.Length > MaxManifestBytes) throw Invalid("$", $"manifest exceeds {MaxManifestBytes} bytes");
+        // Keep the read bounded even if the file is edited while the host starts.
+        byte[] json = new byte[(int)stream.Length];
+        stream.ReadExactly(json);
+        if (stream.ReadByte() != -1) throw Invalid("$", "manifest changed during the read");
+        return json;
     }
 
     private WorldNpc LoadNpc(string packId, Npc? entry, string key, HashSet<string> ids)
@@ -213,7 +218,7 @@ internal sealed partial class CrfPackLoader(string directory, WorldData world, G
 
     private static string Key(string list, int index) => FormattableString.Invariant($"{list}[{index}]");
 
-    private string QuestSource(string key) => $"'{_file}' at {key}";
+    private string QuestSource(string key) => $"'{source.Name}' at {key}";
 
     private InvalidOperationException Invalid(string key, string reason, Exception? inner = null) =>
         new($"CRF content pack {QuestSource(key)}: {reason}", inner);

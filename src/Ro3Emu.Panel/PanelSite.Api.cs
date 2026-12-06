@@ -18,11 +18,15 @@ public sealed partial class PanelSite
     internal sealed record Credentials(string? Account, string? Password);
     internal sealed record PasswordChange(string? Current, string? Next);
 
-    private IEnumerable<Route> PublicRoutes() =>
+    private IEnumerable<Route> SignInRoutes() =>
     [
         Get("/api/session", Access.Public, SessionAsync),
         Post("/api/login", Access.Public, LoginAsync),
         Post("/api/logout", Access.Public, LogoutAsync),
+    ];
+
+    private IEnumerable<Route> PublicRoutes() =>
+    [
         Post("/api/register", Access.Public, RegisterAsync),
         Get("/api/status", Access.Public, StatusAsync),
         Get("/api/news", Access.Public, NewsAsync),
@@ -47,6 +51,7 @@ public sealed partial class PanelSite
         twoFactorRequired = account != null && role == PanelRole.None && NeedsTwoFactor(_ops.RoleOf(account)),
         csrf,
         registration = _options.Registration,
+        crf = _crf != null,
         server = BrandBody(),
     };
 

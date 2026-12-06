@@ -26,9 +26,11 @@ The state and catalogue directories must be disjoint. Use physical directories w
 and contents. Startup checks both trees for symbolic links and reparse points before it creates state.
 The first launch requires an empty state directory. The server creates a profile marker and subsequent
 launches reuse that directory and its dedicated database and keys. A standard host refuses a sandbox-marked
-directory. The profile binds and advertises the configured IPv4 loopback addresses and disables the panel,
-voice listeners, external update checks, Discord feedback forwarding, in-process bots, and HTTP GM and gift
-redemption endpoints. The GM account list must be empty.
+directory. The profile binds and advertises the configured IPv4 loopback addresses and disables voice
+listeners, external update checks, Discord feedback forwarding, in-process bots, and HTTP GM and gift
+redemption endpoints. The GM account list must be empty. The panel is off by default. The opt-in
+[SCE Beta configuration](sce-beta.md#start-the-managed-desktop) enables a dedicated loopback panel
+for content authoring and inspection.
 
 ## Gameplay admission and task state
 

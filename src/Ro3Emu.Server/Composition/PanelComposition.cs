@@ -15,13 +15,19 @@ internal static class PanelComposition
         services.AddSingleton<MaintenanceMode>();
         services.AddSingleton<PanelOperations>();
         services.AddSingleton<Ro3Emu.Panel.IPanelOperations>(sp => sp.GetRequiredService<PanelOperations>());
-        if (options.StoryOptionalSpawnScene > 0) return;
+        if (options.StoryOptionalSpawnScene > 0 && !options.CrfManageContent) return;
+        if (options.CrfManageContent)
+        {
+            services.AddSingleton<Content.CrfContentService>();
+            services.AddSingleton<Ro3Emu.Panel.IPanelCrfContent>(sp => sp.GetRequiredService<Content.CrfContentService>());
+        }
         services.AddSingleton<PanelBackend>();
         services.AddSingleton<Ro3Emu.Panel.IPanelBackend>(sp => sp.GetRequiredService<PanelBackend>());
         services.AddSingleton<Ro3Emu.Panel.IPanelAdminTools, PanelAdminTools>();
         services.AddSingleton<Updates.UpdateManager>();
         services.AddSingleton<Ro3Emu.Panel.IPanelUpdates>(sp => sp.GetRequiredService<Updates.UpdateManager>());
-        services.AddHostedService(sp => sp.GetRequiredService<Updates.UpdateManager>());
+        if (!options.CrfManageContent)
+            services.AddHostedService(sp => sp.GetRequiredService<Updates.UpdateManager>());
         services.AddSingleton<Ro3Emu.Panel.PanelSite>();
     }
 

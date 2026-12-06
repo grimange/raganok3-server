@@ -41,7 +41,7 @@ public sealed partial class PanelBackend
     private async Task<PanelTerritoryMap> TerritoryMapAsync()
     {
         TerritoryWarsService.PanelView view;
-        try { view = await loop.InvokeAsync(() => Task.FromResult(territory.PanelSnapshot())); }
+        try { view = await loop.InvokeAsync(() => Task.FromResult(Territory.PanelSnapshot())); }
         catch (OperationCanceledException) { view = EmptyTerritory(); } // the loop no longer admits work: the server is stopping
         var guilds = (await accounts.ReadPanelAsync<List<GuildStore.State>>(new GuildReadPlan(GuildReadKind.List))).ToDictionary(g => g.Id);
         PanelGuildRef? Guild(long id) => id > 0 && guilds.TryGetValue(id, out var g) ? GuildRef(g) : null;

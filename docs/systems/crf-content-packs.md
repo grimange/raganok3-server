@@ -4,6 +4,8 @@ The story-optional desktop host can load a catalogue of external JSON packs at s
 
 ## Activate content packs
 
+The [SCE Beta desktop panel](sce-beta.md) can import these manifests into immutable revisions, inspect dependencies, validate the full catalogue and select a revision for restart. For file-backed operation, use the startup options below.
+
 Start with the [story-optional desktop profile](story-optional-sandbox.md), a dedicated loopback host and disposable state. For a single pack, add `--Ro3Emu:CrfContentPackDir=/absolute/path/to/pack` to its usual server arguments. For a catalogue, supply the absolute path to each selected pack directory as an indexed option. Use one option form per host, or omit both to run the profile alone. Each selected directory must contain a readable `manifest.json`. Restart the host to apply edits.
 
 [Mira's trail hunt](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/trail-quest/manifest.json) is a complete example built against the invented catalogue in the protocol tests. For a desktop catalogue, substitute known scene, template, action and item references with suitable placements. Client-side display and selection of an adapter depend on the matched client and catalogue.

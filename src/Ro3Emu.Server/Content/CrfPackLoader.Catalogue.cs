@@ -4,20 +4,26 @@ using Ro3Emu.Server.Maps;
 
 namespace Ro3Emu.Server.Content;
 
+internal sealed record CrfManifestSource(string Name, byte[]? Body = null);
+
 internal sealed partial class CrfPackLoader
 {
-    private const int MaxPacks = 16, MaxCatalogueEntries = 512, MaxCataloguePopulation = 512;
+    internal const int MaxPacks = 16;
+    private const int MaxCatalogueEntries = 512, MaxCataloguePopulation = 512;
 
-    internal static CrfCatalogue Load(string[] directories, WorldData world, GameData data, SceneService scenes)
+    internal static CrfCatalogue Load(string[] directories, WorldData world, GameData data, SceneService scenes) =>
+        Load(directories.Select(path => new CrfManifestSource(Path.Combine(path, "manifest.json"))).ToArray(), world, data, scenes);
+
+    internal static CrfCatalogue Load(CrfManifestSource[] sources, WorldData world, GameData data, SceneService scenes)
     {
-        if (directories.Length > MaxPacks)
+        if (sources.Length > MaxPacks)
             throw new InvalidOperationException($"CrfContentPackDirs allows at most {MaxPacks} pack directories.");
         Dictionary<string, Pack> packs = new(StringComparer.Ordinal);
-        foreach (string path in directories.Order(StringComparer.Ordinal))
+        foreach (var source in sources.OrderBy(source => source.Name, StringComparer.Ordinal))
         {
-            var pack = new CrfPackLoader(path, world, data, scenes).ReadPack();
+            var pack = new CrfPackLoader(source, world, data, scenes).ReadPack();
             if (!packs.TryAdd(pack.Manifest.Id, pack))
-                throw pack.Loader.Invalid("id", $"duplicate pack ID '{pack.Manifest.Id}' also defined in '{packs[pack.Manifest.Id].Loader._file}'");
+                throw pack.Loader.Invalid("id", $"duplicate pack ID '{pack.Manifest.Id}' also defined in {packs[pack.Manifest.Id].Loader.QuestSource("id")}");
         }
 
         var ordered = OrderPacks(packs);
@@ -104,7 +110,7 @@ internal sealed partial class CrfPackLoader
             foreach (var placement in pack.Placements)
             {
                 int count = actorsPerScene.TryGetValue(placement.Scene, out int previous)
-                    ? previous : world.Map(placement.Scene)?.Npcs.Count ?? 0;
+                    ? previous : world.Map(placement.Scene)?.Npcs.Count(npc => npc.CrfInput == null) ?? 0;
                 count += placement.Npcs.Count;
                 if (count > ushort.MaxValue + 1)
                     throw pack.Loader.Invalid("npcs", $"scene {placement.Scene} has no room for all selected NPC UIDs");

@@ -14,13 +14,25 @@ internal sealed class CrfQuestActivationPlan((string Id, string Source, CrfQuest
 
     internal override object Execute(SqliteConnection connection, SqliteTransaction transaction)
     {
-        var selected = definitions.ToDictionary(quest => quest.Id, StringComparer.Ordinal);
-        foreach (var (id, source, shape) in definitions) CheckDefinition(connection, transaction, id, source, shape);
-        CheckRoleBooks(connection, transaction, selected);
+        Check(connection, transaction, definitions, remember: true);
         return true;
     }
 
-    private static void CheckDefinition(SqliteConnection db, SqliteTransaction tx, string id, string source, CrfQuestStateShape shape)
+    internal void Validate(SqliteConnection db, SqliteTransaction tx) => Check(db, tx, definitions);
+
+    internal static (string Id, string Source, CrfQuestStateShape Shape)[] Shapes(CrfCatalogue catalogue) =>
+        [.. catalogue.Quests.Select(quest => (quest.Id.Qualified, quest.Source, quest.StateShape))];
+
+    private static void Check(SqliteConnection connection, SqliteTransaction transaction,
+        (string Id, string Source, CrfQuestStateShape Shape)[] definitions, bool remember = false)
+    {
+        if (definitions.Length == 0) return;
+        var selected = definitions.ToDictionary(quest => quest.Id, StringComparer.Ordinal);
+        foreach (var (id, source, shape) in definitions) CheckDefinition(connection, transaction, id, source, shape, remember);
+        CheckRoleBooks(connection, transaction, selected);
+    }
+
+    private static void CheckDefinition(SqliteConnection db, SqliteTransaction tx, string id, string source, CrfQuestStateShape shape, bool remember)
     {
         using var read = DbSql.Command(db, tx, "SELECT state_shape FROM crf_quest_definition WHERE quest_id=$id");
         read.Parameters.AddWithValue("$id", id);
@@ -33,6 +45,7 @@ internal sealed class CrfQuestActivationPlan((string Id, string Source, CrfQuest
             return;
         }
 
+        if (!remember) return;
         using var insert = DbSql.Command(db, tx, "INSERT INTO crf_quest_definition (quest_id, state_shape) VALUES ($id, $shape)");
         insert.Parameters.AddWithValue("$id", id);
         insert.Parameters.AddWithValue("$shape", JsonSerializer.Serialize(shape));

@@ -30,7 +30,11 @@ internal static partial class CoreComposition
         options.Panel.RequireAdmin2FA ??= !options.LocalOnly();
         // Loopback for local play and tests; the web panel (docs/guide/panel.md) on its own port, routed by PanelSite.Map.
         if (options.StoryOptionalSpawnScene > 0)
-            builder.WebHost.ConfigureKestrel(k => k.Listen(options.ListenAddress(), options.HttpPort));
+            builder.WebHost.ConfigureKestrel(k =>
+            {
+                k.Listen(options.ListenAddress(), options.HttpPort);
+                if (options.Panel.Enabled) k.Listen(options.PanelListenAddress(), options.Panel.Port);
+            });
         else
             builder.WebHost.UseUrls(options.Panel.Enabled
                 ? [$"http://{options.ListenAddress()}:{options.HttpPort}", PanelComposition.PanelUrl(options)]

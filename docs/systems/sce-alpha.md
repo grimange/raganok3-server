@@ -1,5 +1,11 @@
 # Phase 1B — SCE Alpha roadmap
 
+## Phase 1B closure
+
+Phase 1B closed when the operator accepted CRF-18 after independent QA passed A1–A6 on `a5da489b805a2031c8f72dff6ffebc995f65fcc5`. Use this full revision to reproduce the qualified Alpha baseline. CRF-18 preserves the independent verdict (`wbaup5e8elv5wzoxxge9h3xm`) and the operator acceptance (`m414vqqdjdr6okku0uyc0lga`). [Accepted SCE Alpha revision](https://github.com/grimange/raganok3-server/commit/a5da489b805a2031c8f72dff6ffebc995f65fcc5)
+
+The qualification covers the tested server routes and scoped settlement workflows with synthetic data. Global economy reconciliation remains `NotMeasured` because some mutation families have yet to adopt the ledger. The qualification records gaps in stock currency catalogue evidence, the opening witness and old EXP and revision history. Windows, export-backed behavior and client presentation were outside the pass. The bounded CRF-2 compatibility probe is nonblocking, and the voice relay follow-up stays separate. [SCE Beta authoring and administration](sce-beta.md)
+
 ## Baseline and decision
 
 Phase 1A closed when the operator accepted CRF-7 on Kaneo. Independent QA passed M1–M6 on `4c12caeb79033153051c126c67397426c0db1794`, the immutable SCE MVP baseline. Use this full commit SHA to reproduce the accepted version as `crf/desktop` advances. CRF-7 retains the independent verdict (`tkek96wuped73y7hb83wfjj1`), the reproduction handoff and the operator acceptance record (`bb1frkiyj0rq6ynrayqi45hk`). [SCE MVP baseline](https://github.com/grimange/raganok3-server/commit/4c12caeb79033153051c126c67397426c0db1794) · [M1–M6 criteria](custom-rpg-foundation.md#minimum-viable-content-engine)

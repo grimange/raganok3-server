@@ -13,6 +13,8 @@
 
 Operator acceptance of CRF-7 closed Phase 1A at the immutable SCE MVP baseline `4c12caeb79033153051c126c67397426c0db1794`, independently qualified across M1–M6. The Phase 1B roadmap expands that baseline. Phase 1 concludes with SCE v1.0 qualification in Phase 1D. [Accepted MVP revision](https://github.com/grimange/raganok3-server/commit/4c12caeb79033153051c126c67397426c0db1794) · [SCE Alpha roadmap](sce-alpha.md)
 
+Operator acceptance of CRF-18 closed Phase 1B at `a5da489b805a2031c8f72dff6ffebc995f65fcc5` after independent A1–A6 qualification. CRF-20 tracks the managed authoring and administration workflow in Phase 1C. [SCE Alpha closure and limitations](sce-alpha.md#phase-1b-closure) · [SCE Beta](sce-beta.md)
+
 ## Phase 1 assessment
 
 Use our RO3Emu fork as the runtime for an opt-in desktop RPG sandbox. Keep exported RO3 data as the compatibility catalogue and load original CRF content from validated, versioned JSON packs. Reuse existing gameplay services and give CRF quests independent durable state. An author should be able to change the encounter and its rewards by editing the pack and restarting the desktop host.

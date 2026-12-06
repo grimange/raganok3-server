@@ -53,7 +53,7 @@ public sealed partial class PanelBackend
 
     public async Task<IReadOnlyList<PanelMvpTimer>> MvpTimersAsync()
     {
-        var timers = await Fresh(ref _mvpTimers, ref _mvpTimersAt, OnlineTtl, () => loop.InvokeAsync(() => Task.FromResult(mvp.Timers())));
+        var timers = await Fresh(ref _mvpTimers, ref _mvpTimersAt, OnlineTtl, () => loop.InvokeAsync(() => Task.FromResult(Mvp.Timers())));
         var catalog = await CatalogAsync();
         return [.. timers.Select(t =>
         {

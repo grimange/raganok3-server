@@ -255,7 +255,11 @@ function drawBrand(server) {
 function drawChrome() {
   const s = state.session;
   drawBrand(s?.server);
-  document.getElementById('nav-admin').hidden = !s?.admin;
+  for (const item of document.querySelectorAll('#nav [data-nav]')) {
+    if (item.id === 'nav-content') item.hidden = !s?.crf || s.role !== 'admin';
+    else if (item.id === 'nav-admin') item.hidden = s?.crf || !s?.admin;
+    else item.hidden = Boolean(s?.crf);
+  }
   document.getElementById('auth').replaceChildren(...authControls(false).filter(Boolean));
   document.getElementById('menu-auth').replaceChildren(...authControls(true).filter(Boolean));
   fitNav();
@@ -326,13 +330,14 @@ const routes = [
   [/^\/admin\/accounts\/([^/]+)$/, adminAccount, 'admin'],
   [/^\/admin\/audit$/, adminAudit, 'admin'],
 ];
-const titles = { online: "Who's online", rankings: 'Rankings', news: 'News', admin: 'Admin' };
+const titles = { online: "Who's online", rankings: 'Rankings', news: 'News', admin: 'Admin', content: 'Content' };
 
 let routeToken = 0;
 async function route() {
   setMenu(false);
   const path = location.pathname.replace(/\/+$/, '') || '/';
-  const match = routes.map(([re, page, section]) => [path.match(re), page, section]).find(([m]) => m);
+  const available = state.session?.crf ? crfRoutes : routes;
+  const match = available.map(([re, page, section]) => [path.match(re), page, section]).find(([m]) => m);
   const token = ++routeToken;
   if (!match) { markNav(null); render(notFound()); return; }
   const [m, page, section] = match;
@@ -515,7 +520,7 @@ function field(label, name, type, extra) {
 }
 
 function nextPath() {
-  const next = new URLSearchParams(location.search).get('next') || '/account';
+  const next = new URLSearchParams(location.search).get('next') || (state.session?.crf ? '/' : '/account');
   return next.startsWith('/') && !next.startsWith('//') ? next : '/account';
 }
 
@@ -558,16 +563,17 @@ async function registerPage() {
 // ---------------------------------------------------------------- my account
 
 function characterTable(characters, withId) {
+  const crf = state.session?.crf;
   return table([
     withId && { label: 'ID', opt: true, value: c => mono(String(c.id)) },
-    { label: 'Name', grow: true, value: c => link('/characters/' + c.id, { class: 'row-link' }, c.name) },
+    { label: 'Name', grow: true, value: c => crf ? c.name : link('/characters/' + c.id, { class: 'row-link' }, c.name) },
     classCol, levelCol,
     { label: 'Job', num: true, opt: true, value: c => num(c.jobLevel) },
     { label: 'Map', opt: true, value: c => c.map },
     { label: 'Guild', opt: true, value: c => c.guild || h('span', { class: 'muted' }, '-') },
     { label: 'Status', value: c => c.online ? chip('online', 'Online') : chip('', 'Offline') },
     { label: 'Last played', opt: true, value: c => stamp(c.lastLogin) },
-  ].filter(Boolean), characters, { onrow: c => navigate('/characters/' + c.id) });
+  ].filter(Boolean), characters, crf ? {} : { onrow: c => navigate('/characters/' + c.id) });
 }
 
 async function accountPage() {
@@ -589,7 +595,8 @@ async function accountPage() {
   state.session?.twoFactorRequired && twoFactorBanner(),
   h('div', { class: 'grid' },
     h('div', { class: 'span-8' }, card('Characters', null,
-      account.characters.length ? characterTable(account.characters) : emptyState('user', 'No characters yet', 'Create one in the game; it shows up here.'))),
+      account.characters.length ? characterTable(account.characters, state.session?.crf)
+        : emptyState('user', 'No characters yet', 'Create one in the game; it shows up here.'))),
     h('div', { class: 'span-4 stack' },
       card('Account', null, body(facts([['Name', mono(account.name)], ['Created', stamp(account.created)], ['Last played', stamp(account.lastLogin)],
         ['Characters', h('span', { class: 'num' }, num(account.characters.length))]]))),

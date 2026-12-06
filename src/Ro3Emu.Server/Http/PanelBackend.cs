@@ -17,15 +17,20 @@ namespace Ro3Emu.Server.Http;
 /// the loop's census; writes through the store's writer, in one transaction with their audit row; whatever touches a
 /// live session (the ban's kick, the online list) runs on the game loop. Nothing here writes the database directly.
 /// </summary>
-public sealed partial class PanelBackend(IOptions<ServerOptions> options, AccountStore accounts, RankService ranks, GameData data,
+public sealed partial class PanelBackend(IOptions<ServerOptions> options, AccountStore accounts, GameData data,
     GameLoop loop, SessionRegistry sessions, ReconnectService reconnect, Diagnostics.SessionCensus census,
     Diagnostics.ServerMetrics metrics, CredentialLimiter limiter, TimeProvider clock, StaffRoles staff,
-    TerritoryWarsService territory, MvpService mvp, TimedTodoSchedule todo, ActivityClock activities, SeasonService seasons,
-    TestingSwitches testing, CheatMonitor cheats, Maps.WorldData world) : IPanelBackend
+    TimedTodoSchedule todo, ActivityClock activities, SeasonService seasons, TestingSwitches testing, CheatMonitor cheats,
+    Maps.WorldData world, RankService? ranks = null, TerritoryWarsService? territory = null, MvpService? mvp = null) : IPanelBackend
 {
     /// <summary>JobConfig 1000, Novice: the root of every class line (TrainingService.RootJob); its children are the classes.</summary>
     private const long Novice = 1000;
     private const int BoardSize = 100;
+
+    // The CRF desktop has no standard feature modules. It maps only account and content routes.
+    private RankService Ranks => ranks ?? throw new InvalidOperationException("Rankings require the standard profile.");
+    private TerritoryWarsService Territory => territory ?? throw new InvalidOperationException("Territory Wars require the standard profile.");
+    private MvpService Mvp => mvp ?? throw new InvalidOperationException("MVP timers require the standard profile.");
     /// <summary>(inferred) How stale the public online list and the level board may be: one loop visit per interval,
     /// whatever the traffic.</summary>
     private static readonly TimeSpan OnlineTtl = TimeSpan.FromSeconds(5), LevelBoardTtl = TimeSpan.FromSeconds(30);
@@ -178,7 +183,7 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
     private async Task<IEnumerable<PanelBoardRow>> RoleRowsAsync(int board, long rootClass, HashSet<long> hidden)
     {
         int limit = rootClass == 0 ? BoardSize : 3000;
-        var ranked = await ranks.TopAsync(board, limit + hidden.Count);
+        var ranked = await Ranks.TopAsync(board, limit + hidden.Count);
         var top = ranked.Where(t => !hidden.Contains(t.Id)).Take(limit).ToList();
         var names = await accounts.ReadPanelAsync<Dictionary<long, (string Name, int Career, int Level)>>(new PanelRoleNamesRead([.. top.Select(t => t.Id)]));
         return top.Where(t => names.ContainsKey(t.Id) && InClass(names[t.Id].Career, rootClass))
@@ -187,7 +192,7 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
 
     private async Task<IEnumerable<PanelBoardRow>> GuildRowsAsync(int board)
     {
-        var top = await ranks.TopAsync(board, BoardSize);
+        var top = await Ranks.TopAsync(board, BoardSize);
         var guilds = (await accounts.ReadPanelAsync<List<GuildStore.State>>(new GuildReadPlan(GuildReadKind.List))).ToDictionary(g => g.Id);
         return top.Where(t => guilds.ContainsKey(t.Id)).Select(t => new PanelBoardRow(0, guilds[t.Id].Name, "", guilds[t.Id].Level, t.Score));
     }
