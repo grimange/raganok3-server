@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 8,
+  "id": "crossing-cellar",
+  "dependencies": [],
+  "npcs": [
+    {
+      "id": "cellar-keeper",
+      "name": "Crossing Cellar Keeper",
+      "scene": 10112,
+      "position": { "x": 10, "y": 0, "z": 10 },
+      "action": "cellar-briefing",
+      "presentation": { "npcTemplateId": 9831, "interactionId": 9832 }
+    }
+  ],
+  "spawns": [],
+  "quests": [],
+  "merchants": [],
+  "encounters": [],
+  "dungeons": [
+    {
+      "id": "cellar",
+      "scene": 10112,
+      "durationSeconds": 25,
+      "entryWhen": [{ "minimumLevel": 2 }],
+      "completion": "defeatAllWaves",
+      "return": "entryPoint",
+      "waves": [
+        {
+          "monsterTemplateId": 16320099,
+          "points": [{ "x": 10, "y": 0, "z": 11 }]
+        },
+        {
+          "monsterTemplateId": 16320099,
+          "points": [{ "x": 11, "y": 0, "z": 10 }, { "x": 10, "y": 0, "z": 12 }]
+        }
+      ],
+      "reward": { "itemId": 3990004, "count": 3 }
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "cellar-briefing",
+      "npcId": "cellar-keeper",
+      "entries": [{ "node": "briefing", "when": [] }],
+      "nodes": [
+        {
+          "id": "briefing",
+          "text": "Clear both groups of pests in the crossing cellar.",
+          "choices": [
+            {
+              "id": "enter-cellar",
+              "text": "Enter the cellar.",
+              "next": "briefing",
+              "interactionId": 9833,
+              "when": [],
+              "action": { "type": "enterDungeon", "dungeonId": "cellar" }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

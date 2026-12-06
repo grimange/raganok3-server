@@ -8,6 +8,13 @@ public sealed partial class SceneService
 {
     internal CrfQuestService? CrfQuests { get; set; }
     internal CrfActionService? CrfActions { get; set; }
+    internal InstanceService? CrfInstances { get; set; }
+
+    private bool Sandbox => options.Value.StoryOptionalSpawnScene > 0;
+    private bool InCrfRoom(GameSession session) => Sandbox && session.InstanceId != 0;
+
+    private bool CanEnterCrfRoom(GameSession session, long scene, long id) =>
+        CrfInstances?.Find(id) is { IsCrf: true } room && room.SceneEntry == scene && room.MemberFor(session) != null;
 
     internal static bool IsTravelInteraction(int id) => id is InteractPortal or InteractKafraTeleport;
 

@@ -101,15 +101,18 @@ PublicLineManager.Retiring (3)
 RewardService.ExtraKillDrops (0)
 RewardService.KillDropsGranted (0)
 RewardService.PartyShareGranted (0)
-SceneService.AfterLoaded (3)
+SceneService.AfterLoaded (4)
+  InstanceService.NotifyRecoveredAsync
   WorldCoreService.LoadedAsync
   PassiveSkills.StandingBuffsAsync
   StealthEffects.PublishAsync
-SceneService.BeforeSelf (0)
-SceneService.Leaving (4)
+SceneService.BeforeSelf (1)
+  InstanceService.RecoverOnReturnAsync
+SceneService.Leaving (5)
   CombatService.ClearSkillsAsync
   BuffService.ClearOnSceneAsync
   SkillCastingService.ClearSceneSkillProtocolAsync
+  InstanceService.AbandonAsync
   WorldCoreService.LeavingAsync
 SceneService.LineSwitchChecks (0)
 SceneService.Loaded (1)

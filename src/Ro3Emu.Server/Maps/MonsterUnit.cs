@@ -81,7 +81,10 @@ public class MonsterUnit : WorldUnit
     internal Task? RewardCommit { get; set; }
     internal long RewardRecipient { get; set; }
     internal CrfEncounterRun? CrfEncounter { get; init; }
-    internal bool EncounterUnavailable => CrfEncounter is { } encounter && (Removed || !encounter.IsLive);
+    internal CrfDungeonRun? CrfDungeon { get; init; }
+    internal bool IsCrfActivity => CrfEncounter != null || CrfDungeon != null;
+    internal bool EncounterUnavailable => CrfEncounter is { } encounter && (Removed || !encounter.IsLive)
+        || CrfDungeon is { } dungeon && (Removed || !dungeon.IsLive || !dungeon.WaveReady);
     internal bool DeathDurable { get; set; }
     internal long StagedLethalDamage { get; set; }
     internal bool KillObserversStarted { get; set; }

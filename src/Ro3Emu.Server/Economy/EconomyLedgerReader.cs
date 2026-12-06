@@ -562,7 +562,7 @@ public static class EconomyLedgerReader
             "monster-kill" when kind == EconomyLegKind.Source => EconomyReason.MonsterDrop,
             "gather-yield" when kind == EconomyLegKind.Source => EconomyReason.GatherYield,
             "gather-yield" when kind == EconomyLegKind.Sink => EconomyReason.LifeCost,
-            "tower-reward" or EconomyMutation.CrfEncounterReward when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
+            "tower-reward" or EconomyMutation.CrfEncounterReward or EconomyMutation.CrfDungeonReward when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
             "dungeon-obligation-earn" when kind == EconomyLegKind.Source => EconomyReason.ActivityReward,
             "dungeon-reward" when kind == EconomyLegKind.Transfer => EconomyReason.DungeonRewardDelivery,
             "world-revive" when kind == EconomyLegKind.Sink => EconomyReason.ItemUse,

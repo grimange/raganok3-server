@@ -21,6 +21,7 @@ public sealed class RewardService
 {
     internal CrfQuestService? CrfQuests { get; set; }
     internal CrfEncounterService? CrfEncounters { get; set; }
+    internal CrfDungeonService? CrfDungeons { get; set; }
     internal Func<GameSession, List<(int Entry, int Count)>, List<(int Entry, int Count)>>? ModifyKillDrops { get; set; }
     internal ExplorationNoteDrops? ExplorationNotes { get; set; }
     internal Func<GameSession, MonsterUnit, bool>? IsFieldAutoBattle { get; set; }
@@ -102,6 +103,8 @@ public sealed class RewardService
         if (monster.RewardCommit != null) return monster.RewardCommit;
         if (monster.CrfEncounter is { } encounter && CrfEncounters is { } encounters)
             return monster.RewardCommit = encounters.SettleKillAsync(player, monster, encounter);
+        if (monster.CrfDungeon is { } dungeon && CrfDungeons is { } dungeons)
+            return monster.RewardCommit = dungeons.SettleKillAsync(player, monster, dungeon);
         if (player.Role == null) throw new OperationCanceledException("Kill has no recipient.");
         if (monster.RewardRecipient != 0 && monster.RewardRecipient != player.Role.Id)
             throw new InvalidOperationException("Staged kill belongs to another recipient.");
@@ -350,7 +353,7 @@ public sealed class RewardService
 
     private async Task KilledAsync(GameSession player, MonsterUnit monster)
     {
-        if (monster.CrfEncounter != null)
+        if (monster.IsCrfActivity)
         {
             if (monster.RewardSettlement is { Committed: true } settlement) await settlement.PresentAsync();
             return;

@@ -21,11 +21,12 @@ Move (3)
   10: World.Move
   70: CombatService.PlayerMoved
   80: CombatService.PlayerWalked
-Leave (7)
+Leave (8)
   10: [scene] SceneService.DisconnectLine (Essential)
   20: [combat] CombatService.ClearSkills (Essential)
   70: [position] RoleSession.SavePosition (Essential)
   80: [settings] SettingsPersistence.Flush (Essential)
   110: [daily boundary] DailyActivityService.Reconcile (Essential)
+  200: [instance] InstanceService.Abandon (Essential)
   210: [world] World.Leave (Essential)
   240: [world core] WorldCoreService.Disconnected (Essential)

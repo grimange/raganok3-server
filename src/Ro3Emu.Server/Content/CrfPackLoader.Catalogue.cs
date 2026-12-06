@@ -25,9 +25,10 @@ internal sealed partial class CrfPackLoader
         var questIds = quests.ToDictionary(q => q.Id);
         var merchants = LoadMerchants(ordered, packs, questIds);
         var encounters = LoadEncounters(ordered);
-        var dialogues = LoadDialogues(ordered, new DialogueReferences(packs, questIds, questInputs, merchants, encounters));
+        var dungeons = LoadDungeons(ordered, questIds);
+        var dialogues = LoadDialogues(ordered, new DialogueReferences(packs, questIds, questInputs, merchants, encounters, dungeons));
         CheckMerchantBindings(merchants, dialogues, packs);
-        ValidateCatalogueLimits(ordered, world, dialogues, merchants.Values, encounters.Values);
+        ValidateCatalogueLimits(ordered, world, dialogues, merchants.Values, encounters.Values, dungeons.Values);
         CrfPlacement[] placements = [.. ordered.SelectMany(p => p.Placements).GroupBy(p => p.Scene).OrderBy(g => g.Key)
             .Select(g => new CrfPlacement(g.Key, [.. g.SelectMany(p => p.Npcs)], [.. g.SelectMany(p => p.Spawns)]))];
         return new CrfCatalogue(placements, quests, dialogues, [.. encounters.Values]);
@@ -89,9 +90,11 @@ internal sealed partial class CrfPackLoader
     }
 
     private static void ValidateCatalogueLimits(List<Pack> ordered, WorldData world, CrfDialogue[] dialogues,
-        IEnumerable<CrfMerchant> merchants, IEnumerable<CrfEncounterDefinition> encounters)
+        IEnumerable<CrfMerchant> merchants, IEnumerable<CrfEncounterDefinition> encounters,
+        IEnumerable<CrfDungeonDefinition> dungeons)
     {
-        int population = encounters.Sum(encounter => encounter.Population), entries = encounters.Count() + dialogues.Sum(dialogue => 1 + dialogue.Entries.Length
+        int population = encounters.Sum(encounter => encounter.Population) + dungeons.Sum(d => d.Waves.Sum(w => w.Points.Length));
+        int entries = encounters.Count() + dungeons.Count() + dialogues.Sum(dialogue => 1 + dialogue.Entries.Length
             + dialogue.Nodes.Values.Sum(node => 1 + node.Choices.Length)) + merchants.Sum(merchant => 1 + merchant.Offers.Count);
         Dictionary<long, int> actorsPerScene = [];
         foreach (var pack in ordered)
@@ -111,9 +114,9 @@ internal sealed partial class CrfPackLoader
                 population += placement.Spawns.Sum(g => g.Total);
             }
             if (entries > MaxCatalogueEntries)
-                throw pack.Loader.Invalid("npcs/spawns/quest/dialogues/merchants/encounters", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
+                throw pack.Loader.Invalid("npcs/spawns/quest/dialogues/merchants/encounters/dungeons", $"selected catalogue exceeds {MaxCatalogueEntries} entries");
             if (population > MaxCataloguePopulation)
-                throw pack.Loader.Invalid("spawns/encounters", $"selected catalogue population exceeds {MaxCataloguePopulation} before public-line replication");
+                throw pack.Loader.Invalid("spawns/encounters/dungeons", $"selected catalogue population exceeds {MaxCataloguePopulation} before runtime replication");
         }
     }
 }

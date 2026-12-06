@@ -144,6 +144,7 @@ public sealed partial class InstanceService
 
         public long Id { get; }
         public long SceneEntry { get; }
+        internal bool IsCrf { get; init; }
         /// <summary>Participants and their latest entry's world return point; one member per session.</summary>
         public IReadOnlyList<Member> Members { get { lock (Gate) return [.. Participants]; } }
         public bool Closed { get { lock (Gate) return _closed; } }
@@ -415,7 +416,7 @@ public sealed partial class InstanceService
         => _loop.TrackAsync("room spawn", () => SpawnCoreAsync(room, npcId, point, hpRatio, damageRatio, customTemplate, grounded));
 
     private async Task<MonsterUnit?> SpawnCoreAsync(Room room, int npcId, MapPoint point,
-        int hpRatio, int damageRatio, MonsterTemplate? customTemplate, bool grounded)
+        int hpRatio, int damageRatio, MonsterTemplate? customTemplate, bool grounded, CrfDungeonRun? crf = null)
     {
         int generation;
         lock (room.Gate)
@@ -426,14 +427,15 @@ public sealed partial class InstanceService
         }
         try
         {
-            var actor = await _monsters.SpawnSingleAsync(room.SceneEntry, npcId, point, room.Id, hpRatio, damageRatio, customTemplate,
-                grounded);
+            var actor = crf == null
+                ? await _monsters.SpawnSingleAsync(room.SceneEntry, npcId, point, room.Id, hpRatio, damageRatio, customTemplate, grounded)
+                : await _monsters.SpawnCrfDungeonAsync(crf, npcId, point, TrackActor);
             if (actor == null) return null;
             bool keep;
             lock (room.Gate)
             {
                 keep = !room.IsClosed && room.Generation == generation;
-                if (keep) room.Actors.Add(actor);
+                if (keep && crf == null) room.Actors.Add(actor);
             }
             if (keep) return actor;
             actor.Dead = true;
@@ -442,6 +444,16 @@ public sealed partial class InstanceService
             return null;
         }
         finally { lock (room.Gate) room.SpawnFinished(); }
+
+        bool TrackActor(MonsterUnit actor)
+        {
+            lock (room.Gate)
+            {
+                if (room.IsClosed || room.Generation != generation || crf?.IsLive != true) return false;
+                room.Actors.Add(actor);
+                return true;
+            }
+        }
     }
 
     /// <summary>

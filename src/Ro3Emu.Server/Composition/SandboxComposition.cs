@@ -21,6 +21,7 @@ internal static class SandboxComposition
         Role<GuideService>();
         Role<SkillService>();
         Role<TaskService>();
+        Role<InstanceService>();
         services.AddSingleton<TeamService>();
         Role<DailyActivityService>();
         services.AddSingleton<ICombatRule>(sp => sp.GetRequiredService<TeamService>());
@@ -35,6 +36,7 @@ internal static class SandboxComposition
         services.AddSingleton<CrfActionService>();
         services.AddSingleton<CrfWorkshopService>();
         services.AddSingleton<CrfEncounterService>();
+        services.AddSingleton<CrfDungeonService>();
         services.AddSingleton<ShopService>();
         Role<CrfShopLifecycle>();
         services.AddSingleton<SeasonService>();
@@ -68,6 +70,7 @@ internal static class SandboxComposition
         Add<CrfShopLifecycle>();
         var encounters = services.GetRequiredService<CrfEncounterService>();
         if (encounters.HasDefinitions) loop.Add(encounters);
+        if (services.GetRequiredService<CrfActionService>().HasDungeons) Add<CrfDungeonService>();
         Add<Game.Persistence.PositionPersistence>();
         Add<Game.Persistence.SettingsPersistence>();
         Add<Diagnostics.SessionCensus>();
@@ -80,10 +83,13 @@ internal static class SandboxComposition
         var rewards = services.GetRequiredService<RewardService>();
         rewards.CrfQuests = quests;
         rewards.CrfEncounters = services.GetRequiredService<CrfEncounterService>();
-        services.GetRequiredService<SceneService>().CrfQuests = quests;
+        rewards.CrfDungeons = services.GetRequiredService<CrfDungeonService>();
+        var scene = services.GetRequiredService<SceneService>();
+        scene.CrfInstances = services.GetRequiredService<InstanceService>();
+        scene.CrfQuests = quests;
         services.GetRequiredService<SkillService>().UseCrfPlans = true;
         var actions = services.GetRequiredService<CrfActionService>();
-        services.GetRequiredService<SceneService>().CrfActions = actions;
+        scene.CrfActions = actions;
         services.GetRequiredService<ShopService>().CrfActions = actions;
         CombatComposition.WireCombat(app);
         services.GetRequiredService<WorldCoreService>().WireWorldHooks(

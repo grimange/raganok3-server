@@ -128,7 +128,7 @@ internal static class StoryOptionalSandbox
             => AllowsFunction(FunctionService.SkillFunction),
         CharacterService.PackItems => AllowsFunction(Bag),
         SceneService.SceneTeleport or SceneService.NpcInteraction or MsgId.SceneLineInfo or MsgId.SwitchSceneLine => AllowsFunction(Map),
-        ShopService.BuyCommodity or ShopService.BatchBuyCommodity => true,
+        ShopService.BuyCommodity or ShopService.BatchBuyCommodity or DungeonService.Leave => true,
         MsgId.Heartbeat or MsgId.LoginRoleCreate or MsgId.LoginRoleSelect or MsgId.UploadClientSdkInfo
             or MsgId.PreSwitchRole or MsgId.Logout or MsgId.SceneLoaded or MsgId.ClientEnterMainUi or MsgId.SaveSetting
             or MsgId.Walk or MsgId.ChangeFace or GuideService.UpdateGuide or GuideService.CompleteGuide => true,

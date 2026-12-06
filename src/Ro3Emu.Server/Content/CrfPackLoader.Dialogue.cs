@@ -13,7 +13,7 @@ internal sealed partial class CrfPackLoader
     private sealed record Choice(string Id, string Text, string Next, int InteractionId, Condition?[] When, Effect? Action = null);
     private sealed record Condition(int? MinimumLevel = null, string? QuestId = null, string? State = null);
     private sealed record Effect(string Type, string? QuestId = null, string? MerchantId = null, CrfQuantity?[]? Cost = null,
-        int? SkillRowId = null, CrfQuantity? Output = null, JsonElement EncounterId = default);
+        int? SkillRowId = null, CrfQuantity? Output = null, JsonElement EncounterId = default, JsonElement DungeonId = default);
 
     private void CheckDialogueIds(VersionFour pack, HashSet<string> ids)
     {
@@ -47,7 +47,7 @@ internal sealed partial class CrfPackLoader
 
     private sealed record DialogueReferences(Dictionary<string, Pack> Packs, Dictionary<CrfContentId, CrfQuestDefinition> Quests,
         Dictionary<(CrfContentId, int), CrfQuestAction> QuestInputs, Dictionary<CrfContentId, CrfMerchant> Merchants,
-        Dictionary<CrfContentId, CrfEncounterDefinition> Encounters);
+        Dictionary<CrfContentId, CrfEncounterDefinition> Encounters, Dictionary<CrfContentId, CrfDungeonDefinition> Dungeons);
 
     private CrfDialogue LoadDialogue(Pack pack, AuthoredDialogue dialogue, DialogueReferences refs, string key)
     {
@@ -101,10 +101,11 @@ internal sealed partial class CrfPackLoader
             var merchant = LoadChoiceMerchant(pack, choice.Action, existing, refs, input.Action.Npc, path + ".action");
             var workshop = LoadWorkshop(pack, choice.Action, existing, path + ".action");
             var encounter = LoadEncounterEffect(pack, choice.Action, existing, refs.Encounters, npc.SceneEntry, path + ".action");
-            var action = merchant == null && workshop == null && encounter == null
+            var dungeon = LoadDungeonEffect(pack, choice.Action, existing, refs.Dungeons, path + ".action");
+            var action = merchant == null && workshop == null && encounter == null && dungeon == null
                 ? LoadChoiceAction(pack, choice.Action, existing, refs.Quests, path + ".action") : null;
             var when = LoadConditions(pack, choice.When, refs.Quests, path + ".when");
-            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant, workshop, encounter), interaction);
+            result[i] = (new(choice.Id, choice.Text, choice.Next, when, action, merchant, workshop, encounter, dungeon), interaction);
         }
         return result;
     }

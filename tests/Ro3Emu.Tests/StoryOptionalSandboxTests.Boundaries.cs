@@ -155,7 +155,7 @@ public sealed partial class StoryOptionalSandboxTests
             GuideService.UpdateGuide, GuideService.CompleteGuide, CombatService.UseSkill, CombatService.LockEnemy, CombatService.SkillInterrupt,
             CombatService.Relive, SkillService.SwitchPlan, SkillService.RenamePlan, SkillService.PlanUpdate, SkillService.QueueUpdate,
             CharacterService.PackItems, SceneService.SceneTeleport, SceneService.NpcInteraction, MsgId.SceneLineInfo, MsgId.SwitchSceneLine,
-            ShopService.BuyCommodity, ShopService.BatchBuyCommodity];
+            ShopService.BuyCommodity, ShopService.BatchBuyCommodity, DungeonService.Leave];
         // Include every game message constant declared anywhere in the server, plus the unknown boundary.
         var ids = typeof(CharacterService).Assembly.GetTypes().Where(t => t.Namespace?.StartsWith("Ro3Emu.Server", StringComparison.Ordinal) == true)
             .SelectMany(t => t.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))

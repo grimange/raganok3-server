@@ -34,10 +34,11 @@ public sealed class PublicGameplayMessages(CharacterService character, SkillServ
 }
 
 /// <summary>On the desktop the shared cast, revive, guide and NPC requests have only their ordinary owners.</summary>
-public sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene, ShopService shops) : IMessageModule
+internal sealed class SandboxMessages(CombatService combat, GuideService guides, SceneService scene, ShopService shops, CrfDungeonService dungeons) : IMessageModule
 {
     public void Map(MessageRoutes routes)
     {
+        routes.Map(DungeonService.Leave, "crf-dungeon", RouteAdmission.Runtime, dungeons.LeaveRequestAsync);
         routes.Map<CastSkillReq>(CombatService.UseSkill, "combat", RouteAdmission.Economic, combat.CastAsync);
         routes.Map<EntityReliveReq>(CombatService.Relive, "combat", RouteAdmission.Role, combat.ReviveAsync);
         routes.Map<ClientCompleteGuideReq>(GuideService.CompleteGuide, "guides", RouteAdmission.Role, guides.CompleteAsync);

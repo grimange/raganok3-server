@@ -10,9 +10,9 @@ internal readonly record struct CrfActorContext(long RoleId, RuntimeMapKey Map, 
 internal sealed record CrfActionSelection(string ChoiceId, long Offer);
 internal sealed record CrfActionRequest(long NpcUid, CrfActionSelection? Selection = null);
 internal enum CrfActionStatus { Refused, Observed, Committed }
-internal enum CrfActionKind { ContinueDialogue, AcceptQuest, TurnInQuest, OpenMerchant, TrainSkill, Craft, StartEncounter }
+internal enum CrfActionKind { ContinueDialogue, AcceptQuest, TurnInQuest, OpenMerchant, TrainSkill, Craft, StartEncounter, EnterDungeon }
 internal sealed record CrfPermittedAction(string Id, string Text, CrfActionKind Kind, CrfContentId? Quest, CrfContentId? Merchant,
-    CrfWorkshopAction? Workshop = null, CrfContentId? Encounter = null);
+    CrfWorkshopAction? Workshop = null, CrfContentId? Encounter = null, CrfContentId? Dungeon = null);
 internal sealed record CrfDialogueView(CrfContentId Dialogue, string Node, string Text, long Offer, CrfPermittedAction[] Choices);
 internal sealed record CrfActionResult(int Error, CrfActionStatus Status = CrfActionStatus.Refused, CrfDialogueView? Dialogue = null,
     CrfMerchantView? Merchant = null);
@@ -20,7 +20,7 @@ internal sealed record CrfMerchantView(CrfContentId Id, CrfMerchantOffer[] Offer
 
 /// <summary>CRF NPC actions for an authenticated actor on the game loop under that actor's role reservation.</summary>
 internal sealed partial class CrfActionService(WorldData world, OwnerRegistry owners, CrfQuestService quests, CrfWorkshopService workshop,
-    CrfEncounterService encounters, ILogger<CrfActionService> log)
+    CrfEncounterService encounters, CrfDungeonService dungeons, ILogger<CrfActionService> log)
 {
     private sealed record Permitted(CrfDialogueChoice Choice, long Attempt);
     private sealed record Offer(long Token, CrfActorContext Actor, long NpcUid, string Entry,
@@ -36,9 +36,11 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
     {
         _dialogues = dialogues.ToDictionary(d => d.Npc);
         HasMerchants = dialogues.Any(d => d.Nodes.Values.Any(n => n.Choices.Any(c => c.Merchant != null)));
+        HasDungeons = dialogues.Any(d => d.Nodes.Values.Any(n => n.Choices.Any(c => c.Dungeon != null)));
     }
 
     internal bool HasMerchants { get; private set; }
+    internal bool HasDungeons { get; private set; }
     internal CrfDialogue? Dialogue(CrfContentId npc) => _dialogues.GetValueOrDefault(npc);
 
     internal async Task<(int Error, CrfMerchantOffer? Offer)> AuthorizePurchaseAsync(GameSession session, long npcUid, int commodityId)
@@ -114,6 +116,10 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
         if (allowed == null || offer.Entry != entry || Permit(state, allowed.Choice)?.Attempt != allowed.Attempt)
             return new(ErrorCodes.TaskRequirements);
 
+        if (allowed.Choice.Dungeon is { } dungeon)
+            return await dungeons.EnterAsync(session, dungeon, () => IsCurrent(session, offer) && CheckNpc(session, npc) == 0)
+                ? new(0, CrfActionStatus.Committed) : new(ErrorCodes.TaskRequirements);
+
         var status = CrfActionStatus.Observed;
         if (allowed.Choice.Action is { } action)
         {
@@ -161,11 +167,12 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
     {
         CrfQuestCommand.Accept => CrfActionKind.AcceptQuest,
         CrfQuestCommand.TurnIn => CrfActionKind.TurnInQuest,
+        _ when choice.Dungeon != null => CrfActionKind.EnterDungeon,
         _ when choice.Encounter != null => CrfActionKind.StartEncounter,
         _ when choice.Workshop is { Training: not null } => CrfActionKind.TrainSkill,
         _ when choice.Workshop != null => CrfActionKind.Craft,
         _ => choice.Merchant != null ? CrfActionKind.OpenMerchant : CrfActionKind.ContinueDialogue
-    }, choice.Action?.Quest.Id, choice.Merchant?.Id, choice.Workshop, choice.Encounter?.Id);
+    }, choice.Action?.Quest.Id, choice.Merchant?.Id, choice.Workshop, choice.Encounter?.Id, choice.Dungeon?.Id);
 
     private string Entry(CrfDialogue dialogue, Evaluation state) => dialogue.Entries.First(entry => Matches(state, entry.When)).Node;
 
@@ -176,6 +183,7 @@ internal sealed partial class CrfActionService(WorldData world, OwnerRegistry ow
         if (choice.Workshop is { } service && workshop.Check(state.Session, service) != 0) return null;
         if (choice.Encounter is { } encounter)
             return encounters.OfferedWindow(state.Session, encounter) is { } day ? new(choice, day) : null;
+        if (choice.Dungeon is { } dungeon && (!Matches(state, dungeon.EntryWhen) || !dungeons.CanEnter(state.Session))) return null;
         if (choice.Action == null) return new(choice, 0);
         return quests.DialogueAttempt(state.Session, state.Level, state.Book, choice.Action) is { } attempt ? new(choice, attempt) : null;
     }

@@ -159,7 +159,7 @@ public sealed partial class StoryOptionalSandboxTests
             Type[] allowed = [typeof(WorldRoleLifecycle), typeof(SceneService), typeof(WorldCoreService),
                 typeof(Server.Game.Persistence.SettingsPersistence), typeof(CombatService), typeof(BuffService),
                 typeof(CharacterService), typeof(FunctionService), typeof(GuideService), typeof(SkillService), typeof(TaskService),
-                typeof(DailyActivityService), typeof(CrfShopLifecycle)];
+                typeof(DailyActivityService), typeof(CrfShopLifecycle), typeof(InstanceService)];
             Assert.Equal(allowed.OrderBy(type => type.FullName), host.App.Services.GetServices<IRoleLifecycle>().Select(owner => owner.GetType()).OrderBy(type => type.FullName));
             var expected = File.ReadAllLines(Path.Combine(ClientData.RepoRoot, "tests", "Ro3Emu.Tests", "Snapshots", "sandbox-role-lifecycle-order.txt"));
             Assert.Equal(expected, host.Service<RoleSystems>().DescribeOrder());

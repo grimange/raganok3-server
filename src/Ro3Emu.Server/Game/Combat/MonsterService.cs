@@ -394,14 +394,20 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     public Task<MonsterUnit?> SpawnSingleAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
         int hpRatio = 10000, int damageRatio = 10000, MonsterTemplate? customTemplate = null, bool grounded = true,
         IEnumerable<CustomData>? customData = null, long treasureOwner = 0) =>
-        SpawnSingleCoreAsync(runtime, npcId, at, hpRatio, damageRatio, customTemplate, grounded, customData, treasureOwner, null);
+        SpawnSingleCoreAsync(runtime, npcId, at, hpRatio, damageRatio, customTemplate, grounded, customData, treasureOwner);
 
     internal Task<MonsterUnit?> SpawnCrfEncounterAsync(CrfEncounterRun run, MapPoint at) =>
-        SpawnSingleCoreAsync(run.Map, run.Definition.MonsterTemplateId, at, 10000, 10000, null, false, null, 0, run);
+        SpawnSingleCoreAsync(run.Map, run.Definition.MonsterTemplateId, at, 10000, 10000, null, false, null, 0, new(Encounter: run));
+
+    internal Task<MonsterUnit?> SpawnCrfDungeonAsync(CrfDungeonRun run, int npcId, MapPoint at, Func<MonsterUnit, bool> track) =>
+        SpawnSingleCoreAsync(run.Map, npcId, at, 10000, 10000, null, false, null, 0, new(Dungeon: run, Track: track));
+
+    private readonly record struct AuthoredSpawn(CrfEncounterRun? Encounter = null, CrfDungeonRun? Dungeon = null,
+        Func<MonsterUnit, bool>? Track = null);
 
     private async Task<MonsterUnit?> SpawnSingleCoreAsync(RuntimeMapKey runtime, int npcId, MapPoint at,
         int hpRatio, int damageRatio, MonsterTemplate? customTemplate, bool grounded, IEnumerable<CustomData>? customData,
-        long treasureOwner, CrfEncounterRun? encounter)
+        long treasureOwner, AuthoredSpawn authored = default)
     {
         if ((customTemplate ?? Template(npcId)) is not { } template || template.NpcId != npcId
             || _worldData.Map(runtime.SceneEntry) is not { } map
@@ -427,18 +433,19 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
                 InstanceId = runtime.Kind == RuntimeMapKind.PublicLine ? 0 : runtime.Id,
                 X = pos.X, Y = pos.Y, Z = pos.Z, Face = at.Face, Template = template,
                 Group = new SpawnGroup(-1, false, 1, 0, [], [point]), Home = point, Hp = template.MaxHp, BornTimeMs = NowMs,
-                DamageRatio = damageRatio, TreasureOwner = treasureOwner, CrfEncounter = encounter,
+                DamageRatio = damageRatio, TreasureOwner = treasureOwner, CrfEncounter = authored.Encounter, CrfDungeon = authored.Dungeon,
                 NextRoamMs = NowMs + _random.Next(template.RoamTimeMs), Brain = this,
             };
             if (customData != null) monster.CustomData.AddRange(customData); // in its first AOI entity
             state?.Units.Add(monster);
-            encounter?.Units.Add(monster);
+            authored.Encounter?.Units.Add(monster);
+            if (authored.Track?.Invoke(monster) == false) return null;
             await _world.AddUnitAsync(monster);
             if (state is not { Retired: true })
             {
                 foreach (var handler in Born.Handlers)
                 {
-                    if (monster.EncounterUnavailable) break;
+                    if (authored.Encounter?.IsLive == false || authored.Dungeon is { } dungeon && (monster.Removed || !dungeon.IsLive)) break;
                     await handler(monster);
                 }
                 return monster;
@@ -1090,7 +1097,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         m.PetTarget = null;
         await _world.ToUnitViewersAsync(m, CombatService.AoiAttrChange, Hp(m));
         await _world.ToUnitViewersAsync(m, CombatService.EntityBaseChange, m.StateChange());
-        if (m.CrfEncounter != null) return; // the encounter owns its corpses and cleanup
+        if (m.IsCrfActivity) return; // the authored activity owns its corpses and cleanup
         if (m.RuntimeMap.Kind != RuntimeMapKind.PublicLine)
         {
             // Private/event room ownership stays with InstanceService; its one-shot corpse timer does not

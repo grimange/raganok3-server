@@ -14,7 +14,7 @@ internal sealed partial class CrfPackLoader
 {
     private const int MaxEncounterWindowSeconds = 3600;
 
-    private sealed record VersionSeven(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
+    private record VersionSeven(int SchemaVersion, string Id, Npc?[] Npcs, Spawn?[] Spawns, Dependency?[] Dependencies,
         AuthoredQuest?[] Quests, AuthoredDialogue?[] Dialogues, AuthoredMerchant?[] Merchants, AuthoredEncounter?[] Encounters)
         : VersionFive(SchemaVersion, Id, Npcs, Spawns, Dependencies, Quests, Dialogues, Merchants);
     private sealed record AuthoredEncounter(string Id, long Scene, int MonsterTemplateId, int Population, Position?[] Points,

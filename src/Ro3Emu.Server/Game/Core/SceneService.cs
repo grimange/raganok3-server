@@ -112,7 +112,8 @@ public sealed partial class SceneService(
         var role = s.Role;
         var lease = s.Attachment;
         var map = worldData.Map(scene);
-        if (Unplaceable(scene, map, instanceId) != null) return false;
+        if (Unplaceable(scene, map, instanceId) != null
+            || instanceId != 0 && Sandbox && !CanEnterCrfRoom(s, scene, instanceId)) return false;
         if (s.WorldState.SceneRecoveryRequired || s.Handoff is { Completing: false }) return false;
         if (s.Handoff is { Completing: true } completing && completing.Destination.SceneEntry == scene)
         {
@@ -241,8 +242,8 @@ public sealed partial class SceneService(
     {
         if (map == null && data.Table("MapConfig").Count > 0) return "there is no such scene";
         if (instanceId == 0 && Data.Config.DungeonConfig.Get(data, scene) != null) return "it is a dungeon scene, entered only through its dungeon";
-        if (options.Value.StoryOptionalSpawnScene > 0 && (instanceId != 0 || !StoryOptionalSandbox.IsPublicScene(data, scene)))
-            return "the CRF desktop permits only public cities, fields and caves";
+        if (Sandbox && !StoryOptionalSandbox.IsPublicScene(data, scene))
+            return "the CRF desktop requires a city, field or cave scene template";
         return map == null ? null : worldData.WhyClientCannotEnter(scene);
     }
 
@@ -320,7 +321,7 @@ public sealed partial class SceneService(
                 if (!CurrentScene() || s.SceneLoading) return true;
                 bool reconnectAoi = s.ReconnectAoiPending;
                 s.ReconnectAoiPending = false;
-                if (s.ReceivesMessages && worldData.Map(s.SceneEntry) is { Npcs.Count: > 0 } map)
+                if (s.ReceivesMessages && !InCrfRoom(s) && worldData.Map(s.SceneEntry) is { Npcs.Count: > 0 } map)
                 {
                     var view = new AoIViewChangeData();
                     foreach (var npc in map.Npcs) view.Bases.Add(NpcEntity(npc));
@@ -438,7 +439,7 @@ public sealed partial class SceneService(
         if (s.Buffs.Count > 0) await buffs.ResendAsync(s);
         if (!current()) return;
         var view = new AoIViewChangeData();
-        if (worldData.Map(s.SceneEntry) is { Npcs.Count: > 0 } map)
+        if (!InCrfRoom(s) && worldData.Map(s.SceneEntry) is { Npcs.Count: > 0 } map)
             foreach (var npc in map.Npcs) view.Bases.Add(NpcEntity(npc));
         await s.SendGameAsync(GameAoiSink.SyncAoiView, view);
         if (!current()) return;
@@ -480,7 +481,7 @@ public sealed partial class SceneService(
             return;
         }
         // (inferred from the codes' texts).
-        int code = npc == null || npc.SceneEntry != s.SceneEntry ? ErrorCodes.NpcMissing
+        int code = npc == null || npc.SceneEntry != s.SceneEntry || InCrfRoom(s) ? ErrorCodes.NpcMissing
             : s.SceneLoading ? ErrorCodes.SwitchingScenes
             : s.Dead && req.InteractionId is InteractPortal or InteractKafraTeleport ? ErrorCodes.TeleportDead
             : req.SceneConfigId != 0 && req.SceneConfigId != s.SceneEntry ? ErrorCodes.NpcParameter
@@ -550,7 +551,7 @@ public sealed partial class SceneService(
             && worldData.ClientCanEnter(req.TargetMapId);
         int result = !known ? ErrorCodes.SceneMissing : s.Dead && !RescueTarget(s, req.TargetMapId) ? ErrorCodes.TeleportDead : 0;
         if (result == 0 && options.Value.StoryOptionalSpawnScene is > 0 and var spawn
-            && ((req.TargetMapId != s.SceneEntry && req.TargetMapId != spawn)
+            && (InCrfRoom(s) || (req.TargetMapId != s.SceneEntry && req.TargetMapId != spawn)
                 || Unplaceable(req.TargetMapId) != null))
             result = ErrorCodes.FeatureUnavailable;
         if (result == 0 && options.Value.StoryOptionalSpawnScene == 0 && !TravelPasses(s, TravelAllowed(s, req.TargetMapId),

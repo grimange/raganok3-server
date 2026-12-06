@@ -520,7 +520,7 @@ public sealed partial class TaskService
 
     private async Task OnKillAsync(GameSession killer, MonsterUnit monster)
     {
-        if (monster.CrfEncounter != null) return;
+        if (monster.IsCrfActivity) return;
         _participants.TryGetValue(monster, out var credited);
         _participants.Remove(monster);
         if (monster.RewardSettlement?.TaskObligationsStaged == true)

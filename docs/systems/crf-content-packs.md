@@ -180,9 +180,28 @@ The encounter ends when all its monsters die, its deadline arrives, or its publi
 
 The synthetic Crossing Watch Captain opens a two-minute window at noon, raises the alarm automatically after 30 seconds and can send out four monsters for up to 45 seconds. A level-two role earns three supplies after two killing blows. Select `trail-crossing`, `trail-dialogue`, `crossing-merchant` and `crossing-watch` against the matching synthetic fixture catalogue. Native client presentation remains deferred. [Crossing Watch manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/crossing-watch/manifest.json)
 
+## Version 8 private dungeons
+
+Version 8 adds a `dungeons` array to the v7 manifest. The dungeon uses the selected scene's map, navigation and born point. Each eligible entry creates a separate solo room with only its own authored enemies.
+
+| Field | Authoring rule |
+| --- | --- |
+| `id`, `scene` | A stable content ID within the pack and an accessible public scene template with a walkable born point. |
+| `entryWhen` | An array of dialogue conditions. Use `[]` for unrestricted eligibility, or combine minimum level and authored quest states. |
+| `durationSeconds` | One to 1,800 seconds from accepted entry. At the deadline all dungeon actors become unavailable for combat. |
+| `waves` | Exactly two waves in order. Each gives an ordinary `monsterTemplateId` and one to 32 distinct walkable `points`. The second wave opens after every first-wave death settles. |
+| `completion`, `return` | Use `defeatAllWaves` and `entryPoint`. Completion requires every enemy. The server saves the public position and facing when it admits entry. |
+| `reward` | A fixed `itemId` and a positive `count` up to 1,000. |
+
+An NPC dialogue choice can use `{ "type": "enterDungeon", "dungeonId": "cellar" }`. The common action resolves the offered choice and rechecks its role, current NPC, range, scene, and eligibility before private entry. A player loads the room through the normal scene acknowledgement and fights through ordinary combat. A wave has no respawns. The shared instance service returns the player on completion, expiry or defeat, or when they use the ordinary leave request (30402).
+
+The final kill admits one item grant with the durable source `crf/dungeon/<pack>/<dungeon>/<room>/<role>`. It uses a normal economy receipt and inventory grant. Dungeon actors yield only the authored clear reward. A rolled-back grant lets the player retry the final kill while the room remains open. Death, exit or expiry stops gameplay and clears actors while the admitted writer finishes independently. A restart interrupts the room and places the role at the saved public point. An interrupted room has no clear reward unless its grant was already admitted and committed. Replaying a committed source preserves one grant. A subsequent eligible visit has a fresh durable room ID.
+
+The synthetic Crossing Cellar Keeper in scene 10112 offers level-two roles a 25-second run. The first wave has one pest and the second has two. A clear grants three supplies and returns the role to the public point where they entered. The desktop protocol tests carry out NPC interaction, scene load, combat and exit with a deterministic clock and disposable databases. Run `dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~PrivateDungeon'` to reproduce the route, rollback, settlement and restart scenarios. Native client presentation remains deferred. [Crossing Cellar manifest](../../tests/Ro3Emu.Tests/Fixtures/ContentPacks/crossing-cellar/manifest.json)
+
 ## Catalogue validation and limits
 
-All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, objectives, dialogues, entries, nodes, choices, merchants, offers and encounters, and 512 authored monsters before public-line replication. The monster limit includes the maximum population of each timed encounter. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each v3 through v7 pack can define up to 64 quests. Each v4 through v7 pack can define up to 64 dialogues. Each v5 through v7 pack can define up to 64 merchants. Each v7 pack can define up to 64 encounters. Manifest errors report the file and field or JSON path.
+All versions reject unknown and duplicate JSON properties, unknown references, inaccessible maps, missing nav, invalid placements and invalid bounds. Each manifest is limited to 1 MiB. The selected set can contain up to 16 packs, 512 total entries across NPCs, spawn groups, quests, objectives, dialogues, entries, nodes, choices, merchants, offers, encounters and dungeons, and 512 authored monsters before runtime replication. The monster limit counts each encounter's population and the positions across both waves of each dungeon. The loader validates the full catalogue before it registers any authored content or admits HTTP, micro or game connections. Each eligible schema can define up to 64 quests, dialogues, merchants, encounters or dungeons per pack. The host can admit up to 16 simultaneous authored solo rooms. Manifest errors report the file and field or JSON path.
 
 ## Runtime ownership
 
