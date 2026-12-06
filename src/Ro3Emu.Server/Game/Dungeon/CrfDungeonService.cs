@@ -81,8 +81,13 @@ internal sealed partial class CrfDungeonService(InstanceService instances, Chara
         try
         {
             foreach (var p in run.Participants)
-                if (run.Expired || !await instances.EnterAsync(run.Room, p.Session, DungeonSceneReason)) return false;
-            return entered = true;
+            {
+                if (run.Expired) return false;
+                if (!p.Departed && await instances.EnterAsync(run.Room, p.Session, DungeonSceneReason)) continue;
+                if (!p.Departed) return false;
+                await instances.AbandonAsync(run.Room, p.Session);
+            }
+            return entered = run.Participants.Any(p => !p.Departed);
         }
         finally
         {
@@ -158,8 +163,8 @@ internal sealed partial class CrfDungeonService(InstanceService instances, Chara
             && !session.SceneLoading && session.Handoff == null;
         if (valid && run?.Participant(session) is { } leaving)
         {
-            if (run.Definition.PartySize > 1) leaving.Departed = true;
-            if (run.Definition.PartySize == 1 || !run.IsLive) Close(run);
+            if (run.Definition.PartySize == 1) Close(run);
+            else Depart(run, leaving);
         }
         await session.SendGameAsync(DungeonService.Leave, new LeaveDungeonRsp { Result = valid ? 0 : ErrorCodes.SceneMissing });
     }
@@ -170,13 +175,28 @@ internal sealed partial class CrfDungeonService(InstanceService instances, Chara
             Close(run);
     }
 
-    internal bool OnPlayerDisconnected(GameSession session)
+    internal bool RequiresFreshLogin(GameSession session) => FindCooperativeSeat(session) != null;
+
+    internal void OnRoleHandover(GameSession session)
     {
-        if (!_runs.TryGetValue(session.InstanceId, out var run) || run.Definition.PartySize != 2
-            || run.Participant(session) is not { } participant) return false;
+        var run = FindCooperativeSeat(session);
+        if (run?.Participant(session) is { } participant) Depart(run, participant);
+    }
+
+    private CrfDungeonRun? FindCooperativeSeat(GameSession session)
+    {
+        // A frozen member can still be on the public map while the party's scene handoffs are in progress.
+        var run = session.InstanceId == 0
+            ? _runs.Values.FirstOrDefault(r => r.Entering && r.Room.MemberFor(session) != null)
+            : _runs.GetValueOrDefault(session.InstanceId);
+        return run is { Definition.PartySize: > 1 } && run.Room.MemberFor(session) is { } member
+            && ReferenceEquals(session.Role, member.Role) && ReferenceEquals(session.Attachment, member.Lease) ? run : null;
+    }
+
+    private void Depart(CrfDungeonRun run, CrfDungeonParticipant participant)
+    {
         participant.Departed = true;
-        if (!run.IsLive) Close(run);
-        return true;
+        if (!run.Entering && !run.IsLive) Close(run);
     }
 
     private void Close(CrfDungeonRun run)

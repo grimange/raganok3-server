@@ -72,13 +72,15 @@ public sealed class GameGateServer(
             // Game state lives on the game loop; the reader waits, so one connection's messages stay in order.
             case ConnectServer:
                 var connect = ConnectServerReq.Parser.ParseFrom(body.Span);
-                await loop.InvokeAsync(() => OnConnectServerAsync(session, connect));
+                await loop.InvokeAsync(() => ReferenceEquals(session.Channel, channel)
+                    ? OnConnectServerAsync(session, connect) : Task.CompletedTask);
                 break;
 
             case EntityMessageIn:
                 long receivedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 var entityMessage = EntityMessage.Parser.ParseFrom(body.Span);
-                await loop.InvokeAsync(() => OnEntityMessageAsync(session, entityMessage, receivedAt));
+                await loop.InvokeAsync(() => ReferenceEquals(session.Channel, channel)
+                    ? OnEntityMessageAsync(session, entityMessage, receivedAt) : Task.CompletedTask);
                 break;
 
             case ChannelMessageIn:

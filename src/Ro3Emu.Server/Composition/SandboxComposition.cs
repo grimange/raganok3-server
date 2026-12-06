@@ -87,7 +87,8 @@ internal static class SandboxComposition
         var dungeons = services.GetRequiredService<CrfDungeonService>();
         rewards.CrfDungeons = dungeons;
         services.GetRequiredService<CombatService>().PlayerDefeated.Subscribe(dungeons.OnPlayerDefeated);
-        services.GetRequiredService<ReconnectService>().DepartureOnDisconnect = dungeons.OnPlayerDisconnected;
+        services.GetRequiredService<ReconnectService>().RequiresFreshLogin = dungeons.RequiresFreshLogin;
+        services.GetRequiredService<Game.Ownership.RoleHandover>().Beginning += dungeons.OnRoleHandover;
         var scene = services.GetRequiredService<SceneService>();
         scene.AfterLoaded.Subscribe(dungeons.ScheduleDeliveryAsync);
         scene.CrfInstances = services.GetRequiredService<InstanceService>();

@@ -171,7 +171,7 @@ public sealed class ReconnectService
         if (!status)
         {
             _log.LogWarning("{Account}: OnClientReadyInternal(false, {Relogin}, {Reconnect}); micro bind failed", session.Account, relogin, reconnect);
-            if (reconnect) Kick(session, ReasonLogicError);
+            if (reconnect) await KickAsync(session, ReasonLogicError);
             return;
         }
         ticket.ClientReady = true;
@@ -191,23 +191,30 @@ public sealed class ReconnectService
     internal void KickNow(GameSession session)
     {
         if (_bySession.TryGetValue(session, out var ticket) && ticket.GraceUntil != null) Expire(ticket, "kicked");
-        else Kick(session, SessionRegistry.ReasonKicked);
+        else _ = KickAsync(session, SessionRegistry.ReasonKicked);
     }
 
-    private void Kick(GameSession session, int reason)
+    private Task KickAsync(GameSession session, int reason)
     {
         Revoke(session);
         session.ReconnectBlocked = true;
         var channel = session.Channel;
+        // A cooperative seat ends with the attachment, even while the old channel drains its kick notice.
+        // The gate awaits this same handover when it observes the channel closing.
+        var handover = RequiresFreshLogin?.Invoke(session) == true ? _handover.Begin(session) : Task.CompletedTask;
         _ = Task.Run(() => CloseAsync(channel, reason));
+        return handover;
     }
 
     private async Task CloseAsync(IGameChannel channel, int reason)
     {
         try
         {
-            if (channel.AcceptsOutbound) await channel.SendAsync(GameGateServer.DisconnectClient, new DisconnectClientInfo { Reason = reason });
-            await channel.DisposeAsync();
+            try
+            {
+                if (channel.AcceptsOutbound) await channel.SendAsync(GameGateServer.DisconnectClient, new DisconnectClientInfo { Reason = reason });
+            }
+            finally { await channel.DisposeAsync(); }
         }
         catch (Exception e) { _log.LogDebug("Closing {Remote} failed: {Error}", channel.Remote, e.Message); }
     }
@@ -221,9 +228,9 @@ public sealed class ReconnectService
     /// </summary>
     internal bool TryEnterGrace(GameSession session)
     {
-        bool departed = DepartureOnDisconnect?.Invoke(session) == true;
         if (!_bySession.TryGetValue(session, out var ticket)) return false;
-        bool eligible = !departed && !_closed && _loop.Phase == GameLoopPhase.Accepting && _options.ReconnectGraceSeconds > 0
+        bool eligible = RequiresFreshLogin?.Invoke(session) != true && !_closed && _loop.Phase == GameLoopPhase.Accepting
+            && _options.ReconnectGraceSeconds > 0
             && ticket.ClientReady && !session.ReconnectBlocked && !session.WorldState.SceneRecoveryRequired
             && session.Role != null && session.Owner is { State: Ownership.RoleOwnerState.Attached, Detaching: null }
             && ticket.Attachment != null && ReferenceEquals(session.Attachment, ticket.Attachment) && !ticket.Attachment.Cancelled
@@ -254,7 +261,7 @@ public sealed class ReconnectService
         return true;
     }
 
-    internal Func<GameSession, bool>? DepartureOnDisconnect { get; set; }
+    internal Func<GameSession, bool>? RequiresFreshLogin { get; set; }
 
     /// <summary>Today's logout for a session whose grace ended: handover cleanup, then unregister.</summary>
     private void Expire(ReconnectTicket ticket, string why)
@@ -304,25 +311,42 @@ public sealed class ReconnectService
                 : auth == null || !CryptographicOperations.FixedTimeEquals(auth, ticket.Auth) ? "auth mismatch"
                 : Refuse(ticket, now);
         }
-        if (refusal != null || ticket == null)
+        if (refusal != null)
         {
-            Refusals++;
-            if (!refusal!.StartsWith("rate limited", StringComparison.Ordinal))
+            if (!refusal.StartsWith("rate limited", StringComparison.Ordinal))
             {
                 Count("ip:" + address, now);
                 if (entityId != null) Count("entity:" + entityId, now);
             }
-            _log.LogWarning("GameGate: reconnect of {Entity} from {Remote} refused: {Why}", entityId ?? "?", channel.Remote, refusal);
-            await channel.SendAsync(GameGateServer.ConnectResponse, new ConnectServerResp { Type = ConnectServerResp.Types.RespType.ReconnectRefused });
-            _loop.Schedule(RefusedCloseDelay, () =>
-            {
-                if (channel.Session is not GameSession owner || !ReferenceEquals(owner.Channel, channel) || owner.Account == null)
-                    channel.Abort();
-                return Task.CompletedTask;
-            });
+            await SendRefusalAsync(channel, entityId, refusal);
             return;
         }
 
+        if (ticket == null) throw new InvalidOperationException("A validated reconnect has no ticket.");
+        if (RequiresFreshLogin?.Invoke(ticket.Session) == true)
+        {
+            // An authenticated half-open reconnect is the first loss signal. End the old attachment before a swap.
+            await Task.WhenAll(KickAsync(ticket.Session, ReasonLogicError), SendRefusalAsync(channel, entityId, "fresh login required"));
+            return;
+        }
+        await SwapTransportAsync(channel, ticket, now);
+    }
+
+    private async Task SendRefusalAsync(IGameChannel channel, string? entityId, string reason)
+    {
+        Refusals++;
+        _log.LogWarning("GameGate: reconnect of {Entity} from {Remote} refused: {Why}", entityId ?? "?", channel.Remote, reason);
+        await channel.SendAsync(GameGateServer.ConnectResponse, new ConnectServerResp { Type = ConnectServerResp.Types.RespType.ReconnectRefused });
+        _loop.Schedule(RefusedCloseDelay, () =>
+        {
+            if (channel.Session is not GameSession owner || !ReferenceEquals(owner.Channel, channel) || owner.Account == null)
+                channel.Abort();
+            return Task.CompletedTask;
+        });
+    }
+
+    private async Task SwapTransportAsync(IGameChannel channel, ReconnectTicket ticket, DateTimeOffset now)
+    {
         var session = ticket.Session;
         var old = session.Channel;
         bool oldOpen = !session.TransportLost && !ReferenceEquals(old, channel);

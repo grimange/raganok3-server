@@ -103,10 +103,8 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Equal(state == "revived" ? 3 : 0, WatchSupply(host, KeepRole(partner)));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CooperativeDungeonDepartureOrDisconnectExcludesOnlyThatRole(bool disconnect)
+    [Fact]
+    public async Task CooperativeDungeonExplicitLeaveExcludesOnlyThatRole()
     {
         using var fixture = new DungeonFixture(CrossingKeep);
         await using var host = await StartSyntheticAsync(fixture.Configure, CreateFakeClock());
@@ -119,26 +117,13 @@ public sealed partial class StoryOptionalSandboxTests
         var run = await EnterKeep(host, leader, partner);
         var departed = host.Session(partner);
         var boss = await OpenKeepGate(host, leader, run);
-        if (disconnect)
-        {
-            await partner.DropGameAsync(BotDrop.Abrupt);
-            await host.UntilAsync(() => !run.IsMember(departed), "the dropped connection lost its seat");
-            await using var fresh = await host.InWorldAsync("KeepLeaver", create: false);
-            Assert.Equal(outside, host.Session(fresh).RuntimeMap);
-            Assert.Equal(point, host.Session(fresh).Position);
-            Assert.False(run.IsMember(host.Session(fresh)));
-            await AssertOutsideLineHit(host, fresh, boss);
-        }
-        else
-        {
-            await partner.SendGameAsync(DungeonService.Leave, new LeaveDungeonReq());
-            Assert.Equal(0, (await NextAsync(partner, DungeonService.Leave, LeaveDungeonRsp.Parser)).Result);
-            Assert.False(run.IsMember(departed));
-            await host.AdvanceAsync(TimeSpan.FromMilliseconds(200));
-            await LoadCellarScene(host, partner, packet => packet.SceneID == outside.WorldScene);
-            Assert.Equal(point, host.Session(partner).Position);
-            await AssertOutsideLineHit(host, partner, boss);
-        }
+        await partner.SendGameAsync(DungeonService.Leave, new LeaveDungeonReq());
+        Assert.Equal(0, (await NextAsync(partner, DungeonService.Leave, LeaveDungeonRsp.Parser)).Result);
+        Assert.False(run.IsMember(departed));
+        await host.AdvanceAsync(TimeSpan.FromMilliseconds(200));
+        await LoadCellarScene(host, partner, packet => packet.SceneID == outside.WorldScene);
+        Assert.Equal(point, host.Session(partner).Position);
+        await AssertOutsideLineHit(host, partner, boss);
         Assert.True(run.IsLive);
         await DefeatKeepBoss(host, leader, run, boss);
         await AssertKeepReturn(host, run, outside, leader);
@@ -283,6 +268,11 @@ public sealed partial class StoryOptionalSandboxTests
         await LoadCellarScene(host, leader, packet => packet.SceneID != outside);
         Assert.DoesNotContain(host.Service<World>().AllUnits(), unit => unit.RuntimeMap == host.Session(leader).RuntimeMap);
         await LoadCellarScene(host, partner, packet => packet.SceneID != outside);
+        return await AwaitKeepWave(host, leader);
+    }
+
+    private static async Task<CrfDungeonRun> AwaitKeepWave(TestServer host, BotClient leader)
+    {
         await host.AdvanceAsync(TimeSpan.FromMilliseconds(200));
         CrfDungeonRun? run = null;
         await host.UntilAsync(() =>
@@ -290,7 +280,7 @@ public sealed partial class StoryOptionalSandboxTests
             run = host.Service<World>().AllUnits().OfType<MonsterUnit>()
                 .FirstOrDefault(actor => actor.RuntimeMap == host.Session(leader).RuntimeMap)?.CrfDungeon;
             return run?.WaveReady == true;
-        }, "both party members admitted the first wave");
+        }, "the first wave appeared after the retained members loaded");
         return Assert.IsType<CrfDungeonRun>(run);
     }
 

@@ -13,8 +13,7 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
     internal Func<GameSession, Task>? BeforeCleanupForTest { get; set; }
     internal Func<GameSession, Task>? AfterCleanupAdmissionForTest { get; set; }
 
-    /// <summary>Runs first on every Begin, attached role or not: the reconnect ticket of the session ends here
-    /// (logout, role switch, replacement, grace expiry), so a stale ReconnectInfo is refused.</summary>
+    /// <summary>Ends session credentials and gameplay eligibility before admitted work drains.</summary>
     internal Action<GameSession>? Beginning { get; set; }
 
     /// <summary>Configured after construction to keep the ownership registry independent of game services. The keys
