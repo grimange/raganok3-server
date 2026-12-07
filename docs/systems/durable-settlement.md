@@ -116,16 +116,19 @@ conflict.
 
 ### Retention integrity lifecycle
 
-Compaction, pruning, expiry and receipt replay use the ledger reader's operation validator. The scoped read uses the
-writer transaction and indexed receipt, source and leg lookups. It checks the family's stored intent, typed outcome,
-authorizations, postings and transfer pairs wherever the corresponding evidence survives. A contradictory operation is
-passed over by maintenance with its evidence intact. The cursor tracks attempted work and later healthy operations can proceed.
+Compaction, pruning, expiry and receipt replay use the ledger reader's operation validator. Audit and maintenance check
+the same operation-level evidence, including source claims, postings at the receipt's sequence, mail projections,
+and the witness occupying the sequence. Scoped maintenance uses indexed lookups in the writer transaction. It passes
+over contradictory operations with their evidence intact. The cursor tracks attempted work and later healthy
+operations can proceed. A database or transaction failure aborts the batch and its cursor update. Full audit also
+checks realm-wide evidence such as orphan rows and cross-operation progression chains.
 
 Before compaction removes a verified intent, it records a SHA-256 fingerprint of the ordered ledger legs and seals the
 retained receipt. The seal binds the original intent hash, receipt and source identities, timestamps, retained typed
 results, pruning state, mail projection and, for new compactions, the progression witness hash. The witness records
-the original sequence, operation, actor, command kind, verified progression revisions where available and both
-resolved EXP endpoints for rewards. With pruning first, pruning records the ledger fingerprint and seals
+the original sequence, operation, actor, command kind, and the progression revision pairs returned by the economic,
+event, escrow and envelope validators. This includes any other role whose progress is recorded in the same operation.
+Reward commands also record both resolved EXP endpoints. With pruning first, pruning records the ledger fingerprint and seals
 the intact intent and outcome. With compaction first, pruning checks the stored fingerprint against the remaining
 rows and renews the receipt seal when it records the pruning attestation. The attestation, both rollups, deletion and
 cursor update commit atomically. Expiry verifies the surviving seal before removing the eligible receipt and source.
@@ -137,14 +140,28 @@ Migration v12 marks already compacted or attested rows as historical. It preserv
 outcomes, projections and rollups as stored. Historical compacted receipts cannot authorize fresh pruning or expiry
 when their earlier semantics cannot be verified. Historical keyed mail projections without enough original evidence
 keep their source claims and fail closed on retries. Migration v13 preserves existing seals and records no new evidence
-for previously compacted or expired receipts. New global daily buckets require owner totals to match count, net and
+for previously compacted or expired receipts. Audit uses escrow vectors that survived earlier compaction. Where an
+earlier compaction discarded a revision pair, reconciliation can only use the other surviving evidence.
+New global daily buckets require owner totals to match count, net and
 absolute delta exactly. Historical buckets can carry a feasible unattributed residual, which audit reports as coverage.
 An impossible residual or owner totals without a global bucket produces `Fail`. Pruning and reconciliation share this
 check. A pruning batch checks each touched bucket once, using its indexed owner rows, and leaves contradictory buckets
 and the operations that would add to them intact. The realm-wide verdict stays `NotMeasured` while evidence or family
 coverage remains incomplete. Concrete contradictions take precedence and produce `Fail`.
 
-Reproduce the desktop retention cases with the synthetic fixtures.
+The desktop regression matrix uses synthetic data and checks the same opening and closing cuts across each transition.
+
+| Invariant | Cases and expected result |
+| --- | --- |
+| RIL-I01 Preserve committed outcomes | Healthy and damaged mixed-family chains retain committed sequence, role progress and revision through maintenance. Keyed mail keeps the original healthy acknowledgement. |
+| RIL-I02 Validate surviving evidence | Whole, compacted and pruned receipts still check present legs, typed results, seals and mail projections. Expiry validates the whole witness digest even when a cut splits the range. |
+| RIL-I03 Keep contradictions detectable | Backward revisions across reward, event, envelope and escrow receipts fail before and after compaction, pruning and eligible expiry. Invalid EXP endpoints, altered postings and impossible global or owner totals still fail. |
+| RIL-I04 Preserve available progression evidence | Economic and reward, event, escrow and envelope receipts feed the role revision chain. The envelope participant probe tracks the beneficiary independently of the actor. The mixed-family cases exercise both compaction and pruning orders and preserve the eligible reward witness at expiry. |
+| RIL-I05 Apply equivalent operation checks | Audit flags a witness placed at a whole receipt's sequence. Maintenance leaves the same receipt and postings intact. The separate-account control verifies normal compaction, pruning and expiry. |
+| RIL-I06 Isolate invalid operations | The misplaced-witness fixture checks that the separate account compacts and prunes and remains readable after reopening the store. The invalid bucket fixture preserves the affected entries while a healthy bucket advances. |
+| RIL-I07 Preserve atomicity, uncertainty and exactly-once settlement | Failure injection covers witness, rollup, deletion, expiry and cursor writes with rollback and retry. Historical absence remains coverage loss. Keyed mail replay, eligible expiry and pending partner delivery across restart exercise the settlement guarantees. |
+
+Run the retention fixtures and expiry controls from the repository root.
 
 ```bash
 dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptExpiryTests'

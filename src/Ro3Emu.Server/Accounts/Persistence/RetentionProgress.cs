@@ -1,19 +1,35 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Server.Accounts.Persistence;
 
+internal readonly record struct ProgressRevision(long Role, long Before, long After)
+{
+    internal bool IsValid => Role > 0 && Before >= 0 && After >= Before && After - Before <= 1;
+}
+
 /// <summary>Progression chain evidence that survives removal of the full intent and, later, the receipt.</summary>
 internal sealed record RetentionProgress(long Sequence, string Operation, long Role, string Kind,
     long? BeforeRevision, long? AfterRevision, EconomyProgress? Before, EconomyProgress? After)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProgressRevision[]? OtherRoles { get; init; }
+
     internal static RetentionProgress Capture(long sequence, string operation, long role, string kind,
-        long? beforeRevision, long? afterRevision, EconomyRewardEvidence? reward) => new(sequence, operation, role, kind,
-        beforeRevision, afterRevision,
-        reward is null ? null : new(reward.BeforeBaseLevel, reward.BeforeBaseExp, reward.BeforeJobLevel, reward.BeforeJobExp),
-        reward is null ? null : new(reward.AfterBaseLevel, reward.AfterBaseExp, reward.AfterJobLevel, reward.AfterJobExp));
+        IReadOnlyList<ProgressRevision> revisions, EconomyRewardEvidence? reward)
+    {
+        var actor = revisions.FirstOrDefault(r => r.Role == role);
+        var others = revisions.Where(r => r.Role != role).OrderBy(r => r.Role).ToArray();
+        return new(sequence, operation, role, kind, actor.Role > 0 ? actor.Before : null, actor.Role > 0 ? actor.After : null,
+            reward is null ? null : new(reward.BeforeBaseLevel, reward.BeforeBaseExp, reward.BeforeJobLevel, reward.BeforeJobExp),
+            reward is null ? null : new(reward.AfterBaseLevel, reward.AfterBaseExp, reward.AfterJobLevel, reward.AfterJobExp))
+        {
+            OtherRoles = others.Length > 0 ? others : null
+        };
+    }
 
     internal string Save(SqliteConnection db, SqliteTransaction tx)
     {
@@ -25,14 +41,13 @@ internal sealed record RetentionProgress(long Sequence, string Operation, long R
         return Convert.ToHexString(SHA256.HashData(contents));
     }
 
-    internal static RetentionProgress ReadReceipt(SqliteConnection db, SqliteTransaction tx, RetentionIntegrity.Receipt receipt)
+    internal static RetentionProgress? ReadReceipt(RetentionIntegrity.Receipt receipt, long role, object stored)
     {
-        using var command = DbSql.Command(db, tx, "SELECT evidence FROM economy_progress_witness WHERE commit_seq=$seq");
-        command.Parameters.AddWithValue("$seq", receipt.Sequence);
-        if (command.ExecuteScalar() is not byte[] bytes || Convert.ToHexString(SHA256.HashData(bytes)) != receipt.ProgressHash)
+        if (receipt.ProgressHash is null) return null;
+        if (stored is not byte[] bytes || Convert.ToHexString(SHA256.HashData(bytes)) != receipt.ProgressHash)
             throw new InvalidDataException("Retained progression witness is missing or differs from the verified receipt.");
         var progress = Parse(bytes, receipt.Sequence);
-        if (progress.Operation != receipt.Operation || progress.Role != receipt.Progress?.Role || progress.Kind != receipt.Kind)
+        if (progress.Operation != receipt.Operation || progress.Role != role || progress.Kind != receipt.Kind)
             throw new InvalidDataException("Retained progression witness has a different operation or actor.");
         return progress;
     }
@@ -62,7 +77,9 @@ internal sealed record RetentionProgress(long Sequence, string Operation, long R
         if (value is null || value.Sequence != sequence || sequence <= 0 || value.Role < 0 ||
             string.IsNullOrWhiteSpace(value.Operation) || string.IsNullOrWhiteSpace(value.Kind) ||
             (value.BeforeRevision is null) != (value.AfterRevision is null) ||
-            value.BeforeRevision < 0 || value.AfterRevision < value.BeforeRevision ||
+            value.BeforeRevision is long before && value.AfterRevision is long after && !new ProgressRevision(value.Role, before, after).IsValid ||
+            value.OtherRoles is { } others && (others.Any(r => !r.IsValid || r.Role == value.Role) ||
+                others.Select(r => r.Role).Distinct().Count() != others.Length) ||
             (value.Before is null) != (value.After is null) ||
             EconomyMutation.IsRewardCommand(value.Kind) != (value.Before is not null) ||
             !Valid(value.Before) || !Valid(value.After))

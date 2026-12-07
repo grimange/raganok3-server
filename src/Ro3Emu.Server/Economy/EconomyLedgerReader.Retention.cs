@@ -28,29 +28,20 @@ public static partial class EconomyLedgerReader
 
         internal RetentionIntegrity.Inspection Inspect(string operation)
         {
-            try
-            {
-                _hasMailProjection = true; // The writer opens only the migrated schema.
-                _hasProgressWitness = true;
-                using var receipt = ReceiptRows(operation);
-                using var row = receipt.ExecuteReader();
-                if (!row.Read() || row.GetInt64(0) is <= 0 || row.GetInt64(0) > watermark)
-                    return new(null, null, "Missing operation receipt or invalid commit sequence.");
-                var retained = ProcessReceiptRow(row, row.GetInt64(0), scoped: true);
-                row.Close();
-                VerifyOperationSource(retained);
-                ReadAndValidateEntries(operation);
-                ValidateEventBeneficiaries();
-                PairTransfers();
-                ReconcileTotals();
-                var mail = RetentionIntegrity.IsHash(retained.ReceiptHash) || !retained.Compacted
-                    ? _mailClaims.GetValueOrDefault(operation) : null;
-                return new(retained, mail, issues.Find(i => i.Kind == EconomyIssueKind.Corruption)?.Detail);
-            }
-            catch (Exception error) when (InvalidEvidence(error))
-            {
-                return new(null, null, error.Message);
-            }
+            _hasMailProjection = true; // The writer opens only the migrated schema.
+            using var receipt = ReceiptRows(operation);
+            using var row = receipt.ExecuteReader();
+            if (!row.Read() || row.GetInt64(0) is <= 0 || row.GetInt64(0) > watermark)
+                return new(null, null, "Missing operation receipt or invalid commit sequence.");
+            var retained = ProcessReceiptRow(row, row.GetInt64(0));
+            row.Close();
+            ReadAndValidateEntries(retained);
+            ValidateEventBeneficiaries();
+            PairTransfers();
+            ReconcileTotals();
+            var mail = RetentionIntegrity.IsHash(retained.ReceiptHash) || !retained.Compacted
+                ? _mailClaims.GetValueOrDefault(operation) : null;
+            return new(retained, mail, issues.Find(i => i.Kind == EconomyIssueKind.Corruption)?.Detail);
         }
 
         private static bool InvalidEvidence(Exception error) => error is InvalidDataException or JsonException or
@@ -66,27 +57,47 @@ public static partial class EconomyLedgerReader
                 issues.Add(new(EconomyIssueKind.Corruption, "source/" + receipt.Source, "Receipt does not have one exact source claim."));
         }
 
-        private void ValidateRetainedEvidence(RetentionIntegrity.Receipt receipt, SqliteDataReader row, bool scoped)
+        private RetentionProgress? ValidateRetainedEvidence(RetentionIntegrity.Receipt receipt, SqliteDataReader row, bool escrow)
         {
             try
             {
                 ValidateRetentionHashes(receipt);
-                if (receipt.ProgressHash is not null)
+                object witness = row.GetValue(24);
+                if (receipt.ProgressHash is null && witness is not DBNull)
                 {
-                    if (!(_hasProgressWitness ??= EconomySchema.Has(db, tx, "economy_progress_witness")))
-                        throw new InvalidDataException("Retained progression witness table is missing.");
-                    receipt.Progress = RetentionProgress.ReadReceipt(db, tx, receipt);
+                    issues.Add(new(EconomyIssueKind.Corruption, "progress/witness/" + receipt.Sequence,
+                        "Progression witness has no sealed receipt or expiry range."));
+                    return null;
                 }
-                if ((scoped || receipt.Kind.StartsWith("mail/", StringComparison.Ordinal) ||
-                     receipt.Source.StartsWith(MailReplayEvidence.SourcePrefix, StringComparison.Ordinal)) &&
-                    ValidateMailAcknowledgement(receipt, row) is { } claim)
+                long role = row.GetInt64(6);
+                var progress = RetentionProgress.ReadReceipt(receipt, role, witness);
+                if (ValidateMailAcknowledgement(receipt, row) is { } claim)
                     _mailClaims.Add(receipt.Operation, claim);
+                if (escrow && receipt.Compacted)
+                    return ReadCompactedEscrowProgress(receipt, row, role, progress);
+                return progress;
             }
             catch (Exception error) when (InvalidEvidence(error))
             {
-                if (receipt.Compacted) receipt.Progress = null;
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + receipt.Operation, error.Message));
+                return null;
             }
+        }
+
+        private static RetentionProgress? ReadCompactedEscrowProgress(RetentionIntegrity.Receipt receipt,
+            SqliteDataReader row, long role, RetentionProgress? witness)
+        {
+            string before = row.GetString(12), after = row.GetString(13);
+            if (before.Length == 0 && after.Length == 0) return witness;
+            var revisions = ValidateEscrowRevisions(before, after);
+            var surviving = RetentionProgress.Capture(receipt.Sequence, receipt.Operation, role, receipt.Kind, revisions, null);
+            // Older compactions kept the escrow vectors but could omit their revisions from the witness.
+            if (witness is null || witness is { BeforeRevision: null, OtherRoles: null })
+                return revisions.Length > 0 ? surviving : witness;
+            if (surviving.BeforeRevision != witness.BeforeRevision || surviving.AfterRevision != witness.AfterRevision ||
+                !(surviving.OtherRoles ?? []).SequenceEqual(witness.OtherRoles ?? []))
+                throw new InvalidDataException("Retained progression witness differs from the surviving escrow vector.");
+            return witness;
         }
 
         private void ValidateRetentionHashes(RetentionIntegrity.Receipt receipt)
@@ -126,10 +137,9 @@ public static partial class EconomyLedgerReader
             using var command = Command(db, tx, """
                 SELECT p.commit_seq FROM economy_progress_witness p
                 LEFT JOIN operation_receipt r ON r.commit_seq=p.commit_seq
-                WHERE p.commit_seq<=$through AND
-                    ((r.commit_seq IS NOT NULL AND r.progress_hash IS NULL) OR
-                     (r.commit_seq IS NULL AND (SELECT progress_hash FROM economy_expiry
-                        WHERE from_seq<=p.commit_seq AND to_seq>=p.commit_seq ORDER BY from_seq DESC LIMIT 1) IS NULL))
+                WHERE p.commit_seq<=$through AND r.commit_seq IS NULL AND
+                    (SELECT progress_hash FROM economy_expiry
+                        WHERE from_seq<=p.commit_seq AND to_seq>=p.commit_seq ORDER BY from_seq DESC LIMIT 1) IS NULL
                 """);
             command.Parameters.AddWithValue("$through", throughInclusive);
             using var row = command.ExecuteReader();

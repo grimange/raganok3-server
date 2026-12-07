@@ -109,7 +109,7 @@ internal sealed class EconomyExpiryRanges
             if (hash != range.ProgressHash || witnesses.Count != range.Expired) throw new InvalidDataException();
             progress.AddRange(witnesses.Where(w => w.Sequence > fromExclusive && w.Sequence <= through));
         }
-        catch (Exception error) when (error is InvalidDataException or JsonException or SqliteException)
+        catch (Exception error) when (error is InvalidDataException or JsonException)
         {
             issues.Add(new(EconomyIssueKind.Corruption, "progress/expiry/" + range.From,
                 "Expiry range differs from its sealed progression witnesses."));

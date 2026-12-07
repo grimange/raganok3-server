@@ -30,7 +30,7 @@ internal static class EventEconomyEvidence
         return result;
     }
 
-    internal static void ValidateRevisions(string beforeJson, string afterJson, long actor)
+    internal static ProgressRevision[] ValidateRevisions(string beforeJson, string afterJson, long actor)
     {
         using var before = JsonDocument.Parse(beforeJson);
         using var after = JsonDocument.Parse(afterJson);
@@ -56,5 +56,7 @@ internal static class EventEconomyEvidence
             !ea.TryGetValue(p.Key, out var value) || p.Value.Exists && !value.Exists ||
             value.Revision < p.Value.Revision || value.Revision > checked(p.Value.Revision + 1)))
             throw new InvalidDataException("Invalid event entity revision evidence.");
+        return [.. b.Where(p => p.Key.Part == RevisionStore.Progress)
+            .Select(p => new ProgressRevision(p.Key.Role, p.Value.Revision, a[p.Key].Revision))];
     }
 }

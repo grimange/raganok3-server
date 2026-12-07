@@ -298,6 +298,8 @@ public sealed partial class RetainedEconomyEvidenceTests : IDisposable
                     [new(Currency, owner, EconomyCompartment.Currency, -10, EconomyLegKind.Sink, EconomyReason.FriendGiftCost)], [1]));
                 break;
             case "escrow":
+                progress.Exp++;
+                tx.Progress(_role, progress);
                 var intent = new EscrowEconomyIntent("e03/test-retained", Account, _role)
                     .Source(Item, 1, EconomyReason.QuestReward, EconomyCompartment.Inventory, owner);
                 tx.WithEscrowEconomy(intent);

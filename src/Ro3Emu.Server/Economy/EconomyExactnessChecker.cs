@@ -116,30 +116,50 @@ public static class EconomyExactnessChecker
         {
             ActorRoleId = p.Role, CommandKind = p.Kind, PayloadCompacted = true, RetainedProgress = p
         });
-        var roles = ledger.Receipts.Concat(expired).OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).GroupBy(x => x.ActorRoleId);
-        foreach (var receipts in roles.Where(g => g.Key > 0))
+        var roles = ledger.Receipts.Concat(expired).OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder)
+            .SelectMany(RoleProgressReceipts).GroupBy(x => x.Role);
+        foreach (var receipts in roles)
         {
-            if (receipts.Any(r => EconomyMutation.IsRewardCommand(r.CommandKind)))
+            if (receipts.Any(r => r.IsReward))
                 ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ProgressGapEnds ?? ledger.ReceiptGapEnds, issues);
             else
-                ValidateRevisionFloor(receipts, opening.ProgressRevisions.GetValueOrDefault(receipts.Key), issues);
+            {
+                long floor = ValidateRevisionFloor(receipts, opening.ProgressRevisions.GetValueOrDefault(receipts.Key), issues);
+                if (closing.ProgressRevisions.TryGetValue(receipts.Key, out long final) && final < floor)
+                    issues.Add(new(EconomyIssueKind.Corruption, "progress/" + receipts.Key,
+                        "Closing progress revision is below the committed economy receipt chain."));
+            }
         }
     }
 
-    private static void ValidateRevisionFloor(IEnumerable<EconomyReceipt> receipts, long floor, List<EconomyIssue> issues)
+    private readonly record struct RoleProgressReceipt(EconomyReceipt Receipt, long Role, long? Before, long? After)
     {
-        foreach (var receipt in receipts)
+        internal bool IsReward => Role == Receipt.ActorRoleId && EconomyMutation.IsRewardCommand(Receipt.CommandKind);
+    }
+
+    private static IEnumerable<RoleProgressReceipt> RoleProgressReceipts(EconomyReceipt receipt)
+    {
+        var retained = receipt.RetainedProgress;
+        if (receipt.ActorRoleId > 0)
+            yield return new(receipt, receipt.ActorRoleId, retained?.BeforeRevision ?? receipt.BeforeProgressRevision,
+                retained?.AfterRevision ?? receipt.AfterProgressRevision);
+        foreach (var revision in retained?.OtherRoles ?? receipt.OtherProgressRevisions ?? [])
+            yield return new(receipt, revision.Role, revision.Before, revision.After);
+    }
+
+    private static long ValidateRevisionFloor(IEnumerable<RoleProgressReceipt> receipts, long floor, List<EconomyIssue> issues)
+    {
+        foreach (var observation in receipts)
         {
-            long? before = receipt.RetainedProgress?.BeforeRevision ?? receipt.BeforeProgressRevision;
-            long? after = receipt.RetainedProgress?.AfterRevision ?? receipt.AfterProgressRevision;
-            if (before is not long start || after is not long end) continue;
+            if (observation.Before is not long start || observation.After is not long end) continue;
             if (start < floor || end < start)
-                issues.Add(new(EconomyIssueKind.Corruption, "progress/" + receipt.OperationId, "Role progress revision moved backwards."));
+                issues.Add(new(EconomyIssueKind.Corruption, "progress/" + observation.Receipt.OperationId, "Role progress revision moved backwards."));
             floor = Math.Max(floor, end);
         }
+        return floor;
     }
 
-    private static void ValidateRoleProgress(long role, IEnumerable<EconomyReceipt> receipts, EconomySnapshot opening,
+    private static void ValidateRoleProgress(long role, IEnumerable<RoleProgressReceipt> receipts, EconomySnapshot opening,
         EconomySnapshot closing, IReadOnlyList<long> receiptGapEnds, List<EconomyIssue> issues)
     {
         string roleKey = "progress/" + role;
@@ -153,8 +173,9 @@ public static class EconomyExactnessChecker
             issues.Add(new(EconomyIssueKind.Coverage, roleKey, "A cut lacks the role progress revision."));
         bool revisionContinuous = hasOpeningRevision;
         int nextGap = 0;
-        foreach (var receipt in receipts)
+        foreach (var observation in receipts)
         {
+            var receipt = observation.Receipt;
             while (nextGap < receiptGapEnds.Count && receiptGapEnds[nextGap] < receipt.CommitSequence)
             {
                 known = null;
@@ -165,7 +186,7 @@ public static class EconomyExactnessChecker
             if (receipt.CommandKind == "dungeon-obligation-earn") continue;
 
             string key = "progress/" + receipt.OperationId;
-            bool reward = EconomyMutation.IsRewardCommand(receipt.CommandKind);
+            bool reward = observation.IsReward;
             var retained = receipt.RetainedProgress;
             if (receipt.PayloadCompacted && retained is null)
             {
@@ -176,8 +197,8 @@ public static class EconomyExactnessChecker
                 revisionContinuous = false;
                 continue;
             }
-            if (revisionAware && !ValidateProgressRevisions(retained?.BeforeRevision ?? receipt.BeforeProgressRevision,
-                retained?.AfterRevision ?? receipt.AfterProgressRevision, reward, key, ref revision, ref revisionContinuous, issues))
+            if (revisionAware && !ValidateProgressRevisions(observation.Before, observation.After, reward,
+                key, ref revision, ref revisionContinuous, issues))
                 known = null;
             if (reward) known = retained is not null
                 ? ApplyRewardEndpoints(retained.Before, retained.After, known, key, issues)
