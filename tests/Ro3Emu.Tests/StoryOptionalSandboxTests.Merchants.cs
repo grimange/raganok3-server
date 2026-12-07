@@ -374,13 +374,13 @@ public sealed partial class StoryOptionalSandboxTests
     private static NpcInteractionReq MerchantInteraction(long npc, int input, long offer = 0) =>
         new() { NpcUid = npc, InteractionId = input, SceneConfigId = Field, Timestamp = offer };
 
-    private static async Task FinishMerchantPatrol(TestServer host, BotClient player)
+    private static async Task FinishMerchantPatrol(TestServer host, BotClient player, Func<TestServer, BotClient, Task>? hunt = null)
     {
         await ComeOfLevel(host, player);
         var brief = AuthoredRequest(host, DialogueQuest, TrailInput, 0);
         long accept = await DialogueNotice(player, brief, "Can you take the crossing patrol?");
         await DialogueNotice(player, AuthoredRequest(host, DialogueQuest, AcceptQuest, accept), "Clear one patrol at the crossing.");
-        await HuntPackMonster(host, player);
+        await (hunt ?? HuntPackMonster)(host, player);
         long report = await DialogueNotice(player, brief, "The crossing is clear. I can sign your report.");
         await DialogueNotice(player, AuthoredRequest(host, DialogueQuest, TurnInQuest, report), "Thank you. Your patrol has been recorded.");
     }

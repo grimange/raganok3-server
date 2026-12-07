@@ -9,14 +9,15 @@ const crfRoutes = [
   [/^\/account\/security$/, securityPage, null],
 ];
 
-const crfRevisionLink = (revision, slot) => crfPath + '?revision=' + revision + (slot ? '&slot=' + encodeURIComponent(slot) : '');
+const crfRevisionLink = (revision, slot, field) => crfPath + '?revision=' + revision
+  + (slot ? '&slot=' + encodeURIComponent(slot) : '') + (field ? '&field=' + encodeURIComponent(field) : '');
 const crfRevisionApi = revision => crfApi + '/revisions/' + revision;
 const crfRevisionLabel = id => id == null ? 'Recovery mode' : 'Revision ' + id;
 
 async function crfPage() {
   if (!state.session?.account) throw new ApiError('Log in to manage content.', 401);
   if (state.session.twoFactorRequired)
-    return [pageHead({ title: 'SCE Content' }), card(null, null, body(link('/account', null, 'Set up two-factor authentication')))];
+    return [pageHead({ title: 'SCE Content Studio' }), card(null, null, body(link('/account', null, 'Set up two-factor authentication')))];
   const overview = await api('GET', crfApi);
   const query = new URLSearchParams(location.search);
   const revision = query.get('revision') ?? overview.selected;
@@ -24,11 +25,11 @@ async function crfPage() {
   const slot = query.get('slot');
   const draft = slot ? await api('GET', crfRevisionApi(revision) + '/packs/' + encodeURIComponent(slot)) : null;
   return [
-    pageHead({ title: 'SCE Content' }),
+    pageHead({ title: 'SCE Content Studio' }),
     h('div', { class: 'stack' },
       crfHistory(overview),
       crfRevision(current, overview.selected),
-      crfEditor(current.info.id, slot, draft?.manifest),
+      crfEditor(current.info.id, slot, draft?.manifest, current.packs, query.get('field')),
       crfPlayerLookup()),
   ];
 }
@@ -50,8 +51,13 @@ function crfHistory(overview) {
 
 function crfRevision({ info, packs }, selected) {
   const result = h('p', { role: 'status' });
+  const correction = h('div');
+  const dialog = h('div');
   const publish = h('button', { type: 'button', class: 'btn primary', disabled: true, onclick: async () => {
-    if (!confirm('Select revision ' + info.id + ' for the next desktop server restart?')) return;
+    if (dialog.firstChild) return;
+    const approved = await confirmBox(dialog, 'Select revision ' + info.id + ' for the next desktop server restart?', 'Confirm selection');
+    publish.focus();
+    if (!approved) return;
     publish.disabled = true;
     try {
       await api('POST', crfApi + '/selection', { revision: info.id, expected: selected });
@@ -62,16 +68,20 @@ function crfRevision({ info, packs }, selected) {
   const validate = h('button', { type: 'button', class: 'btn secondary', onclick: async () => {
     validate.disabled = true;
     publish.disabled = true;
+    correction.replaceChildren();
     result.textContent = 'Validating revision ' + info.id + '…';
     try {
       const report = await api('GET', crfRevisionApi(info.id) + '/validate');
       result.textContent = report.valid ? 'The full revision passed validation.' : report.error;
       publish.disabled = !report.valid || info.id === selected;
+      const location = /^CRF content pack '([a-z0-9-]+)\/manifest\.json' at ([^:]+):/.exec(report.error ?? '');
+      if (location && packs.some(pack => pack.slot === location[1]))
+        correction.append(link(crfRevisionLink(info.id, location[1], location[2]), { class: 'btn secondary sm' }, 'Edit flagged pack'));
     } catch (error) { result.textContent = error.message; }
     finally { validate.disabled = false; }
   } }, 'Validate revision');
   return card(crfRevisionLabel(info.id), [validate, publish], body(
-    result,
+    result, correction, dialog,
     packs.length ? h('ul', null, packs.map(crfPackRow.bind(null, info.id))) : h('p', null, 'This revision has no pack slots.')));
 }
 
@@ -80,35 +90,6 @@ function crfPackRow(revision, pack) {
   return h('li', null, link(crfRevisionLink(revision, pack.slot), null, pack.slot),
     ' · ', dependency(pack), ' · ', pack.dependencies.length
       ? 'Requires ' + pack.dependencies.map(dependency).join(', ') : 'No declared dependencies');
-}
-
-function crfEditor(revision, slot, manifest) {
-  const starter = JSON.stringify({ schemaVersion: 8, id: 'my-pack', dependencies: [], npcs: [], spawns: [], quests: [],
-    dialogues: [], merchants: [], encounters: [], dungeons: [] }, null, 2);
-  const area = areaField('manifest.json', 'manifest', manifest ?? starter, { rows: 18, class: 'input mono', spellcheck: 'false' });
-  const picker = h('input', { id: 'crf-import', type: 'file', class: 'input', accept: '.json,application/json' });
-  const importStatus = h('p', { role: 'status' });
-  picker.addEventListener('change', async () => {
-    const file = picker.files[0];
-    if (!file) return;
-    importStatus.textContent = '';
-    if (file.size > 1024 * 1024) { importStatus.textContent = 'Choose a manifest of at most 1 MiB.'; return; }
-    try { area.querySelector('textarea').value = await file.text(); }
-    catch (error) { importStatus.textContent = error.message; }
-  });
-  async function stage(values, remove) {
-    const { revision: next } = await api('POST', crfApi + '/revisions',
-      { parent: revision, slot: slot ?? values.slot, manifest: remove ? null : values.manifest, remove });
-    navigate(crfRevisionLink(next, remove ? null : slot ?? values.slot));
-    toast('Revision ' + next + ' staged.');
-  }
-  return card(slot ? 'Edit ' + slot : 'Add a pack', slot && link(crfRevisionLink(revision), { class: 'btn secondary sm' }, 'Add a different slot'), body(
-    form([slot ? null : field('Slot name', 'slot', 'text', { maxlength: '64' }),
-      h('div', { class: 'field' }, h('label', { class: 'label', for: picker.id }, 'Load a manifest file'), picker, importStatus),
-      area], 'Stage new revision', values => stage(values, false)),
-    slot && form([], 'Remove slot in a new revision', values => {
-      if (confirm('Stage a new revision without ' + slot + '?')) return stage(values, true);
-    }, 'secondary')));
 }
 
 function crfPlayerLookup() {

@@ -75,9 +75,12 @@ public sealed partial class StoryOptionalSandboxTests
         using var visitor = new PanelBrowser(PanelAddress(port));
         using var editor = await ContentEditorAsync(host, port);
         Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.Http.GetAsync(ContentApi)).StatusCode);
+        string catalogue = ContentApi + "/catalogue?kind=npc";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.Http.GetAsync(catalogue)).StatusCode);
         await using (var player = host.NewBot()) await player.LoginAsync("content-visitor", "local-password");
         Assert.Equal(HttpStatusCode.OK, (await visitor.LoginAsync("content-visitor", "local-password")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.Http.GetAsync(ContentApi)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await visitor.Http.GetAsync(catalogue)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.PostAsync(ContentApi + "/selection", new { revision = 0, expected = 0 })).StatusCode);
         editor.Csrf = "wrong-token";
         Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync(ContentApi + "/selection", new { revision = 0, expected = 0 })).StatusCode);
@@ -85,6 +88,7 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Equal(HttpStatusCode.NotFound, (await editor.RegisterAsync("other", "local-password")).StatusCode);
         using var gameHttp = new HttpClient { BaseAddress = new(host.Http) };
         Assert.Equal(HttpStatusCode.NotFound, (await gameHttp.GetAsync(ContentApi)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await gameHttp.GetAsync(catalogue)).StatusCode);
         Assert.Contains("/pages/admin-crf.js", await editor.Http.GetStringAsync("/admin/content"), StringComparison.Ordinal);
         Assert.Contains("function crfPage", await editor.Http.GetStringAsync("/pages/admin-crf.js"), StringComparison.Ordinal);
         Assert.Empty(host.Service<Microsoft.Extensions.Options.IOptions<ServerOptions>>().Value.GmAccounts);

@@ -330,7 +330,7 @@ const routes = [
   [/^\/admin\/accounts\/([^/]+)$/, adminAccount, 'admin'],
   [/^\/admin\/audit$/, adminAudit, 'admin'],
 ];
-const titles = { online: "Who's online", rankings: 'Rankings', news: 'News', admin: 'Admin', content: 'Content' };
+const titles = { online: "Who's online", rankings: 'Rankings', news: 'News', admin: 'Admin', content: 'Content Studio' };
 
 let routeToken = 0;
 async function route() {

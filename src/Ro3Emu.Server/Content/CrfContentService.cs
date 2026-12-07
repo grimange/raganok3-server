@@ -10,7 +10,7 @@ using Ro3Emu.Server.Maps;
 namespace Ro3Emu.Server.Content;
 
 /// <summary>Stores authoring revisions and previews them through the same loader used at desktop startup.</summary>
-internal sealed class CrfContentService(AccountStore accounts, WorldData world, GameData data, SceneService scenes, TimeProvider clock)
+internal sealed partial class CrfContentService(AccountStore accounts, WorldData world, GameData data, SceneService scenes, TimeProvider clock)
     : IPanelCrfContent
 {
     internal long? Running { get; set; }

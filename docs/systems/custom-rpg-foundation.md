@@ -23,7 +23,7 @@ The accepted engine runs external JSON packs on the ordinary server routes with 
 
 ### Roadmap after v1.0
 
-**SCE Content Studio** is the proposed next post-v1.0 enhancement. It belongs inside the existing RO3Emu web panel and must use the panel's native theme and existing UI components. It requires a separately authorized assignment. The dedicated authoring CLI remains a separate open requirement.
+**SCE Content Studio** was proposed at Phase 1 closure and subsequently authorized as CRF-24. It adds structured authoring inside the existing RO3Emu web panel using the native theme and components. The post-v1.0 assignment has its own desktop qualification and acceptance. The dedicated authoring CLI remains a separate open requirement. [Content Studio operating guide](sce-content-studio.md)
 
 **Phase 2 — Reconstructed client transformation** remains deferred pending a suitably qualified RO3 client reconstruction baseline. The SCE acceptance prerequisite is satisfied. **Phase 3 — RPG gameplay experiments** remains future work on the integrated platform under the approved vision.
 

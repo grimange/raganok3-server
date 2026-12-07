@@ -10,6 +10,8 @@ The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e` after
 
 CRF-20 built on the accepted Alpha baseline. It delivered the immutable revision store and catalogue validation, the desktop authoring and inspection panel, and the release and rollback exercise through ordinary game protocol. [SCE Alpha closure](sce-alpha.md#phase-1b-closure)
 
+[SCE Content Studio](sce-content-studio.md) builds on this workflow with structured authoring in the same panel. The original JSON workflow and the Phase 1C qualification are recorded below.
+
 ## Start the managed desktop
 
 Use the [story-optional desktop launch](story-optional-sandbox.md#start-an-isolated-desktop-host) and append the following arguments. Use a dedicated desktop account that exists in this host's database. You can create or sign in to that account through the normal local game login. Assign its account name the panel's `admin` role. The desktop panel accepts the existing panel sign-in and two-factor flow.

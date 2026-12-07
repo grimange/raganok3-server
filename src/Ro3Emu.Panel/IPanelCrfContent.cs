@@ -9,6 +9,7 @@ public interface IPanelCrfContent
     Task<long> StageAsync(string admin, long parent, string slot, string? manifest);
     Task<PanelCrfValidation> ValidateAsync(long id);
     Task SelectAsync(string admin, long id, long expected);
+    IReadOnlyList<PanelCrfCatalogueEntry> Catalogue(string kind, string query, int? npcTemplate);
     Task<object?> PlayerAsync(long role);
     Task<object?> PlayerAsync(string name);
 }
@@ -19,3 +20,4 @@ public sealed record PanelCrfDependency(string? Id, int? SchemaVersion);
 public sealed record PanelCrfPack(string Slot, string? Id, int? SchemaVersion, IReadOnlyList<PanelCrfDependency> Dependencies);
 public sealed record PanelCrfRevision(PanelCrfRevisionInfo Info, IReadOnlyList<PanelCrfPack> Packs);
 public sealed record PanelCrfValidation(bool Valid, string? Error);
+public sealed record PanelCrfCatalogueEntry(long Id, string Name);

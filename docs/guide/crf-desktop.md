@@ -15,6 +15,9 @@ Use the [managed JSON workflow](../systems/sce-beta.md) to stage, validate and s
 the isolated host to activate it. Revalidate older revisions before rollback on the same database. The
 dedicated authoring CLI remains a non-blocking follow-up. Realm-wide economy remains `NotMeasured`.
 
+For structured authoring on a post-v1.0 desktop revision that includes CRF-24, see the
+[Content Studio startup and release workflow](../systems/sce-content-studio.md).
+
 ## Delivering desktop CRF changes
 
 Prefer a working server slice through the normal host and protocol entry points. Reuse the game loop, durable

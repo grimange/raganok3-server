@@ -21,9 +21,21 @@ public sealed partial class PanelSite
         Get(CrfRoot + "/revisions/{}/validate", Access.Admin, async call => Reply.Ok(await content.ValidateAsync(RevisionId(call)))),
         Post(CrfRoot + "/revisions", Access.Admin, call => StageContentAsync(content, call)),
         Post(CrfRoot + "/selection", Access.Admin, call => SelectContentAsync(content, call)),
+        Get(CrfRoot + "/catalogue", Access.Admin, call => FindContentAssets(content, call)),
         Get(CrfRoot + "/players", Access.Admin, call => FindContentPlayerAsync(content, call)),
         Get(CrfRoot + "/players/{}", Access.Admin, async call => Found(await content.PlayerAsync(RoleId(call)), "Character")),
     ];
+
+    private static Task<Reply> FindContentAssets(IPanelCrfContent content, Call call)
+    {
+        var query = call.Query("q").Trim();
+        var template = call.Query("npc");
+        int? npc = template.Length == 0 ? null : int.TryParse(template, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0
+            ? id : throw new PanelRefusalException("Enter a valid NPC template ID.");
+        if (query.Length > 80 || query.Any(char.IsControl))
+            throw new PanelRefusalException("Search by name or ID using at most 80 characters.");
+        return Task.FromResult(Reply.Ok(content.Catalogue(call.Query("kind"), query, npc)));
+    }
 
     private static async Task<Reply> FindContentPlayerAsync(IPanelCrfContent content, Call call)
     {
