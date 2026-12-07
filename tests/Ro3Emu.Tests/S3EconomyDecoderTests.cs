@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Ro3Emu.Server.Content;
 using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Tests;
@@ -118,6 +119,29 @@ public sealed class S3EconomyDecoderTests
         var issues = EconomySnapshotReader.Read(f.PathName, Catalog, "realm-fixture").Issues;
         Assert.Contains(issues, x => x.Kind == EconomyIssueKind.UnknownSchema && x.Key == "progress/schema");
         Assert.Contains(issues, x => x.Kind == EconomyIssueKind.UnknownSchema && x.Key == "progress/revision");
+    }
+
+    [Fact]
+    public void ManagedContentSchemaKeepsUnknownTableAndColumnDetection()
+    {
+        using var f = new Fixture();
+        using (var tx = f.Db.BeginTransaction())
+        {
+            new CrfContentSchemaPlan().Execute(f.Db, tx);
+            tx.Commit();
+        }
+
+        var known = EconomySnapshotReader.Read(f.PathName, Catalog, "realm-fixture");
+        Assert.DoesNotContain(known.Issues, issue => issue.Kind == EconomyIssueKind.UnknownSchema);
+
+        f.Exec("""
+            CREATE TABLE crf_content_future(id INTEGER PRIMARY KEY);
+            ALTER TABLE crf_content_manifest ADD COLUMN future_state BLOB;
+            """);
+        var changed = EconomySnapshotReader.Read(f.PathName, Catalog, "realm-fixture");
+        var unknown = changed.Issues.Where(issue => issue.Kind == EconomyIssueKind.UnknownSchema)
+            .Select(issue => issue.Key).Order(StringComparer.Ordinal);
+        Assert.Equal(["schema/crf_content_future", "schema/crf_content_manifest.future_state"], unknown);
     }
 
     [Fact]
