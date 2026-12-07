@@ -127,8 +127,9 @@ Before compaction removes a verified intent, it records a SHA-256 fingerprint of
 retained receipt. The seal binds the original intent hash, receipt and source identities, timestamps, retained typed
 results, pruning state, mail projection and, for new compactions, the progression witness hash. The witness records
 the original sequence, operation, actor, command kind, and the progression revision pairs returned by the economic,
-event, escrow and envelope validators. This includes any other role whose progress is recorded in the same operation.
-Reward commands also record both resolved EXP endpoints. With pruning first, pruning records the ledger fingerprint and seals
+event, escrow and envelope validators, together with each recorded progress pair's lifecycle epoch. This includes any
+other role whose progress is recorded in the same operation. Reward commands also record both resolved EXP endpoints.
+With pruning first, pruning records the ledger fingerprint and seals
 the intact intent and outcome. With compaction first, pruning checks the stored fingerprint against the remaining
 rows and renews the receipt seal when it records the pruning attestation. The attestation, both rollups, deletion and
 cursor update commit atomically. Expiry verifies the surviving seal before removing the eligible receipt and source.
@@ -149,6 +150,39 @@ check. A pruning batch checks each touched bucket once, using its indexed owner 
 and the operations that would add to them intact. The realm-wide verdict stays `NotMeasured` while evidence or family
 coverage remains incomplete. Concrete contradictions take precedence and produce `Fail`.
 
+### Writer-to-evidence contract
+
+The writer's transaction defines which fields the reader can check together. Every receipt binds its operation,
+realm and natural source claim. A role-scoped actor's account must own that role. Active epochs must agree wherever
+the writer copies the same lifecycle vector, and an active epoch cannot be later than the durable role epoch or equal
+to a currently deleted epoch. An earlier epoch remains admissible after deletion or restoration. For new compactions,
+the receipt seal protects the validated result and the progression witness carries the epoch alongside its revision pair.
+
+| Authoritative writer | Evidence checked together | Reproducible cases |
+| --- | --- | --- |
+| `EconomyTransactionPlan` for purchases, awards and dungeon delivery | Actor lifecycle and exact command-specific required and optional parts, typed child shape, natural source, settled denominations and actor holdings. Credited kill roles match the participant vectors and their task writes. A dungeon delivery binds its completed frozen obligation and earned source. | `EconomyTransactionTests`, `EconomyShopTests`, `EconomyRewardTests`, `KillEconomyTests`, `DungeonTests`, and the reward cases in `RetainedEconomyEvidenceTests`. |
+| `FamilyEconomyTransactionPlan` and `ProgressionEconomyTransactionPlan` | Actor lifecycle, inventory plus the command's allowed state parts, typed output, and the family-specific posting and outcome rules. For reset, the hashed blobs determine the exact written parts. | `FamilyEconomyTransactionTests`, `ProgressionEconomyTransactionTests`, and `EconomyMixedFamilyTests`. |
+| `DungeonObligationLedger` and `DungeonObligationFreezePlan` | The earned operation ID derives from the earned source. The actor and frozen obligation agree on recipient, frozen state, EXP and pending goods. Earn has no costs. A required terminal kill follows the earned receipt in the same transaction. Repeated freeze checks the existing receipt through the operation validator. | `DungeonTests`, `StoryOptionalSandboxTests` party-dungeon cases, and `DungeonFreezeReplayChecksTheEarnedReceiptBeforeReturningSuccess`. |
+| `EventEconomyTransactionPlan` | The actor is pinned when present. Every role part belongs to a pin and has that pin's epoch in both vectors. Revisions hold or advance once, and entity existence agrees with the transition. Frozen beneficiary totals match surviving postings. Inventory, currency, mail and guild treasury postings also require the scope that the event snapshot writer captures. | `EventEconomyTransactionTests` and the event cases in `RetainedEconomyEvidenceTests`. These include paired epoch changes, the one-sided control, missing captured holdings and an actual replay attempt. |
+| `EconomyEnvelopePlan` | Frozen child and guard declarations supply pins and write ownership. Successful typed child results determine which declared role and entity parts advance once, including when multiple children write the same part. Unchanged captures keep their revisions. A generated guild ID must match the creation result and its absent-to-revision-one transition. Frozen semantic effects bind surviving ledger owners and amounts. | `EconomyEnvelopeTests`, `MergedEconomyEnvelopeTests`, and the envelope cases in `RetainedEconomyEvidenceTests`, including a valid unchanged pair for a successful child and vectors moved to a different existing role. |
+| `EscrowEconomyTransactionPlan`, including keyed financial mail | Frozen per-child write declarations determine role ownership and exact revision bumps conditional on the typed outcome. Ledger locations and item metadata match authorized transfers and realizations. Keyed mail binds the original acknowledgement to its claim, attachment postings and retained projection. | `EscrowEconomyTransactionTests`, `MailRetentionIntegrityTests`, and the escrow cases in `RetainedEconomyEvidenceTests`, including a healthy typed no-op and an unchanged pair that contradicts a write. |
+
+The paired event probe changes both copies of one role part's epoch from 1 to 2 and leaves its lifecycle pin at 1.
+The fixture requires `Fail` at the same audit cut before and after default maintenance. It verifies that the full
+receipt and both legs survive, and that an unrelated account still compacts and prunes and reopens with its committed
+balance of 90. The corresponding replay probe verifies that the success callback stays unapplied. The positive
+historical controls verify that a real subsequent role deletion leaves the earlier receipt admissible and its epoch
+available on the compacted witness.
+
+The durable lifecycle row supplies an upper bound. It does not reconstruct the exact epoch of an older standalone
+receipt where no second copy survives. Earlier witnesses that omit epochs retain their original meaning. Event receipts
+store a detached child-plan hash rather than the full child declarations, so audit can verify captured scopes and
+transitions while replay additionally compares the supplied plan fingerprint. Realm-level pending holdings can belong
+to offline beneficiaries. Their owner totals and the relevant scope decoders provide evidence where available.
+Verified pruning and expiry still remove the original postings and replay data as described above. The supported
+receipt matrix leaves unjournaled families and missing historical evidence as coverage limits. Realm-wide settlement
+remains `NotMeasured` where coverage is incomplete.
+
 The desktop regression matrix uses synthetic data and checks the same opening and closing cuts across each transition.
 
 | Invariant | Cases and expected result |
@@ -164,7 +198,7 @@ The desktop regression matrix uses synthetic data and checks the same opening an
 Run the retention fixtures and expiry controls from the repository root.
 
 ```bash
-dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptExpiryTests'
+RO3EMU_NO_CLIENT_DATA=1 dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~EconomyTransactionTests|FullyQualifiedName~EconomyEnvelopeTests|FullyQualifiedName~EconomyMixedFamilyTests|FullyQualifiedName~EconomyShopTests|FullyQualifiedName~EconomyRewardTests|FullyQualifiedName~KillEconomyTests|FullyQualifiedName~DungeonTests|FullyQualifiedName~StoryOptionalSandboxTests|FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptExpiryTests'
 ```
 
 ## Daily reset and equipment appraisal evidence

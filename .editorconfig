@@ -83,7 +83,7 @@ dotnet_diagnostic.CA1720.severity = suggestion
 dotnet_diagnostic.CA1822.severity = suggestion
 # 370: use LoggerMessage delegates
 dotnet_diagnostic.CA1848.severity = suggestion
-# 54: use concrete types for performance
+# 53: use concrete types for performance
 dotnet_diagnostic.CA1859.severity = suggestion
 # 98: avoid constant arrays as arguments
 dotnet_diagnostic.CA1861.severity = suggestion

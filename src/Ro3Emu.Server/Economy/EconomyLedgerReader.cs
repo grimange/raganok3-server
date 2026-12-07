@@ -102,7 +102,7 @@ public static partial class EconomyLedgerReader
         private readonly Dictionary<string, EscrowMailRealization[]> _escrowRealizations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<EconomyLeg>> _escrowExternalLegs = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<EconomyLeg>> _escrowAllLegs = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, EventEconomyMutation> _eventIntents = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (EventEconomyMutation Intent, EventEconomyEvidence.Revisions Revisions)> _eventIntents = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Operation, EconomyOwner Owner, EconomyAsset Asset), BigInteger> _eventOwnerAmounts = [];
         private readonly Dictionary<string, string> _commands = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Operation, EconomyAsset Asset, EconomyOwner Owner,
@@ -303,8 +303,8 @@ public static partial class EconomyLedgerReader
                 if (escrow) return (null, ValidateEscrowReceipt(row, op, source, commandKind, typedChildren, compareLegs));
                 if (!economic) return (null, ValidateEnvelopeReceipt(row, op, source, commandKind, typedChildren, compareLegs));
                 ValidateEconomicChildren(commandKind, family, typedChildren);
-                var (reward, before, after) = ValidateEconomicReceipt(row, seq, op, source, commandKind, typedChildren, compareLegs);
-                return (reward, before is long start && after is long end ? [new(row.GetInt64(6), start, end)] : []);
+                var (reward, progress) = ValidateEconomicReceipt(row, seq, op, source, commandKind, typedChildren, compareLegs);
+                return (reward, progress is { } revision ? [revision] : []);
             }
             catch (Exception error) when (InvalidEvidence(error))
             {
@@ -316,17 +316,18 @@ public static partial class EconomyLedgerReader
         private ProgressRevision[] ValidateEventReceipt(SqliteDataReader row, string op, string source, object?[] typedChildren, bool compareLegs)
         {
             if (typedChildren.Length == 0) throw new InvalidDataException("Event has no typed children.");
-            var revisions = EventEconomyEvidence.ValidateRevisions(row.GetString(12), row.GetString(13), row.GetInt64(6));
+            var revisions = EventEconomyEvidence.ValidateRevisions(row.GetString(12), row.GetString(13),
+                row.GetInt64(6), RequireRoleEpoch);
             var intent = EventEconomyEvidence.ReadIntent(catalog ?? throw new InvalidDataException("Missing event denomination catalog."), (byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), row.GetString(7), row.GetString(8), source,
                 row.GetInt64(14), (byte[])row.GetValue(10));
-            if (!compareLegs) return revisions;
-            _eventIntents.Add(op, intent);
+            if (!compareLegs) return revisions.Progress;
+            _eventIntents.Add(op, (intent, revisions));
             foreach (var quantity in intent.Costs)
                 _intentAmounts[(op, quantity.Asset, true)] = _intentAmounts.GetValueOrDefault((op, quantity.Asset, true)) + quantity.Quantity;
             foreach (var quantity in intent.Goods)
                 _intentAmounts[(op, quantity.Asset, false)] = _intentAmounts.GetValueOrDefault((op, quantity.Asset, false)) + quantity.Quantity;
-            return revisions;
+            return revisions.Progress;
         }
 
         private ProgressRevision[] ValidateEscrowReceipt(SqliteDataReader row, string op, string source, string commandKind, object?[] typedChildren, bool compareLegs)
@@ -335,7 +336,8 @@ public static partial class EconomyLedgerReader
                 throw new InvalidDataException("E03 outcome differs from typed children.");
             var staged = ValidateEscrowIntentPayload((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source, row.GetInt64(14));
-            var revisions = ValidateEscrowRevisions(row.GetString(12), row.GetString(13), staged.ChildRoleWrites, typedChildren);
+            var revisions = ValidateEscrowRevisions(row.GetString(12), row.GetString(13), RequireRoleEpoch,
+                staged.ChildRoleWrites, typedChildren);
             if (!compareLegs) return revisions;
             _escrowTransfers.Add(op, staged.TransferReason);
             _escrowAuthorizations.Add(op, staged.Changes);
@@ -351,10 +353,10 @@ public static partial class EconomyLedgerReader
         private ProgressRevision[] ValidateEnvelopeReceipt(SqliteDataReader row, string op, string source, string commandKind, object?[] typedChildren, bool compareLegs)
         {
             if (typedChildren.Length == 0) throw new InvalidDataException("E05d receipt has no typed children.");
-            var revisions = ValidateEnvelopeRevisions(row.GetString(12), row.GetString(13));
-            var effects = ValidateEnvelopeIntent((byte[])row.GetValue(15), row.GetString(9),
+            var (effects, revisions) = ValidateEnvelopeIntent((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source,
-                row.GetInt64(14), (byte[])row.GetValue(10), typedChildren);
+                row.GetInt64(14), (byte[])row.GetValue(10), typedChildren,
+                row.GetString(12), row.GetString(13), RequireRoleEpoch);
             if (compareLegs)
                 foreach (var effect in effects)
                 {
@@ -402,7 +404,7 @@ public static partial class EconomyLedgerReader
             }
         }
 
-        private (EconomyRewardEvidence? Reward, long? Before, long? After) ValidateEconomicReceipt(
+        private (EconomyRewardEvidence? Reward, ProgressRevision? Progress) ValidateEconomicReceipt(
             SqliteDataReader row, long seq, string op, string source, string commandKind, object?[] typedChildren, bool compareLegs)
         {
             var outcome = (byte[])row.GetValue(10);
@@ -410,8 +412,8 @@ public static partial class EconomyLedgerReader
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source,
                 row.GetInt64(14), outcome);
             var reset = commandKind == "cd13e/daily-reset" ? DailyResetEvidence.Read(outcome, row.GetString(8)) : null;
-            var (beforeProgress, afterProgress) = ValidateRevisions(row.GetString(12), row.GetString(13),
-                row.GetInt64(6), commandKind, typedChildren, reset);
+            var progress = ValidateRevisions(row.GetString(12), row.GetString(13),
+                row.GetInt64(6), commandKind, typedChildren, reset, RequireRoleEpoch);
             if (commandKind == CharacterFamilyEconomy.StarterKitKind &&
                 HistoricalStarterAppraisal.IsOriginalOutcome(outcome))
                 _originalStarterKits.Add(op, (long[])typedChildren[0]!);
@@ -429,15 +431,19 @@ public static partial class EconomyLedgerReader
                 ValidateDungeonObligation(db, tx, source, row.GetInt64(6), parsed);
             }
             if (commandKind == "dungeon-obligation-earn")
+            {
+                if (op != DungeonObligationLedger.OperationId(source) || parsed.Amounts.Any(x => x.Cost))
+                    throw new InvalidDataException("Earned obligation identity or costs differ from its writer.");
                 ValidateEarnedObligation(db, tx, source, row.GetInt64(6), seq, throughInclusive, parsed,
                     (byte[])row.GetValue(15), (byte[])row.GetValue(10));
-            if (!compareLegs) return (parsed.RewardEvidence, beforeProgress, afterProgress);
+            }
+            if (!compareLegs) return (parsed.RewardEvidence, progress);
             foreach (var amount in parsed.Amounts)
             {
                 var amountKey = (op, amount.Asset, amount.Cost);
                 _intentAmounts[amountKey] = _intentAmounts.GetValueOrDefault(amountKey) + amount.Amount;
             }
-            return (parsed.RewardEvidence, beforeProgress, afterProgress);
+            return (parsed.RewardEvidence, progress);
         }
 
         private void VerifySources()
@@ -506,11 +512,14 @@ public static partial class EconomyLedgerReader
                     _escrowAllLegs.Add(op, economicLegs = []);
                 economicLegs.Add(leg);
             }
-            bool isEvent = _eventIntents.TryGetValue(op, out var eventIntent);
+            bool isEvent = _eventIntents.TryGetValue(op, out var eventEvidence);
             if (isEvent)
             {
                 var ownerKey = (op, location.Owner, asset);
                 _eventOwnerAmounts[ownerKey] = _eventOwnerAmounts.GetValueOrDefault(ownerKey) + leg.Delta;
+                if (!eventEvidence.Revisions.Covers(location))
+                    issues.Add(new(EconomyIssueKind.Corruption, "event/beneficiary/" + op,
+                        "Event posting is outside the captured role or guild holdings."));
             }
             if (leg.Kind == EconomyLegKind.Transfer) _allTransferLegs.Add(leg);
             if (seq > fromExclusive) Legs.Add(leg);
@@ -524,7 +533,7 @@ public static partial class EconomyLedgerReader
             ValidateDenomination(asset, command?.StartsWith("event/", StringComparison.Ordinal) == true, legKey);
             if (leg.Kind != EconomyLegKind.Transfer && counterparty is not null)
                 issues.Add(new(EconomyIssueKind.Corruption, legKey, "Non-transfer leg has a transfer counterpart."));
-            ValidateEntryReason(seq, op, asset, leg, command, economic, escrow, eventIntent, compacted);
+            ValidateEntryReason(seq, op, asset, leg, command, economic, escrow, eventEvidence.Intent, compacted);
             ValidateMailPosting(leg, legKey);
             if (_allReceipts.TryGetValue(seq, out var receipt) &&
                 (receipt.Recorded != row.GetInt64(23) || receipt.Effective != row.GetInt64(24)))
@@ -768,7 +777,7 @@ public static partial class EconomyLedgerReader
 
         private void ValidateEventBeneficiaries()
         {
-            foreach (var (operation, intent) in _eventIntents)
+            foreach (var (operation, (intent, _)) in _eventIntents)
             {
                 var expectedOwners = intent.OwnerDeltas.GroupBy(d => (d.Owner, d.Asset)).ToDictionary(g => g.Key,
                     g => g.Aggregate(BigInteger.Zero, (sum, d) => sum + d.Delta));
@@ -1018,7 +1027,7 @@ public static partial class EconomyLedgerReader
             _ => throw new InvalidDataException("Unknown family reason namespace.")
         };
 
-    private static ProgressRevision[] ValidateEscrowRevisions(string beforeJson, string afterJson,
+    private static ProgressRevision[] ValidateEscrowRevisions(string beforeJson, string afterJson, Action<long, long> requireRoleEpoch,
         EscrowRolePart[][]? childRoleWrites = null, object?[]? childReceipts = null)
     {
         if (childRoleWrites?.Length != childReceipts?.Length)
@@ -1028,7 +1037,7 @@ public static partial class EconomyLedgerReader
             .ToDictionary(group => group.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 group => group.Select(x => x.Part).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
         var mutated = childRoleWrites?.SelectMany((parts, index) =>
-            childReceipts?[index] is false or 0 or 0L ? [] : parts).ToHashSet();
+            DbPlan.DidMutate(childReceipts?[index]) ? parts : []).ToHashSet();
         using var before = JsonDocument.Parse(beforeJson);
         using var after = JsonDocument.Parse(afterJson);
         var prior = before.RootElement.EnumerateObject().ToDictionary(x => x.Name, x => x.Value);
@@ -1039,12 +1048,13 @@ public static partial class EconomyLedgerReader
         foreach (var (id, old) in prior)
         {
             long role = old.GetProperty("roleId").GetInt64();
+            long epoch = old.GetProperty("epoch").GetInt64();
             if (!next.TryGetValue(id, out var updated) || role <= 0 ||
                 role.ToString(CultureInfo.InvariantCulture) != id || role != updated.GetProperty("roleId").GetInt64() ||
-                old.GetProperty("epoch").GetInt64() <= 0 ||
-                old.GetProperty("epoch").GetInt64() != updated.GetProperty("epoch").GetInt64() ||
+                epoch != updated.GetProperty("epoch").GetInt64() ||
                 old.GetProperty("deleted").GetBoolean() || updated.GetProperty("deleted").GetBoolean())
                 throw new InvalidDataException("Invalid E03 role vector identity.");
+            requireRoleEpoch(role, epoch);
             var oldParts = old.GetProperty("parts").EnumerateObject()
                 .ToDictionary(x => x.Name, x => x.Value.GetInt64(), StringComparer.Ordinal);
             var newParts = updated.GetProperty("parts").EnumerateObject()
@@ -1055,7 +1065,7 @@ public static partial class EconomyLedgerReader
                     (mutated.Contains(new EscrowRolePart(role, x.Key)) ? 1 : 0)))
                 throw new InvalidDataException("E03 role revision advancement differs from typed child mutations.");
             if (oldParts.TryGetValue(RevisionStore.Progress, out long start))
-                progress.Add(new(role, start, newParts[RevisionStore.Progress]));
+                progress.Add(new(role, start, newParts[RevisionStore.Progress]) { Epoch = epoch });
         }
         return [.. progress];
     }
@@ -1120,23 +1130,35 @@ public static partial class EconomyLedgerReader
         return (transfer, changes, realizations, childRoleWrites);
     }
 
-    private static (long? BeforeProgress, long? AfterProgress) ValidateRevisions(string beforeJson, string afterJson, long actorRole,
-        string commandKind, object?[] childReceipts, DailyResetEvidence? reset)
+    private static ProgressRevision? ValidateRevisions(string beforeJson, string afterJson, long actorRole,
+        string commandKind, object?[] childReceipts, DailyResetEvidence? reset, Action<long, long> requireRoleEpoch)
     {
         using var before = JsonDocument.Parse(beforeJson);
         using var after = JsonDocument.Parse(afterJson);
         var b = before.RootElement; var a = after.RootElement;
+        long epoch = b.GetProperty("epoch").GetInt64();
         if (b.GetProperty("roleId").GetInt64() != actorRole ||
             b.GetProperty("roleId").GetInt64() != a.GetProperty("roleId").GetInt64() ||
-            b.GetProperty("epoch").GetInt64() <= 0 ||
-            b.GetProperty("epoch").GetInt64() != a.GetProperty("epoch").GetInt64() ||
+            epoch != a.GetProperty("epoch").GetInt64() ||
             b.GetProperty("deleted").GetBoolean() || a.GetProperty("deleted").GetBoolean())
-            throw new InvalidDataException("Role lifecycle identity changed inside purchase receipt.");
+            throw new InvalidDataException("Invalid economic role lifecycle identity.");
+        requireRoleEpoch(actorRole, epoch);
+        if (commandKind != "monster-kill" && (b.TryGetProperty("participants", out _) || a.TryGetProperty("participants", out _)))
+            throw new InvalidDataException("Unexpected economic participant revision vectors.");
         var bParts = b.GetProperty("parts").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetInt64());
         var aParts = a.GetProperty("parts").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetInt64());
         if (EconomyMutation.IsFamilyKind(commandKind) || EconomyMutation.IsProgressionKind(commandKind))
-            return ValidateFamilyRevisions(bParts, aParts, commandKind, childReceipts);
+            ValidateFamilyRevisions(bParts, aParts, commandKind, childReceipts);
+        else
+            ValidateEconomicParts(b, a, bParts, aParts, actorRole, commandKind, childReceipts, reset, requireRoleEpoch);
+        return bParts.TryGetValue(RevisionStore.Progress, out long start)
+            ? new ProgressRevision(actorRole, start, aParts[RevisionStore.Progress]) { Epoch = epoch } : null;
+    }
 
+    private static void ValidateEconomicParts(JsonElement b, JsonElement a, Dictionary<string, long> bParts,
+        Dictionary<string, long> aParts, long actorRole, string commandKind, object?[] childReceipts,
+        DailyResetEvidence? reset, Action<long, long> requireRoleEpoch)
+    {
         var (required, allowed) = reset == null ? RequiredAndAllowedRevisionParts(commandKind) : DailyResetParts(reset);
         bool library = bParts.ContainsKey("library"), followup = bParts.ContainsKey("task_followup");
         if (reset != null && childReceipts.Length != (reset.Afk == null ? 1 : 2))
@@ -1164,12 +1186,10 @@ public static partial class EconomyLedgerReader
                     (x.Key == "auction_order" && childReceipts[3] is 0 ? 0 : 1))))
             throw new InvalidDataException("Economic revision vector is incomplete or nonconsecutive.");
         if (commandKind == "monster-kill")
-            ValidateKillParticipants(b, a, actorRole, creditedKill ? (long[])childReceipts[^1]! : []);
-        return bParts.TryGetValue("progress", out long beforeProgress)
-            ? (beforeProgress, aParts["progress"]) : (null, null);
+            ValidateKillParticipants(b, a, actorRole, creditedKill ? (long[])childReceipts[^1]! : [], requireRoleEpoch);
     }
 
-    private static (long? BeforeProgress, long? AfterProgress) ValidateFamilyRevisions(
+    private static void ValidateFamilyRevisions(
         Dictionary<string, long> bParts, Dictionary<string, long> aParts, string commandKind, object?[] childReceipts)
     {
         int childCount = childReceipts.Length;
@@ -1187,7 +1207,6 @@ public static partial class EconomyLedgerReader
             aParts.Count != bParts.Count || bParts.Any(x => x.Value < 0 ||
                 !aParts.TryGetValue(x.Key, out long next) || next != checked(x.Value + 1)))
             throw new InvalidDataException("Receipt revision vector is incomplete or nonconsecutive.");
-        return bParts.TryGetValue("progress", out long familyBefore) ? (familyBefore, aParts["progress"]) : (null, null);
     }
 
     private static (string[] Required, string[] Allowed) DailyResetParts(DailyResetEvidence reset)
@@ -1238,7 +1257,8 @@ public static partial class EconomyLedgerReader
         return (required, allowed);
     }
 
-    private static void ValidateKillParticipants(JsonElement b, JsonElement a, long actorRole, long[] credited)
+    private static void ValidateKillParticipants(JsonElement b, JsonElement a, long actorRole, long[] credited,
+        Action<long, long> requireRoleEpoch)
     {
         long[] others = [.. credited.Where(role => role != actorRole)];
         var beforeParticipants = b.TryGetProperty("participants", out var bp)
@@ -1250,12 +1270,13 @@ public static partial class EconomyLedgerReader
         for (int i = 0; i < others.Length; i++)
         {
             var pb = beforeParticipants[i]; var pa = afterParticipants[i];
+            long epoch = pb.GetProperty("epoch").GetInt64();
             if (pb.GetProperty("roleId").GetInt64() != others[i] ||
                 pa.GetProperty("roleId").GetInt64() != others[i] ||
-                pb.GetProperty("epoch").GetInt64() <= 0 ||
-                pb.GetProperty("epoch").GetInt64() != pa.GetProperty("epoch").GetInt64() ||
+                epoch != pa.GetProperty("epoch").GetInt64() ||
                 pb.GetProperty("deleted").GetBoolean() || pa.GetProperty("deleted").GetBoolean())
                 throw new InvalidDataException("Kill task participant lifecycle is invalid.");
+            requireRoleEpoch(others[i], epoch);
             var ppb = pb.GetProperty("parts").EnumerateObject()
                 .ToDictionary(x => x.Name, x => x.Value.GetInt64());
             var ppa = pa.GetProperty("parts").EnumerateObject()
@@ -1267,77 +1288,16 @@ public static partial class EconomyLedgerReader
         }
     }
 
-    private static ProgressRevision[] ValidateEnvelopeRevisions(string beforeJson, string afterJson)
-    {
-        using var before = JsonDocument.Parse(beforeJson);
-        using var after = JsonDocument.Parse(afterJson);
-        var b = before.RootElement.GetProperty("roles");
-        var a = after.RootElement.GetProperty("roles");
-        if (b.ValueKind != a.ValueKind) throw new InvalidDataException("E05d role vector shape changed.");
-        if (b.ValueKind != JsonValueKind.Null &&
-            (b.ValueKind != JsonValueKind.Array || a.ValueKind != JsonValueKind.Array || b.GetArrayLength() != a.GetArrayLength()))
-            throw new InvalidDataException("E05d role vector is malformed.");
-        var progress = new List<ProgressRevision>();
-        var roles = new HashSet<long>();
-        for (int i = 0; b.ValueKind == JsonValueKind.Array && i < b.GetArrayLength(); i++)
-        {
-            var prior = b[i]; var next = a[i];
-            long role = prior.GetProperty("RoleId").GetInt64();
-            if (role <= 0 || !roles.Add(role) || role != next.GetProperty("RoleId").GetInt64() ||
-                prior.GetProperty("Epoch").GetInt64() != next.GetProperty("Epoch").GetInt64() ||
-                prior.GetProperty("Deleted").GetBoolean() != next.GetProperty("Deleted").GetBoolean())
-                throw new InvalidDataException("E05d lifecycle vector changed inside receipt.");
-            var oldParts = prior.GetProperty("parts").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetInt64());
-            var newParts = next.GetProperty("parts").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetInt64());
-            if (!ConsecutiveRoleParts(oldParts, newParts))
-                throw new InvalidDataException("E05d revision evidence is missing or nonconsecutive.");
-            if (oldParts.TryGetValue(RevisionStore.Progress, out long start))
-                progress.Add(new(role, start, newParts[RevisionStore.Progress]));
-        }
-        ValidateEnvelopeEntityRevisions(before.RootElement.GetProperty("entities"), after.RootElement.GetProperty("entities"));
-        return [.. progress];
-    }
-
-    private static void ValidateEnvelopeEntityRevisions(JsonElement be, JsonElement ae)
-    {
-        if (be.ValueKind != ae.ValueKind || be.ValueKind is not (JsonValueKind.Null or JsonValueKind.Array) ||
-            be.ValueKind == JsonValueKind.Array && be.GetArrayLength() != ae.GetArrayLength())
-            throw new InvalidDataException("E05d entity vector is malformed.");
-        var seen = new HashSet<(string Kind, string Id, string Part)>();
-        for (int i = 0; be.ValueKind == JsonValueKind.Array && i < be.GetArrayLength(); i++)
-        {
-            var prior = be[i]; var next = ae[i];
-            var oldKey = prior.GetProperty("Key"); var newKey = next.GetProperty("Key");
-            var key = (oldKey.GetProperty("Kind").GetString() ?? "",
-                oldKey.GetProperty("Id").GetString() ?? "",
-                oldKey.GetProperty("Part").GetString() ?? "");
-            if (key.Item1.Length == 0 || key.Item2.Length == 0 || key.Item3.Length == 0 || !seen.Add(key) ||
-                newKey.GetProperty("Kind").GetString() != key.Item1 ||
-                newKey.GetProperty("Id").GetString() != key.Item2 ||
-                newKey.GetProperty("Part").GetString() != key.Item3)
-                throw new InvalidDataException("E05d entity identity changed inside receipt.");
-            bool oldExists = prior.GetProperty("Exists").GetBoolean();
-            bool newExists = next.GetProperty("Exists").GetBoolean();
-            long oldRevision = prior.GetProperty("Revision").GetInt64();
-            long newRevision = next.GetProperty("Revision").GetInt64();
-            if (oldRevision < 0 || !oldExists && oldRevision != 0 ||
-                oldExists && !newExists || newRevision < oldRevision ||
-                newRevision > checked(oldRevision + 1) ||
-                !oldExists && newExists && newRevision != 1 ||
-                !newExists && newRevision != 0)
-                throw new InvalidDataException("E05d entity revision evidence is missing or nonconsecutive.");
-        }
-    }
-
     /// <summary>Intent v1 embeds the outcome in base64 (<c>Outcome</c>); v2 binds it by its SHA-256 (<c>OutcomeHash</c>).</summary>
     private static bool IntentOutcomeMatches(JsonElement root, byte[] outcome) =>
         root.TryGetProperty("Outcome", out var embedded)
             ? Convert.FromBase64String(embedded.GetString() ?? "").AsSpan().SequenceEqual(outcome)
             : root.TryGetProperty("OutcomeHash", out var hash) && hash.GetString() == Convert.ToHexString(SHA256.HashData(outcome));
 
-    private static IReadOnlyList<EconomyEffect> ValidateEnvelopeIntent(byte[] payload, string hash,
+    private static (IReadOnlyList<EconomyEffect> Effects, ProgressRevision[] Revisions) ValidateEnvelopeIntent(byte[] payload, string hash,
         string operation, string account, long role, string command, string fingerprint, string source,
-        long effective, byte[] outcome, object?[] typedChildren)
+        long effective, byte[] outcome, object?[] typedChildren, string before, string after,
+        Action<long, long> requireRoleEpoch)
     {
         if (payload.Length is 0 or > 2 * 1024 * 1024 || Convert.ToHexString(SHA256.HashData(payload)) != hash)
             throw new InvalidDataException("E05d canonical intent payload/hash is altered.");
@@ -1357,11 +1317,13 @@ public static partial class EconomyLedgerReader
         byte[] childIntent = Convert.FromBase64String(root.GetProperty("ChildIntent").GetString() ?? "");
         if (childIntent.Length == 0 || childIntent.Length > 512 * 1024)
             throw new InvalidDataException("E05d typed child intent is absent or oversized.");
-        using (var typed = JsonDocument.Parse(childIntent))
-            if (typed.RootElement.GetProperty("format").GetString() != "e05d-typed-children-v1" ||
-                typed.RootElement.GetProperty("parts").ValueKind != JsonValueKind.Array ||
-                typed.RootElement.GetProperty("parts").GetArrayLength() != typedChildren.Length)
-                throw new InvalidDataException("E05d typed child intent is malformed.");
+        using var typedIntent = JsonDocument.Parse(childIntent);
+        var typed = typedIntent.RootElement;
+        var parts = typed.GetProperty("parts");
+        if (typed.GetProperty("format").GetString() != "e05d-typed-children-v1" ||
+            parts.GetArrayLength() != typedChildren.Length)
+            throw new InvalidDataException("E05d typed child intent is malformed.");
+        var revisions = ValidateEnvelopeRevisions(before, after, typed, typedChildren, requireRoleEpoch);
         var rebuilt = new EconomyEnvelope(operation, account, role, command, fingerprint, source, effective,
             effects, outcome).BindChildIntent(childIntent);
         byte[] canonical = root.TryGetProperty("Outcome", out _) ? rebuilt.LegacyIntent().Payload : rebuilt.IntentPayload;
@@ -1369,9 +1331,13 @@ public static partial class EconomyLedgerReader
             throw new InvalidDataException("E05d canonical semantic effects were altered.");
         const string alias = "auction-source:";
         if (!effects.Any(x => x.Owner.Kind == EconomyOwnerKind.Escrow &&
-            x.Owner.Id.StartsWith(alias, StringComparison.Ordinal))) return effects;
-        using var typedIntent = JsonDocument.Parse(childIntent);
-        var parts = typedIntent.RootElement.GetProperty("parts");
+            x.Owner.Id.StartsWith(alias, StringComparison.Ordinal))) return (effects, revisions);
+        return (ResolveAuctionOwners(effects, parts, source, typedChildren, alias), revisions);
+    }
+
+    private static IReadOnlyList<EconomyEffect> ResolveAuctionOwners(EconomyEffect[] effects, JsonElement parts,
+        string source, object?[] typedChildren, string alias)
+    {
         var claims = new HashSet<string>(StringComparer.Ordinal);
         var lots = new Dictionary<string, (long Id, long Entry)>(StringComparer.Ordinal);
         for (int i = 0; i < parts.GetArrayLength(); i++)

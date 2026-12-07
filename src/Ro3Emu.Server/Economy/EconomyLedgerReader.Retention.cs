@@ -25,6 +25,30 @@ public static partial class EconomyLedgerReader
         private readonly Dictionary<string, MailReplayEvidence.Claim> _mailClaims = new(StringComparer.Ordinal);
         private bool? _hasMailProjection;
         private bool? _hasProgressWitness;
+        private readonly Dictionary<long, (string Account, long Epoch, bool Deleted)> _roleIdentities = [];
+
+        private (string Account, long Epoch, bool Deleted) ReadRoleIdentity(long role)
+        {
+            if (_roleIdentities.TryGetValue(role, out var identity)) return identity;
+            using var query = Command(db, tx, """
+                SELECT r.account,l.epoch,l.deleted FROM role r
+                JOIN role_lifecycle l ON l.role_id=r.id WHERE r.id=$role
+                """);
+            query.Parameters.AddWithValue("$role", role);
+            using var row = query.ExecuteReader();
+            if (!row.Read()) throw new InvalidDataException($"No durable lifecycle for receipt role {role}.");
+            identity = (row.GetString(0), row.GetInt64(1), row.GetInt64(2) != 0);
+            _roleIdentities.Add(role, identity);
+            return identity;
+        }
+
+        private void RequireRoleEpoch(long role, long epoch)
+        {
+            var current = ReadRoleIdentity(role);
+            // Delete and restore advance the epoch. An older active epoch is still valid evidence.
+            if (epoch <= 0 || epoch > current.Epoch || epoch == current.Epoch && current.Deleted)
+                throw new InvalidDataException($"Receipt role {role} has an impossible active lifecycle epoch.");
+        }
 
         internal RetentionIntegrity.Inspection Inspect(string operation)
         {
@@ -61,6 +85,9 @@ public static partial class EconomyLedgerReader
         {
             try
             {
+                long role = row.GetInt64(6);
+                if (role > 0 && ReadRoleIdentity(role).Account != row.GetString(5))
+                    throw new InvalidDataException("Receipt account does not own its actor role.");
                 ValidateRetentionHashes(receipt);
                 object witness = row.GetValue(24);
                 if (receipt.ProgressHash is null && witness is not DBNull)
@@ -69,8 +96,10 @@ public static partial class EconomyLedgerReader
                         "Progression witness has no sealed receipt or expiry range."));
                     return null;
                 }
-                long role = row.GetInt64(6);
                 var progress = RetentionProgress.ReadReceipt(receipt, role, witness);
+                if (progress?.Epoch is long epoch) RequireRoleEpoch(role, epoch);
+                foreach (var part in progress?.OtherRoles ?? [])
+                    if (part.Epoch is long participantEpoch) RequireRoleEpoch(part.Role, participantEpoch);
                 if (ValidateMailAcknowledgement(receipt, row) is { } claim)
                     _mailClaims.Add(receipt.Operation, claim);
                 if (escrow && receipt.Compacted)
@@ -84,18 +113,22 @@ public static partial class EconomyLedgerReader
             }
         }
 
-        private static RetentionProgress? ReadCompactedEscrowProgress(RetentionIntegrity.Receipt receipt,
+        private RetentionProgress? ReadCompactedEscrowProgress(RetentionIntegrity.Receipt receipt,
             SqliteDataReader row, long role, RetentionProgress? witness)
         {
             string before = row.GetString(12), after = row.GetString(13);
             if (before.Length == 0 && after.Length == 0) return witness;
-            var revisions = ValidateEscrowRevisions(before, after);
+            var revisions = ValidateEscrowRevisions(before, after, RequireRoleEpoch);
             var surviving = RetentionProgress.Capture(receipt.Sequence, receipt.Operation, role, receipt.Kind, revisions, null);
             // Older compactions kept the escrow vectors but could omit their revisions from the witness.
             if (witness is null || witness is { BeforeRevision: null, OtherRoles: null })
                 return revisions.Length > 0 ? surviving : witness;
             if (surviving.BeforeRevision != witness.BeforeRevision || surviving.AfterRevision != witness.AfterRevision ||
-                !(surviving.OtherRoles ?? []).SequenceEqual(witness.OtherRoles ?? []))
+                witness.Epoch is long epoch && epoch != surviving.Epoch ||
+                !(surviving.OtherRoles ?? []).Select(r => (r.Role, r.Before, r.After))
+                    .SequenceEqual((witness.OtherRoles ?? []).Select(r => (r.Role, r.Before, r.After))) ||
+                (witness.OtherRoles ?? []).Zip(surviving.OtherRoles ?? []).Any(
+                    p => p.First.Epoch is long partEpoch && partEpoch != p.Second.Epoch))
                 throw new InvalidDataException("Retained progression witness differs from the surviving escrow vector.");
             return witness;
         }

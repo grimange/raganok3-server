@@ -26,12 +26,13 @@ public abstract class DbPlan
     // Writer-evaluated deltas read the latest aggregate inside BEGIN, then CAS-bump its
     // revision. They contain no detached replacement state to relabel at admission.
     internal virtual IReadOnlyList<OwnerRevisionKey> EntityDeltaWrites => [];
+    internal static bool DidMutate(object? result) => result is not (false or 0 or 0L);
     internal virtual IReadOnlyList<RoleRevisionKey> MutatedRoleWrites(object? result) =>
-        result is false or 0 or 0L ? [] : RoleWrites;
+        DidMutate(result) ? RoleWrites : [];
     internal virtual IReadOnlyList<OwnerRevisionKey> MutatedEntityWrites(object? result) =>
-        result is false or 0 or 0L ? [] : EntityWrites;
+        DidMutate(result) ? EntityWrites : [];
     internal virtual IReadOnlyList<OwnerRevisionKey> MutatedEntityDeltaWrites(object? result) =>
-        result is false or 0 or 0L ? [] : EntityDeltaWrites;
+        DidMutate(result) ? EntityDeltaWrites : [];
     internal virtual void ResolveRoleWrites(AccountStore accounts) { }
     // Receipt-aware plans resolve a committed replay before C/D revision CAS rejects a stale capture.
     internal virtual bool TryReplay(SqliteConnection connection, SqliteTransaction transaction, out object? result)

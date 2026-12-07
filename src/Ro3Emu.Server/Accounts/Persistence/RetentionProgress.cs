@@ -8,7 +8,9 @@ namespace Ro3Emu.Server.Accounts.Persistence;
 
 internal readonly record struct ProgressRevision(long Role, long Before, long After)
 {
-    internal bool IsValid => Role > 0 && Before >= 0 && After >= Before && After - Before <= 1;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Epoch { get; init; }
+    internal bool IsValid => Role > 0 && Epoch is null or > 0 && Before >= 0 && After >= Before && After - Before <= 1;
 }
 
 /// <summary>Progression chain evidence that survives removal of the full intent and, later, the receipt.</summary>
@@ -17,6 +19,8 @@ internal sealed record RetentionProgress(long Sequence, string Operation, long R
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProgressRevision[]? OtherRoles { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Epoch { get; init; }
 
     internal static RetentionProgress Capture(long sequence, string operation, long role, string kind,
         IReadOnlyList<ProgressRevision> revisions, EconomyRewardEvidence? reward)
@@ -27,7 +31,8 @@ internal sealed record RetentionProgress(long Sequence, string Operation, long R
             reward is null ? null : new(reward.BeforeBaseLevel, reward.BeforeBaseExp, reward.BeforeJobLevel, reward.BeforeJobExp),
             reward is null ? null : new(reward.AfterBaseLevel, reward.AfterBaseExp, reward.AfterJobLevel, reward.AfterJobExp))
         {
-            OtherRoles = others.Length > 0 ? others : null
+            OtherRoles = others.Length > 0 ? others : null,
+            Epoch = actor.Epoch
         };
     }
 
@@ -77,7 +82,9 @@ internal sealed record RetentionProgress(long Sequence, string Operation, long R
         if (value is null || value.Sequence != sequence || sequence <= 0 || value.Role < 0 ||
             string.IsNullOrWhiteSpace(value.Operation) || string.IsNullOrWhiteSpace(value.Kind) ||
             (value.BeforeRevision is null) != (value.AfterRevision is null) ||
-            value.BeforeRevision is long before && value.AfterRevision is long after && !new ProgressRevision(value.Role, before, after).IsValid ||
+            value.Epoch is not null && value.BeforeRevision is null ||
+            value.BeforeRevision is long before && value.AfterRevision is long after &&
+                !(new ProgressRevision(value.Role, before, after) { Epoch = value.Epoch }).IsValid ||
             value.OtherRoles is { } others && (others.Any(r => !r.IsValid || r.Role == value.Role) ||
                 others.Select(r => r.Role).Distinct().Count() != others.Length) ||
             (value.Before is null) != (value.After is null) ||

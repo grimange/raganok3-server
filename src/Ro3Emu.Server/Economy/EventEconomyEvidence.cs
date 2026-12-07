@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Ro3Emu.Server.Accounts.Persistence;
 
@@ -6,6 +7,19 @@ namespace Ro3Emu.Server.Economy;
 /// <summary>The offline checker validates the event intent independently of writer-side delta construction.</summary>
 internal static class EventEconomyEvidence
 {
+    internal sealed record Revisions(ProgressRevision[] Progress, HashSet<RoleRevisionKey> Roles, HashSet<string> Guilds)
+    {
+        internal bool Covers(EconomyLocation location) => location.Compartment switch
+        {
+            EconomyCompartment.Inventory or EconomyCompartment.Currency => location.Owner.Kind == EconomyOwnerKind.Role &&
+                long.TryParse(location.Owner.Id, CultureInfo.InvariantCulture, out long role) && Roles.Any(key => key.RoleId == role),
+            EconomyCompartment.Mail => location.Owner.Kind == EconomyOwnerKind.Role &&
+                long.TryParse(location.Owner.Id, CultureInfo.InvariantCulture, out long role) && Roles.Contains(RevisionStore.Role(role, "mailbox")),
+            EconomyCompartment.GuildTreasury => location.Owner.Kind == EconomyOwnerKind.Guild && Guilds.Contains(location.Owner.Id),
+            _ => true // Pending and realm holdings have their own decoders and may have offline beneficiaries.
+        };
+    }
+
     internal static EventEconomyMutation ReadIntent(EconomyCatalog catalog, byte[] payload, string hash,
         string operation, string account, long actor, string command, string fingerprint, string source,
         long effective, byte[] outcome)
@@ -23,14 +37,16 @@ internal static class EventEconomyEvidence
             root.GetProperty("SinkReason").Deserialize<EconomyReason>(),
             root.GetProperty("TransferReason").Deserialize<EconomyReason>(), root.GetProperty("ChildPlanHash").GetString(),
             version);
-        if (result.ChildPlanHash is null) throw new InvalidDataException("Event receipt has no detached plan fingerprint.");
+        if (!RetentionIntegrity.IsHash(result.ChildPlanHash))
+            throw new InvalidDataException("Event receipt has no valid detached plan fingerprint.");
         if (result.RequestFingerprint != fingerprint || result.IntentHash != hash ||
             !result.IntentPayload.AsSpan().SequenceEqual(payload))
             throw new InvalidDataException("Event receipt differs from canonical frozen intent.");
         return result;
     }
 
-    internal static ProgressRevision[] ValidateRevisions(string beforeJson, string afterJson, long actor)
+    internal static Revisions ValidateRevisions(string beforeJson, string afterJson, long actor,
+        Action<long, long> requireRoleEpoch)
     {
         using var before = JsonDocument.Parse(beforeJson);
         using var after = JsonDocument.Parse(afterJson);
@@ -45,18 +61,18 @@ internal static class EventEconomyEvidence
         if (actor > 0 && !pb.ContainsKey(actor) || pb.Count != pa.Count ||
             pb.Any(p => p.Key <= 0 || p.Value <= 0 || !pa.TryGetValue(p.Key, out long epoch) || epoch != p.Value))
             throw new InvalidDataException("Invalid event lifecycle pin evidence.");
+        foreach (var (role, epoch) in pb) requireRoleEpoch(role, epoch);
         if (a.Count != b.Count || b.Any(p =>
-            p.Key.Role <= 0 || string.IsNullOrWhiteSpace(p.Key.Part) || p.Value.Epoch <= 0 || p.Value.Revision < 0 ||
+            !pb.TryGetValue(p.Key.Role, out long epoch) || p.Value.Epoch != epoch ||
+            string.IsNullOrWhiteSpace(p.Key.Part) || p.Value.Revision < 0 ||
             !a.TryGetValue(p.Key, out var value) || value.Epoch != p.Value.Epoch ||
-            value.Revision < p.Value.Revision || value.Revision > checked(p.Value.Revision + 1)))
+            value.Revision < p.Value.Revision || value.Revision - p.Value.Revision > 1))
             throw new InvalidDataException("Invalid event role revision evidence.");
-        var eb = before.RootElement.GetProperty("Entities").Deserialize<OwnerRevisionValue[]>()!.ToDictionary(v => v.Key);
-        var ea = after.RootElement.GetProperty("Entities").Deserialize<OwnerRevisionValue[]>()!.ToDictionary(v => v.Key);
-        if (eb.Count != ea.Count || eb.Any(p => p.Value.Revision < 0 ||
-            !ea.TryGetValue(p.Key, out var value) || p.Value.Exists && !value.Exists ||
-            value.Revision < p.Value.Revision || value.Revision > checked(p.Value.Revision + 1)))
-            throw new InvalidDataException("Invalid event entity revision evidence.");
-        return [.. b.Where(p => p.Key.Part == RevisionStore.Progress)
-            .Select(p => new ProgressRevision(p.Key.Role, p.Value.Revision, a[p.Key].Revision))];
+        var entities = EconomyLedgerReader.ValidateEntityRevisions(before.RootElement.GetProperty("Entities"),
+            after.RootElement.GetProperty("Entities"));
+        return new([.. b.Where(p => p.Key.Part == RevisionStore.Progress)
+                .Select(p => new ProgressRevision(p.Key.Role, p.Value.Revision, a[p.Key].Revision) { Epoch = p.Value.Epoch })],
+            [.. b.Keys.Select(p => RevisionStore.Role(p.Role, p.Part))],
+            entities.Where(p => p.Kind == "guild").Select(p => p.Id).ToHashSet(StringComparer.Ordinal));
     }
 }

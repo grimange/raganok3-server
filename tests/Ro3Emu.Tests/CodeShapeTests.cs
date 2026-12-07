@@ -18,7 +18,7 @@ public sealed class CodeShapeTests
     private const int MaxGameClassLines = 2500;
     private const int MaxLineLength = 200;
 
-    private const int MethodsOver80Lines = 63;
+    private const int MethodsOver80Lines = 62;
     private const int MethodsOver10ParamsInGame = 7;
     private const int ClassesWith15OrMoreDependencies = 24;
     private const int ClassesOver20Dependencies = 0;

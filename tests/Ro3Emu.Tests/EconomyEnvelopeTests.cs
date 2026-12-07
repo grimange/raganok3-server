@@ -322,8 +322,10 @@ public sealed class EconomyEnvelopeTests : IDisposable
         Assert.Single(Window(opening, Cut()).Receipts);
     }
 
-    [Fact]
-    public async Task MetadataReceiptHasNoLegsAndTracksExistingAndCreatedGuildRevisions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MetadataReceiptHasNoLegsAndTracksExistingAndCreatedGuildRevisions(bool jump)
     {
         var guilds = new GuildStore(_accounts);
         var existing = new GuildStore.State { Name = "E05-existing-" + Guid.NewGuid().ToString("N")[..8] };
@@ -366,7 +368,12 @@ public sealed class EconomyEnvelopeTests : IDisposable
             x.GetProperty("Exists").GetBoolean() && x.GetProperty("Revision").GetInt64() == 1);
         row.Close();
         using var damage = db.CreateCommand();
-        damage.CommandText = "UPDATE operation_receipt SET after_revisions=json_set(after_revisions,'$.entities[0].Revision',99) WHERE operation_id=$op";
+        damage.CommandText = """
+            UPDATE operation_receipt SET after_revisions=json_set(after_revisions,'$.entities[0].Revision',
+                CASE WHEN $jump THEN 99 ELSE json_extract(before_revisions,'$.entities[0].Revision') END)
+            WHERE operation_id=$op
+            """;
+        damage.Parameters.AddWithValue("$jump", jump);
         damage.Parameters.AddWithValue("$op", operation);
         Assert.Equal(1, damage.ExecuteNonQuery());
         Assert.Contains(Window(opening, closing).Issues, x => x.Kind == EconomyIssueKind.Corruption);

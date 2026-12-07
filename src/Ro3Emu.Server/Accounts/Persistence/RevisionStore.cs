@@ -5,7 +5,14 @@ namespace Ro3Emu.Server.Accounts.Persistence;
 
 internal readonly record struct RoleRevisionKey(long RoleId, string Part);
 internal readonly record struct OwnerRevisionKey(string Kind, string Id, string Part);
-internal readonly record struct OwnerRevisionValue(OwnerRevisionKey Key, long Revision, bool Exists);
+internal readonly record struct OwnerRevisionValue(OwnerRevisionKey Key, long Revision, bool Exists)
+{
+    internal bool CanAdvanceTo(OwnerRevisionValue next) =>
+        Key == next.Key && !string.IsNullOrWhiteSpace(Key.Kind) && !string.IsNullOrWhiteSpace(Key.Id) &&
+        !string.IsNullOrWhiteSpace(Key.Part) && Revision >= 0 && (Exists || Revision == 0) &&
+        (next.Exists ? next.Revision >= Revision && next.Revision - Revision <= 1 &&
+            (Exists || next.Revision == 1) : !Exists && next.Revision == 0);
+}
 
 /// <summary>A detached, durable snapshot captured before a role mutation is staged.</summary>
 public sealed record RoleRevisionVector(long RoleId, long Epoch, bool Deleted, IReadOnlyDictionary<string, long> Parts)

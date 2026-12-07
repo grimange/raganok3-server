@@ -122,6 +122,11 @@ public sealed class EventEconomyTransactionTests : IDisposable
     [InlineData("UPDATE operation_receipt SET realm_id='foreign'")]
     [InlineData("UPDATE operation_source SET realm_id='foreign'")]
     [InlineData("UPDATE operation_receipt SET leg_count=leg_count+1")]
+    [InlineData("""
+        UPDATE operation_receipt SET
+            before_revisions=json_set(before_revisions,'$.Roles[0].Epoch',2),
+            after_revisions=json_set(after_revisions,'$.Roles[0].Epoch',2)
+        """)]
     public async Task ReplayRefusesCorruptRealmSourceOrLedgerEvidence(string corrupt)
     {
         var first = Draw("realm", "draw/realm"); var replay = Draw("realm", "draw/realm");

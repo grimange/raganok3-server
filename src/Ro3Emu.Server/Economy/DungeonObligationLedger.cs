@@ -10,24 +10,22 @@ namespace Ro3Emu.Server.Economy;
 /// <summary>Issues the frozen pending entitlement exactly when it becomes active.</summary>
 internal static class DungeonObligationLedger
 {
+    internal static string OperationId(string source) =>
+        "earned-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+
     internal static void VerifyEarned(SqliteConnection db, SqliteTransaction tx, DungeonRewardObligation row)
     {
         string source = EconomyDungeonPending.EarnedSource(row.Key);
-        string operation = "earned-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
-        using var receipt = DbSql.Command(db, tx, """
-            SELECT 1 FROM operation_receipt r JOIN operation_source s ON s.operation_id=r.operation_id
-            WHERE r.operation_id=$op AND r.source_key=$source AND s.source_key=$source
-            """);
-        receipt.Parameters.AddWithValue("$op", operation);
-        receipt.Parameters.AddWithValue("$source", source);
-        if (receipt.ExecuteScalar() is null)
-            throw new InvalidDataException("Activated dungeon obligation has no earned receipt/source claim.");
+        var inspection = EconomyLedgerReader.InspectOperation(db, tx, null, OperationId(source));
+        if (inspection.Corruption is { } corruption) throw new InvalidDataException(corruption);
+        if (inspection.Receipt is not { Kind: "dungeon-obligation-earn" } receipt || receipt.Source != source)
+            throw new InvalidDataException("Activated dungeon obligation has no valid earned receipt.");
     }
 
     internal static void Earn(SqliteConnection db, SqliteTransaction tx, DungeonRewardObligation row, byte[] state)
     {
         string earnedSource = EconomyDungeonPending.EarnedSource(row.Key);
-        string operation = "earned-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(earnedSource)));
+        string operation = OperationId(earnedSource);
         using var actor = DbSql.Command(db, tx, """
             SELECT r.account,l.epoch,l.deleted FROM role r JOIN role_lifecycle l ON l.role_id=r.id
             WHERE r.id=$role
