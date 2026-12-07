@@ -11,7 +11,11 @@ internal static class RetentionIntegrity
     internal const string Legacy = "legacy";
 
     internal sealed record Receipt(string Operation, string Kind, string Realm, string Source, long Sequence, int LegCount,
-        bool Compacted, EconomyLegEvidence Evidence, string? LegsHash, string? ReceiptHash);
+        bool Compacted, EconomyLegEvidence Evidence, string? LegsHash, string? ReceiptHash)
+    {
+        internal string? ProgressHash { get; init; }
+        internal RetentionProgress? Progress { get; set; }
+    }
 
     internal sealed record Inspection(Receipt? Receipt, MailReplayEvidence.Claim? Mail, string? Corruption)
     {
@@ -52,7 +56,7 @@ internal static class RetentionIntegrity
     }
 
     // Bind whichever receipt fields survive the transition, including the projection that replaces a mail acknowledgement.
-    internal static string HashReceipt(SqliteConnection db, SqliteTransaction tx, string operation)
+    internal static string HashReceipt(SqliteConnection db, SqliteTransaction tx, string operation, string? progressHash)
     {
         using var cmd = DbSql.Command(db, tx, """
             SELECT json_array(r.realm_id,r.operation_id,r.commit_seq,r.source_key,r.actor_account,r.actor_role,
@@ -64,14 +68,18 @@ internal static class RetentionIntegrity
             WHERE r.operation_id=$op
             """);
         cmd.Parameters.AddWithValue("$op", operation);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes((string)cmd.ExecuteScalar()!)));
+        string signed = (string)cmd.ExecuteScalar()!;
+        // Keep the byte representation of all v12 seals. A v13 seal binds its additional witness.
+        if (progressHash is not null) signed += "\n" + progressHash;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signed)));
     }
 
     internal static void Compact(SqliteConnection db, SqliteTransaction tx, Receipt receipt,
         MailReplayEvidence.Claim? mail = null)
     {
+        string progressHash = (receipt.Progress ?? throw new InvalidDataException("Compaction lacks inspected progression.")).Save(db, tx);
         using var update = DbSql.Command(db, tx, """
-            UPDATE operation_receipt SET intent_payload=$marker,outcome=X'',retained_legs_hash=$legs,
+            UPDATE operation_receipt SET intent_payload=$marker,outcome=X'',retained_legs_hash=$legs,progress_hash=$progress,
                 child_receipts=CASE WHEN $keep THEN child_receipts ELSE $marker END,
                 before_revisions=CASE WHEN $keep THEN before_revisions ELSE '' END,
                 after_revisions=CASE WHEN $keep THEN after_revisions ELSE '' END
@@ -79,20 +87,21 @@ internal static class RetentionIntegrity
             """);
         update.Parameters.AddWithValue("$marker", ReceiptBlobs.CompactedPayload);
         update.Parameters.AddWithValue("$legs", receipt.LegsHash ?? HashLegs(db, tx, receipt.Operation));
+        update.Parameters.AddWithValue("$progress", progressHash);
         update.Parameters.AddWithValue("$keep", EscrowEconomyIntent.IsKind(receipt.Kind));
         update.Parameters.AddWithValue("$op", receipt.Operation);
         update.ExecuteNonQuery();
         if (mail is not null) MailReplayEvidence.Save(db, tx, receipt, mail);
-        SealReceipt(db, tx, receipt.Operation);
+        SealReceipt(db, tx, receipt.Operation, progressHash);
         using var owner = DbSql.Command(db, tx, "DELETE FROM owner_operation_receipt WHERE operation_id=$op");
         owner.Parameters.AddWithValue("$op", receipt.Operation);
         owner.ExecuteNonQuery();
     }
 
-    internal static void SealReceipt(SqliteConnection db, SqliteTransaction tx, string operation)
+    internal static void SealReceipt(SqliteConnection db, SqliteTransaction tx, string operation, string? progressHash)
     {
         using var seal = DbSql.Command(db, tx, "UPDATE operation_receipt SET retained_receipt_hash=$hash WHERE operation_id=$op");
-        seal.Parameters.AddWithValue("$hash", HashReceipt(db, tx, operation));
+        seal.Parameters.AddWithValue("$hash", HashReceipt(db, tx, operation, progressHash));
         seal.Parameters.AddWithValue("$op", operation);
         seal.ExecuteNonQuery();
     }

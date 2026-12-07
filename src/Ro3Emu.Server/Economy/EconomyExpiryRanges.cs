@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Ro3Emu.Server.Accounts.Persistence;
 
 namespace Ro3Emu.Server.Economy;
 
@@ -10,11 +12,12 @@ namespace Ro3Emu.Server.Economy;
 /// </summary>
 internal sealed class EconomyExpiryRanges
 {
-    private readonly (long From, long To, long Expired)[] _ranges;
+    private readonly record struct Range(long From, long To, long Expired, string? ProgressHash);
+    private readonly Range[] _ranges;
     private readonly long[] _missing;
     private bool _expiredInWindow;
 
-    private EconomyExpiryRanges((long From, long To, long Expired)[] ranges)
+    private EconomyExpiryRanges(Range[] ranges)
     {
         _ranges = ranges;
         _missing = new long[ranges.Length];
@@ -23,12 +26,13 @@ internal sealed class EconomyExpiryRanges
     internal static EconomyExpiryRanges Load(SqliteConnection db, SqliteTransaction tx,
         long committedThrough, List<EconomyIssue> issues)
     {
-        var ranges = new List<(long, long, long)>();
+        var ranges = new List<Range>();
         if (EconomySchema.Has(db, tx, "economy_expiry"))
         {
             using var command = db.CreateCommand();
             command.Transaction = tx;
-            command.CommandText = "SELECT from_seq,to_seq,expired FROM economy_expiry ORDER BY from_seq";
+            string progress = EconomySchema.Has(db, tx, "economy_expiry", "progress_hash") ? "progress_hash" : "NULL";
+            command.CommandText = $"SELECT from_seq,to_seq,expired,{progress} FROM economy_expiry ORDER BY from_seq";
             using var row = command.ExecuteReader();
             long previous = 0;
             while (row.Read())
@@ -38,7 +42,7 @@ internal sealed class EconomyExpiryRanges
                     InvalidRange(from, issues);
                 else
                 {
-                    ranges.Add((from, to, expired));
+                    ranges.Add(new(from, to, expired, row.IsDBNull(3) ? null : row.GetString(3)));
                     previous = to;
                 }
             }
@@ -48,27 +52,34 @@ internal sealed class EconomyExpiryRanges
 
     /// <summary>Counts the missing sequences <paramref name="first"/>..<paramref name="last"/> against the rows covering them;
     /// false when any of them lies outside every row.</summary>
-    internal bool Credit(long first, long last, long fromExclusive)
+    internal bool Credit(long first, long last, long fromExclusive, List<long> progressGaps)
     {
-        long covered = 0;
+        long covered = 0, next = first;
         for (int i = FirstEndingAtOrAfter(first); i < _ranges.Length && _ranges[i].From <= last; i++)
         {
-            long overlap = Math.Min(last, _ranges[i].To) - Math.Max(first, _ranges[i].From) + 1;
+            var range = _ranges[i];
+            long start = Math.Max(first, range.From), end = Math.Min(last, range.To);
+            long overlap = end - start + 1;
             if (overlap <= 0) continue;
+            if (next < start && start - 1 > fromExclusive) progressGaps.Add(start - 1);
+            if (range.ProgressHash is null && end > fromExclusive) progressGaps.Add(end);
+            next = end == long.MaxValue ? end : end + 1;
             _missing[i] += overlap;
-            _expiredInWindow |= Math.Min(last, _ranges[i].To) > fromExclusive;
+            _expiredInWindow |= end > fromExclusive;
             covered += overlap;
         }
+        if (covered != last - first + 1 && next <= last && last > fromExclusive) progressGaps.Add(last);
         return covered == last - first + 1;
     }
 
     /// <summary>A historical closing cut can split a batch. The same database view still contains the rest
     /// of that batch, so validate its full count while reporting coverage only for gaps inside the cut.</summary>
-    internal void Verify(SqliteConnection db, SqliteTransaction tx, long through, List<EconomyIssue> issues)
+    internal void Verify(SqliteConnection db, SqliteTransaction tx, long fromExclusive, long through,
+        List<EconomyIssue> issues, List<RetentionProgress> progress)
     {
         for (int i = 0; i < _ranges.Length && _ranges[i].From <= through; i++)
         {
-            var (from, to, expired) = _ranges[i];
+            var (from, to, expired, progressHash) = _ranges[i];
             long missing = _missing[i];
             if (to > through)
             {
@@ -79,10 +90,30 @@ internal sealed class EconomyExpiryRanges
                 missing += to - through - (long)tail.ExecuteScalar()!;
             }
             if (missing != expired) InvalidRange(from, issues);
+            if (progressHash is not null)
+                VerifyProgress(db, tx, _ranges[i], fromExclusive, through, issues, progress);
         }
         if (_expiredInWindow)
             issues.Add(new(EconomyIssueKind.Coverage, "ledger/expired",
                 "Requested range includes single-use receipts deleted after their retention window."));
+    }
+
+    private static void VerifyProgress(SqliteConnection db, SqliteTransaction tx, Range range, long fromExclusive, long through,
+        List<EconomyIssue> issues, List<RetentionProgress> progress)
+    {
+        try
+        {
+            if (range.Expired != range.To - range.From + 1 || !RetentionIntegrity.IsHash(range.ProgressHash))
+                throw new InvalidDataException();
+            var (hash, witnesses) = RetentionProgress.ReadRange(db, tx, range.From, range.To);
+            if (hash != range.ProgressHash || witnesses.Count != range.Expired) throw new InvalidDataException();
+            progress.AddRange(witnesses.Where(w => w.Sequence > fromExclusive && w.Sequence <= through));
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or SqliteException)
+        {
+            issues.Add(new(EconomyIssueKind.Corruption, "progress/expiry/" + range.From,
+                "Expiry range differs from its sealed progression witnesses."));
+        }
     }
 
     private static void InvalidRange(long from, List<EconomyIssue> issues) =>

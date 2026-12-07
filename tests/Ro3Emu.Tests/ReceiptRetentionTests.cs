@@ -138,7 +138,7 @@ public sealed class ReceiptRetentionTests : IDisposable
     }
 
     [Fact]
-    public async Task DefaultCompactionLimitsExpCoverageAtTheSameCommittedCuts()
+    public async Task DefaultCompactionKeepsExpEndpointsAtTheSameCommittedCuts()
     {
         var opening = Cut();
         string old = Commit(10);
@@ -160,14 +160,15 @@ public sealed class ReceiptRetentionTests : IDisposable
         Assert.Equal(before.Legs, compacted.Legs);
         Assert.True(Assert.Single(compacted.Receipts, r => r.OperationId == old).PayloadCompacted);
         Assert.DoesNotContain(check.Issues, issue => issue.Kind == EconomyIssueKind.Corruption);
-        Assert.Contains(check.Issues, issue => issue.Kind == EconomyIssueKind.Coverage && issue.Key == "progress/" + old);
+        Assert.Contains(check.Issues, issue => issue.Kind == EconomyIssueKind.Coverage && issue.Key == "ledger/compacted");
+        Assert.DoesNotContain(check.Issues, issue => issue.Key.StartsWith("progress/", StringComparison.Ordinal));
         Assert.Equal(EconomyVerdict.NotMeasured, check.Verdict);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MixedProgressResumesAtTheNextRetainedReward(bool legacyCuts)
+    public async Task MixedProgressVerificationUsesWholeAndCompactedRewards(bool legacyCuts)
     {
         var opening = ReadCut();
         string first = Commit(10);
@@ -188,7 +189,7 @@ public sealed class ReceiptRetentionTests : IDisposable
         Assert.Equal(last, lastReceipt.OperationId);
         var evidence = lastReceipt.RewardEvidence!;
         AssertProgressFailure(lastReceipt with { RewardEvidence = null }, "lacks resolved EXP");
-        AssertProgressFailure(lastReceipt with { RewardEvidence = evidence with { ResolvedBaseExp = 11 } }, "cannot explain");
+        AssertProgressFailure(lastReceipt with { RewardEvidence = evidence with { ResolvedBaseExp = 11 } }, "does not explain");
         AssertProgressFailure(lastReceipt with { RewardEvidence = evidence with { BeforeBaseExp = 31, AfterBaseExp = 41 } }, "before-state");
         var changedProgress = new Dictionary<long, EconomyProgress>(closing.Progress)
         { [_role] = closing.Progress[_role] with { BaseExp = 41 } };
@@ -202,7 +203,8 @@ public sealed class ReceiptRetentionTests : IDisposable
             var window = Window(opening, end);
             var result = EconomyExactnessChecker.Check(opening, end, window);
             Assert.DoesNotContain(result.Issues, i => i.Kind == EconomyIssueKind.Corruption);
-            Assert.Contains(result.Issues, i => i.Kind == EconomyIssueKind.Coverage && i.Key == "progress/" + old);
+            Assert.Contains(result.Issues, i => i.Kind == EconomyIssueKind.Coverage && i.Key == "ledger/compacted");
+            Assert.DoesNotContain(result.Issues, i => i.Key.StartsWith("progress/", StringComparison.Ordinal));
             return window;
         }
 
@@ -676,7 +678,7 @@ public sealed class ReceiptRetentionTests : IDisposable
             "economy_meta", "operation_receipt", "operation_source", "economy_entry",
             "economy_daily_aggregate", "mail_delivery_replay",
             // One row per expiry batch (ReceiptExpiryPlan): kept, a few rows a day, so the audit can account for deleted kills
-            "economy_expiry", "economy_owner_daily_aggregate",
+            "economy_expiry", "economy_owner_daily_aggregate", "economy_progress_witness",
             // One row per activated CRF quest ID, kept after retirement to prevent incompatible reuse.
             "crf_quest_definition",
             // Per-role and per-entity gameplay state

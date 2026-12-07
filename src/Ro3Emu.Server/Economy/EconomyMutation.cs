@@ -165,6 +165,12 @@ public sealed class EconomyMutation
 
     public static void ValidateRewardEvidence(EconomyRewardEvidence e, IReadOnlyList<EconomyQuantity> finalGoods)
     {
+        ValidateExpTransition(e);
+        ValidateRewardConversion(e, finalGoods);
+    }
+
+    internal static void ValidateExpTransition(EconomyRewardEvidence e)
+    {
         var baseCosts = e.BaseLevelCosts ?? [];
         var jobCosts = e.JobLevelCosts ?? [];
         if (e.BeforeBaseLevel <= 0 || e.BeforeJobLevel <= 0 || e.AfterBaseLevel < e.BeforeBaseLevel ||
@@ -180,6 +186,10 @@ public sealed class EconomyMutation
             (System.Numerics.BigInteger)e.BeforeJobExp + e.ResolvedJobExp -
                 jobCosts.Aggregate(System.Numerics.BigInteger.Zero, (sum, x) => sum + x) - e.JobCapDiscard != e.AfterJobExp)
             throw new ArgumentException("Resolved EXP does not explain committed level and remainder transitions.");
+    }
+
+    private static void ValidateRewardConversion(EconomyRewardEvidence e, IReadOnlyList<EconomyQuantity> finalGoods)
+    {
         var original = e.OriginalGoods ?? [];
         var inputs = e.ConvertedInputs ?? [];
         var outputs = e.ConvertedOutputs ?? [];

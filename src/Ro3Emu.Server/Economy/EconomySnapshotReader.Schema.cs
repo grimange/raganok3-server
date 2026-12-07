@@ -23,16 +23,17 @@ public static partial class EconomySnapshotReader
         ["owner_revision"] = "kind id part revision",
         ["owner_operation_receipt"] = "operation_id family result",
         ["economy_meta"] = "singleton realm_id next_sequence retained_floor compacted_seq compacted_full_seq pruned_entry_seq compacted_mail_seq expired_seq",
-        ["economy_expiry"] = "from_seq to_seq expired",
+        ["economy_expiry"] = "from_seq to_seq expired progress_hash",
+        ["economy_progress_witness"] = "commit_seq evidence",
         ["operation_receipt"] = "operation_id realm_id commit_seq actor_account actor_role command_kind request_fingerprint "
             + "intent_hash intent_payload source_key recorded_utc_ms effective_utc_ms outcome child_receipts before_revisions "
-            + "after_revisions leg_count pruned_leg_count retained_legs_hash retained_receipt_hash",
+            + "after_revisions leg_count pruned_leg_count retained_legs_hash retained_receipt_hash progress_hash",
         ["operation_source"] = "realm_id source_key operation_id",
         ["economy_entry"] = "entry_id commit_seq operation_id leg_no recorded_utc_ms effective_utc_ms owner_kind owner_id "
             + "compartment_kind compartment_key instance_key asset_kind asset_id asset_epoch delta reason_code leg_kind edge_no "
             + "counterparty_owner_kind counterparty_owner_id counterparty_compartment_kind counterparty_compartment_key "
             + "counterparty_instance_key before_fingerprint after_fingerprint source_key",
-        ["economy_daily_aggregate"] = "day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta",
+        ["economy_daily_aggregate"] = "day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta owner_projection_complete",
         ["economy_owner_daily_aggregate"] = "owner_kind owner_id day_utc asset_kind asset_id reason_code leg_kind entry_count net_delta abs_delta",
         ["mail_delivery_replay"] = "realm_id source_key operation_id role_id delivery_key semantic_hash letter_id",
         ["dungeon_reward_obligation"] = "source_key role_id room_id activated completed state",

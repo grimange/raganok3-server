@@ -26,7 +26,24 @@ internal static partial class DatabaseMigrations
         new(10, "crf_quest_definition", ApplyCrfQuestDefinitions),
         new(11, "economy_leg_retention", ApplyEconomyLegRetention),
         new(12, "retention_integrity", ApplyRetentionIntegrity),
+        new(13, "retention_cross_operation", ApplyRetentionCrossOperation),
     ];
+
+    private static void ApplyRetentionCrossOperation(SqliteConnection db, SqliteTransaction tx)
+    {
+        SchemaSql.AddColumn(db, tx, "operation_receipt", "progress_hash", "TEXT");
+        SchemaSql.AddColumn(db, tx, "economy_expiry", "progress_hash", "TEXT");
+        SchemaSql.AddColumn(db, tx, "economy_daily_aggregate", "owner_projection_complete",
+            "INTEGER NOT NULL DEFAULT 0 CHECK(owner_projection_complete IN (0,1))");
+        SchemaSql.Execute(db, tx, """
+            CREATE TABLE IF NOT EXISTS economy_progress_witness (
+                commit_seq INTEGER PRIMARY KEY,
+                evidence BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS economy_owner_daily_bucket
+                ON economy_owner_daily_aggregate(day_utc, asset_kind, asset_id, reason_code, leg_kind);
+            """);
+    }
 
     private static void ApplyRetentionIntegrity(SqliteConnection db, SqliteTransaction tx)
     {

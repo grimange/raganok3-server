@@ -147,19 +147,19 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
         var hash = attest.Parameters.Add("$hash", SqliteType.Text);
         using var delete = DbSql.Command(db, tx, "DELETE FROM economy_entry WHERE operation_id=$op");
         var deleteOp = delete.Parameters.Add("$op", SqliteType.Text);
+        var rollup = new EconomyRetentionRollup.PruningBatch(db, tx);
         int count = 0;
         foreach (string operation in due)
         {
             var inspection = EconomyLedgerReader.InspectOperation(db, tx, catalog, operation);
-            if (!inspection.CanPrune || inspection.Receipt is not { } receipt || !EconomyRetentionRollup.CanAdd(db, tx, operation))
+            if (!inspection.CanPrune || inspection.Receipt is not { } receipt || !rollup.TryAdd(operation))
                 continue;
             op.Value = deleteOp.Value = operation;
             hash.Value = receipt.LegsHash ?? RetentionIntegrity.HashLegs(db, tx, operation);
             attest.ExecuteNonQuery();
-            EconomyRetentionRollup.Add(db, tx, operation);
             if (delete.ExecuteNonQuery() != receipt.LegCount)
                 throw new InvalidDataException("Ledger pruning removed a different number of rows than it attested.");
-            RetentionIntegrity.SealReceipt(db, tx, operation);
+            RetentionIntegrity.SealReceipt(db, tx, operation, receipt.ProgressHash);
             count += receipt.LegCount;
         }
         return count;

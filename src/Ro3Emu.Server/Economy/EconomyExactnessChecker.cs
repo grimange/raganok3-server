@@ -112,9 +112,31 @@ public static class EconomyExactnessChecker
     private static void ValidateRewardProgress(EconomySnapshot opening, EconomySnapshot closing,
         EconomyLedgerWindow ledger, List<EconomyIssue> issues)
     {
-        var roles = ledger.Receipts.OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).GroupBy(x => x.ActorRoleId);
-        foreach (var receipts in roles.Where(g => g.Any(r => EconomyMutation.IsRewardCommand(r.CommandKind))))
-            ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ReceiptGapEnds, issues);
+        var expired = ledger.ExpiredProgress.Select(p => new EconomyReceipt(p.Sequence, p.Operation, 0)
+        {
+            ActorRoleId = p.Role, CommandKind = p.Kind, PayloadCompacted = true, RetainedProgress = p
+        });
+        var roles = ledger.Receipts.Concat(expired).OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).GroupBy(x => x.ActorRoleId);
+        foreach (var receipts in roles.Where(g => g.Key > 0))
+        {
+            if (receipts.Any(r => EconomyMutation.IsRewardCommand(r.CommandKind)))
+                ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ProgressGapEnds ?? ledger.ReceiptGapEnds, issues);
+            else
+                ValidateRevisionFloor(receipts, opening.ProgressRevisions.GetValueOrDefault(receipts.Key), issues);
+        }
+    }
+
+    private static void ValidateRevisionFloor(IEnumerable<EconomyReceipt> receipts, long floor, List<EconomyIssue> issues)
+    {
+        foreach (var receipt in receipts)
+        {
+            long? before = receipt.RetainedProgress?.BeforeRevision ?? receipt.BeforeProgressRevision;
+            long? after = receipt.RetainedProgress?.AfterRevision ?? receipt.AfterProgressRevision;
+            if (before is not long start || after is not long end) continue;
+            if (start < floor || end < start)
+                issues.Add(new(EconomyIssueKind.Corruption, "progress/" + receipt.OperationId, "Role progress revision moved backwards."));
+            floor = Math.Max(floor, end);
+        }
     }
 
     private static void ValidateRoleProgress(long role, IEnumerable<EconomyReceipt> receipts, EconomySnapshot opening,
@@ -126,6 +148,7 @@ public static class EconomyExactnessChecker
         bool hasOpeningRevision = opening.ProgressRevisions.TryGetValue(role, out long revision);
         bool hasClosingRevision = closing.ProgressRevisions.TryGetValue(role, out long closingRevision);
         bool revisionAware = opening.ProgressRevisions.Count != 0 || closing.ProgressRevisions.Count != 0;
+        if (!revisionAware) ValidateRevisionFloor(receipts, revision, issues);
         if (revisionAware && !(hasOpeningRevision && hasClosingRevision))
             issues.Add(new(EconomyIssueKind.Coverage, roleKey, "A cut lacks the role progress revision."));
         bool revisionContinuous = hasOpeningRevision;
@@ -143,7 +166,8 @@ public static class EconomyExactnessChecker
 
             string key = "progress/" + receipt.OperationId;
             bool reward = EconomyMutation.IsRewardCommand(receipt.CommandKind);
-            if (receipt.PayloadCompacted)
+            var retained = receipt.RetainedProgress;
+            if (receipt.PayloadCompacted && retained is null)
             {
                 issues.Add(new(EconomyIssueKind.Coverage, key, reward
                     ? "Receipt compaction removed resolved EXP evidence."
@@ -152,9 +176,12 @@ public static class EconomyExactnessChecker
                 revisionContinuous = false;
                 continue;
             }
-            if (revisionAware && !ValidateProgressRevisions(receipt, reward, key, ref revision, ref revisionContinuous, issues))
+            if (revisionAware && !ValidateProgressRevisions(retained?.BeforeRevision ?? receipt.BeforeProgressRevision,
+                retained?.AfterRevision ?? receipt.AfterProgressRevision, reward, key, ref revision, ref revisionContinuous, issues))
                 known = null;
-            if (reward) known = ReadRewardTransition(receipt.RewardEvidence, known, key, issues);
+            if (reward) known = retained is not null
+                ? ApplyRewardEndpoints(retained.Before, retained.After, known, key, issues)
+                : ReadRewardTransition(receipt.RewardEvidence, known, key, issues);
         }
         if (nextGap < receiptGapEnds.Count)
         {
@@ -173,10 +200,10 @@ public static class EconomyExactnessChecker
             issues.Add(new(EconomyIssueKind.Corruption, roleKey, "Closing progression differs from committed reward receipts."));
     }
 
-    private static bool ValidateProgressRevisions(EconomyReceipt receipt, bool reward, string key, ref long revision,
+    private static bool ValidateProgressRevisions(long? beforeRevision, long? afterRevision, bool reward, string key, ref long revision,
         ref bool continuous, List<EconomyIssue> issues)
     {
-        if (receipt.BeforeProgressRevision is not long before || receipt.AfterProgressRevision is not long after)
+        if (beforeRevision is not long before || afterRevision is not long after)
         {
             issues.Add(new(EconomyIssueKind.Coverage, key, "Receipt lacks role progress revision evidence."));
             continuous = false;
@@ -206,32 +233,24 @@ public static class EconomyExactnessChecker
             issues.Add(new(EconomyIssueKind.Corruption, key, "Reward receipt lacks resolved EXP evidence."));
             return null;
         }
-        try { ValidateExpTransition(evidence); }
+        try { EconomyMutation.ValidateExpTransition(evidence); }
         catch (ArgumentException error)
         {
             issues.Add(new(EconomyIssueKind.Corruption, key, error.Message));
             return null;
         }
-        if (known is not null && known != new EconomyProgress(evidence.BeforeBaseLevel, evidence.BeforeBaseExp,
-                evidence.BeforeJobLevel, evidence.BeforeJobExp))
-            issues.Add(new(EconomyIssueKind.Corruption, key, "Reward EXP before-state breaks the committed progression chain."));
-        return new(evidence.AfterBaseLevel, evidence.AfterBaseExp, evidence.AfterJobLevel, evidence.AfterJobExp);
+        return ApplyRewardEndpoints(
+            new(evidence.BeforeBaseLevel, evidence.BeforeBaseExp, evidence.BeforeJobLevel, evidence.BeforeJobExp),
+            new(evidence.AfterBaseLevel, evidence.AfterBaseExp, evidence.AfterJobLevel, evidence.AfterJobExp),
+            known, key, issues);
     }
 
-    private static void ValidateExpTransition(EconomyRewardEvidence e)
+    private static EconomyProgress? ApplyRewardEndpoints(EconomyProgress? before, EconomyProgress? after,
+        EconomyProgress? known, string key, List<EconomyIssue> issues)
     {
-        var baseCosts = e.BaseLevelCosts ?? [];
-        var jobCosts = e.JobLevelCosts ?? [];
-        if (e.BeforeBaseLevel <= 0 || e.BeforeJobLevel <= 0 || e.AfterBaseLevel < e.BeforeBaseLevel ||
-            e.AfterJobLevel < e.BeforeJobLevel || e.BeforeBaseExp < 0 || e.BeforeJobExp < 0 ||
-            e.AfterBaseExp < 0 || e.AfterJobExp < 0 || e.ResolvedBaseExp < 0 || e.ResolvedJobExp < 0 ||
-            e.BaseCapDiscard < 0 || e.JobCapDiscard < 0 ||
-            baseCosts.Count != e.AfterBaseLevel - e.BeforeBaseLevel ||
-            jobCosts.Count != e.AfterJobLevel - e.BeforeJobLevel ||
-            baseCosts.Any(x => x <= 0) || jobCosts.Any(x => x < 0) ||
-            (BigInteger)e.BeforeBaseExp + e.ResolvedBaseExp - baseCosts.Aggregate(BigInteger.Zero, (v, x) => v + x) - e.BaseCapDiscard != e.AfterBaseExp ||
-            (BigInteger)e.BeforeJobExp + e.ResolvedJobExp - jobCosts.Aggregate(BigInteger.Zero, (v, x) => v + x) - e.JobCapDiscard != e.AfterJobExp)
-            throw new ArgumentException("Resolved EXP cannot explain the level transitions and remainders.");
+        if (known is not null && known != before)
+            issues.Add(new(EconomyIssueKind.Corruption, key, "Reward EXP before-state breaks the committed progression chain."));
+        return after;
     }
 
     private static Dictionary<BalanceKey, BigInteger> Balances(EconomySnapshot snapshot, string phase, List<EconomyIssue> issues)

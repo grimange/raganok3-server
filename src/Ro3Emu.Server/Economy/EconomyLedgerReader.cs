@@ -41,6 +41,8 @@ public static partial class EconomyLedgerReader
             CompactedReceipts = pass.CompactedOps.Count,
             PrunedEntrySequence = prunedSeq,
             ReceiptGapEnds = pass.ReceiptGapEnds,
+            ProgressGapEnds = pass.ProgressGapEnds,
+            ExpiredProgress = pass.ExpiredProgress,
             HistoricalStarterGrants = [.. pass.HistoricalStarterGrants.Values]
         };
     }
@@ -83,6 +85,8 @@ public static partial class EconomyLedgerReader
         internal List<EconomyLeg> Legs { get; } = [];
         internal HashSet<string> CompactedOps { get; } = new(StringComparer.Ordinal);
         internal List<long> ReceiptGapEnds { get; } = [];
+        internal List<long> ProgressGapEnds { get; } = [];
+        internal List<RetentionProgress> ExpiredProgress { get; } = [];
 
         internal Dictionary<(EconomyAsset, EconomyLocation), EconomyStarterAppraisal> HistoricalStarterGrants { get; } = [];
         private readonly Dictionary<string, long[]> _originalStarterKits = new(StringComparer.Ordinal);
@@ -123,6 +127,7 @@ public static partial class EconomyLedgerReader
                 CheckWatermarkBounds();
                 _expiry = EconomyExpiryRanges.Load(db, tx, watermark, issues);
                 ReadReceipts();
+                VerifyProgressWitnesses();
                 EconomyRetentionRollup.ReadAggregates(db, tx, issues);
                 VerifySources();
                 VerifyMailProjections();
@@ -170,7 +175,7 @@ public static partial class EconomyLedgerReader
             if (expectedSequence <= throughInclusive && !CreditExpiredGap(expectedSequence, throughInclusive))
                 issues.Add(new(EconomyIssueKind.Corruption, "ledger/sequence/" + expectedSequence,
                     "Committed receipt history ends before the requested cut."));
-            _expiry?.Verify(db, tx, throughInclusive, issues);
+            _expiry?.Verify(db, tx, fromExclusive, throughInclusive, issues, ExpiredProgress);
             if (_prunedInWindow)
                 issues.Add(new(EconomyIssueKind.Coverage, "ledger/pruned", "The range includes operations with ledger legs rolled into daily aggregates."));
             if (_legacyUnavailableInWindow)
@@ -182,6 +187,8 @@ public static partial class EconomyLedgerReader
         {
             bool hasIntegrity = operation is not null || EconomySchema.Has(db, tx, "operation_receipt", "retained_legs_hash");
             bool hasAttestation = operation is not null || EconomySchema.Has(db, tx, "operation_receipt", "pruned_leg_count");
+            string progress = operation is not null || EconomySchema.Has(db, tx, "operation_receipt", "progress_hash")
+                ? "r.progress_hash" : "NULL";
             // A read-only pre-migration database has the same uncertainty as a migrated legacy receipt.
             string attestation = hasAttestation ? "r.pruned_leg_count" :
                 "CASE WHEN r.commit_seq<=$pruned AND r.leg_count>0 AND COUNT(e.entry_id)=0 THEN 0 END";
@@ -194,7 +201,7 @@ public static partial class EconomyLedgerReader
                     r.command_kind,r.request_fingerprint,r.intent_hash,r.outcome,r.child_receipts,r.before_revisions,
                     r.after_revisions,r.effective_utc_ms,r.intent_payload,
                     {attestation},COUNT(e.entry_id),MIN(e.leg_no),MAX(e.leg_no),
-                    r.recorded_utc_ms,{integrity},{receiptIntegrity}
+                    r.recorded_utc_ms,{integrity},{receiptIntegrity},{progress}
                 FROM operation_receipt r LEFT JOIN economy_entry e ON e.operation_id=r.operation_id
                 WHERE {filter} GROUP BY r.commit_seq ORDER BY r.commit_seq
                 """);
@@ -207,7 +214,7 @@ public static partial class EconomyLedgerReader
 
         private bool CreditExpiredGap(long first, long last)
         {
-            bool credited = _expiry?.Credit(first, last, fromExclusive) == true;
+            bool credited = _expiry?.Credit(first, last, fromExclusive, ProgressGapEnds) == true;
             if (last > fromExclusive) ReceiptGapEnds.Add(last);
             return credited;
         }
@@ -244,13 +251,18 @@ public static partial class EconomyLedgerReader
                     evidence is EconomyLegEvidence.Available or EconomyLegEvidence.Invalid);
             string? legsHash = row.IsDBNull(21) ? null : row.GetString(21);
             string? receiptHash = row.IsDBNull(22) ? null : row.GetString(22);
-            var integrity = new RetentionIntegrity.Receipt(op, commandKind, storedRealm, source, seq, count, compacted, evidence, legsHash, receiptHash);
+            var integrity = new RetentionIntegrity.Receipt(op, commandKind, storedRealm, source, seq, count, compacted, evidence, legsHash, receiptHash)
+            {
+                ProgressHash = row.IsDBNull(23) ? null : row.GetString(23),
+                Progress = RetentionProgress.Capture(seq, op, row.GetInt64(6), commandKind,
+                    beforeProgressRevision, afterProgressRevision, rewardEvidence)
+            };
             ValidateRetainedEvidence(integrity, row, scoped);
             if (seq > fromExclusive) Receipts.Add(new EconomyReceipt(seq, op, count, [source])
             {
                 ActorRoleId = row.GetInt64(6), CommandKind = commandKind, PayloadCompacted = compacted, RewardEvidence = rewardEvidence,
                 BeforeProgressRevision = beforeProgressRevision, AfterProgressRevision = afterProgressRevision,
-                LedgerLegEvidence = evidence
+                LedgerLegEvidence = evidence, RetainedProgress = compacted && integrity.ProgressHash is not null ? integrity.Progress : null
             });
             return integrity;
         }

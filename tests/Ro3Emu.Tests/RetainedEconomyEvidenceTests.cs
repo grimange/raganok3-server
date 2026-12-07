@@ -9,7 +9,7 @@ using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Tests;
 
-public sealed class RetainedEconomyEvidenceTests : IDisposable
+public sealed partial class RetainedEconomyEvidenceTests : IDisposable
 {
     private const string Account = "retained-evidence";
     private const int ItemEntry = 1000000;
@@ -132,6 +132,7 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
         string old = await Commit("reward", _now.AddDays(-4), expirable: true);
         var closing = Cut();
         Assert.Equal(1, await Retention().CompactAsync());
+        RemoveV13Evidence();
         Sql("""
             ALTER TABLE operation_receipt DROP COLUMN retained_receipt_hash;
             ALTER TABLE operation_receipt DROP COLUMN retained_legs_hash;
@@ -218,6 +219,7 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
         var closing = Cut();
         var retention = Retention();
         Assert.Equal(1, await retention.CompactAsync());
+        RemoveV13Evidence();
         Sql("""
             ALTER TABLE operation_receipt DROP COLUMN retained_receipt_hash;
             ALTER TABLE operation_receipt DROP COLUMN retained_legs_hash;

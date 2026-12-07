@@ -114,6 +114,7 @@ public sealed record EconomyReceipt(long CommitSequence, string OperationId, int
     public EconomyRewardEvidence? RewardEvidence { get; init; }
     public long? BeforeProgressRevision { get; init; }
     public long? AfterProgressRevision { get; init; }
+    internal RetentionProgress? RetainedProgress { get; init; }
 }
 public sealed record EconomySourceClaim(string SourceKey, string OperationId);
 
@@ -141,6 +142,8 @@ public sealed record EconomyLedgerWindow(string RealmId, string CatalogVersion, 
     public long PrunedEntrySequence { get; init; }
 
     internal IReadOnlyList<long> ReceiptGapEnds { get; init; } = [];
+    internal IReadOnlyList<long>? ProgressGapEnds { get; init; }
+    internal IReadOnlyList<RetentionProgress> ExpiredProgress { get; init; } = [];
     internal IReadOnlyList<EconomyStarterAppraisal> HistoricalStarterGrants { get; init; } = [];
 }
 

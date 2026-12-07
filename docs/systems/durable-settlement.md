@@ -72,10 +72,10 @@ conflict.
   (issue #473). The ledger reader exposes the stored marker on each receipt in the window as `PayloadCompacted`
   and counts compacted receipts read in `CompactedReceipts`. It still checks sequence, leg counts and numbering,
   source linkage, legal reasons and locations, and transfer pairs for the rows that remain. The checker reports
-  `ledger/compacted` for intent-dependent checks in the cut. A compacted reward's unavailable EXP evidence is
-  a coverage limitation. Missing or invalid EXP on a receipt with its payload still present is corruption.
-  Progression checks resume from the next retained reward's validated after-state. They still check later receipts,
-  the closing progression when it has an anchor, and any backwards revisions relative to a retained witness.
+  `ledger/compacted` for intent-dependent checks in the cut. New compactions keep the verified progression revisions
+  and resolved EXP endpoints. If historical compaction removed those endpoints, progression checks resume from
+  the next verified reward's after-state. They still check for backwards revisions across historical gaps and
+  compare the closing progression when an anchor survives.
   Mail waits for its own cutoff. Escrow receipts keep their typed child results. Each run starts from
   `economy_meta.compacted_seq` and stops at the first receipt that is due in a future run. The earlier backfill cursor
   `compacted_full_seq` advances without removing historical child or owner acknowledgements.
@@ -109,8 +109,8 @@ conflict.
   Kills a dungeon reward obligation names (`KillSourceKey`) stay. Each consecutive run of deleted receipts writes
   `economy_expiry(from_seq, to_seq, expired)`. The reader also supports historical counted batches that contain kept
   receipts. It verifies the full count of a batch even when a historical closing cut splits it, and reports
-  `ledger/expired` only for a cut containing an actual gap. An expired receipt can leave both asset and progression
-  evidence unavailable until the next retained segment. The walk starts from `economy_meta.expired_seq`.
+  `ledger/expired` only for a cut containing an actual gap. The asset evidence gap remains after expiry. Progression
+  remains checkable where an expiry run preserves its witnesses. The walk starts from `economy_meta.expired_seq`.
 - New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
   `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).
 
@@ -123,19 +123,26 @@ passed over by maintenance with its evidence intact. The cursor tracks attempted
 
 Before compaction removes a verified intent, it records a SHA-256 fingerprint of the ordered ledger legs and seals the
 retained receipt. The seal binds the original intent hash, receipt and source identities, timestamps, retained typed
-results, pruning state and the mail projection. With pruning first, pruning records the ledger fingerprint and seals
+results, pruning state, mail projection and, for new compactions, the progression witness hash. The witness records
+the original sequence, operation, actor, command kind, verified progression revisions where available and both
+resolved EXP endpoints for rewards. With pruning first, pruning records the ledger fingerprint and seals
 the intact intent and outcome. With compaction first, pruning checks the stored fingerprint against the remaining
 rows and renews the receipt seal when it records the pruning attestation. The attestation, both rollups, deletion and
 cursor update commit atomically. Expiry verifies the surviving seal before removing the eligible receipt and source.
-A missing or contradictory proof on a receipt that required it is corruption.
+It commits an ordered digest of the witness hashes with the exact expiry range. A cut that splits a range still
+checks the whole digest and consumes only the witnesses within the cut. The witness carries progression evidence
+for reconciliation and confers no replay authority. Missing or contradictory required evidence is corruption.
 
 Migration v12 marks already compacted or attested rows as historical. It preserves source claims, payloads, typed
 outcomes, projections and rollups as stored. Historical compacted receipts cannot authorize fresh pruning or expiry
 when their earlier semantics cannot be verified. Historical keyed mail projections without enough original evidence
-keep their source claims and fail closed on retries. The checker can still report contradictions in historical projections,
-retained ledger rows and impossible aggregate buckets. Aggregate buckets have no per-operation attribution, and otherwise
-plausible historical aggregates cannot establish a settled interval. The realm-wide verdict stays `NotMeasured` while
-evidence or family coverage remains incomplete. A detectable contradiction produces `Fail`.
+keep their source claims and fail closed on retries. Migration v13 preserves existing seals and records no new evidence
+for previously compacted or expired receipts. New global daily buckets require owner totals to match count, net and
+absolute delta exactly. Historical buckets can carry a feasible unattributed residual, which audit reports as coverage.
+An impossible residual or owner totals without a global bucket produces `Fail`. Pruning and reconciliation share this
+check. A pruning batch checks each touched bucket once, using its indexed owner rows, and leaves contradictory buckets
+and the operations that would add to them intact. The realm-wide verdict stays `NotMeasured` while evidence or family
+coverage remains incomplete. Concrete contradictions take precedence and produce `Fail`.
 
 Reproduce the desktop retention cases with the synthetic fixtures.
 

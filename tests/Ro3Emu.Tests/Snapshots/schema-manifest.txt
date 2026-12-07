@@ -1,4 +1,4 @@
-user_version=12
+user_version=13
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -131,6 +131,7 @@ table economy_daily_aggregate
   col entry_count INTEGER nn=1 pk=0 def=
   col leg_kind INTEGER nn=1 pk=5 def=
   col net_delta INTEGER nn=1 pk=0 def=
+  col owner_projection_complete INTEGER nn=1 pk=0 def=0
   col reason_code INTEGER nn=1 pk=4 def=
 table economy_entry
   col after_fingerprint TEXT nn=0 pk=0 def=
@@ -162,6 +163,7 @@ table economy_entry
 table economy_expiry
   col expired INTEGER nn=1 pk=0 def=
   col from_seq INTEGER nn=0 pk=1 def=
+  col progress_hash TEXT nn=0 pk=0 def=
   col to_seq INTEGER nn=1 pk=0 def=
 table economy_meta
   col compacted_full_seq INTEGER nn=1 pk=0 def=0
@@ -184,6 +186,9 @@ table economy_owner_daily_aggregate
   col owner_id TEXT nn=1 pk=2 def=
   col owner_kind INTEGER nn=1 pk=1 def=
   col reason_code INTEGER nn=1 pk=6 def=
+table economy_progress_witness
+  col commit_seq INTEGER nn=0 pk=1 def=
+  col evidence BLOB nn=1 pk=0 def=
 table feedback_note
   col author TEXT nn=1 pk=0 def=
   col id INTEGER nn=0 pk=1 def=
@@ -358,6 +363,7 @@ table operation_receipt
   col leg_count INTEGER nn=1 pk=0 def=
   col operation_id TEXT nn=0 pk=1 def=
   col outcome BLOB nn=1 pk=0 def=
+  col progress_hash TEXT nn=0 pk=0 def=
   col pruned_leg_count INTEGER nn=0 pk=0 def=
   col realm_id TEXT nn=1 pk=0 def=
   col recorded_utc_ms INTEGER nn=1 pk=0 def=
@@ -565,6 +571,7 @@ index dungeon_obligation_pending_room on dungeon_reward_obligation: CREATE INDEX
 index economy_entry_cut on economy_entry: CREATE INDEX economy_entry_cut ON economy_entry(commit_seq,entry_id)
 index economy_entry_recorded on economy_entry: CREATE INDEX economy_entry_recorded ON economy_entry(recorded_utc_ms)
 index economy_entry_role_sources on economy_entry: CREATE INDEX economy_entry_role_sources ON economy_entry(recorded_utc_ms, owner_id, asset_kind, asset_id, delta) WHERE owner_kind=1 AND leg_kind=1 AND delta>0
+index economy_owner_daily_bucket on economy_owner_daily_aggregate: CREATE INDEX economy_owner_daily_bucket ON economy_owner_daily_aggregate(day_utc, asset_kind, asset_id, reason_code, leg_kind)
 index economy_owner_daily_day_gains on economy_owner_daily_aggregate: CREATE INDEX economy_owner_daily_day_gains ON economy_owner_daily_aggregate(day_utc, asset_kind, asset_id, owner_id, net_delta, abs_delta) WHERE owner_kind=1 AND leg_kind=1
 index feedback_note_report on feedback_note: CREATE INDEX feedback_note_report ON feedback_note(report_id, id)
 index gift_code_redemption_code on gift_code_redemption: CREATE INDEX gift_code_redemption_code ON gift_code_redemption(code,account)

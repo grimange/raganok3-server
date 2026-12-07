@@ -118,6 +118,7 @@ public sealed class MailRetentionIntegrityTests : MailTestsHost
 
     [Theory]
     [InlineData("DELETE FROM operation_source")]
+    [InlineData("DELETE FROM economy_progress_witness")]
     [InlineData("DELETE FROM economy_entry; DELETE FROM operation_source; DELETE FROM operation_receipt")]
     [InlineData("UPDATE operation_receipt SET retained_receipt_hash=NULL,retained_legs_hash=NULL")]
     public async Task CompactedDeliveryWithMissingSourceOrProofNeverMintsAnotherLetter(string damage)
@@ -134,7 +135,10 @@ public sealed class MailRetentionIntegrityTests : MailTestsHost
     {
         await BeginDelivery();
         await Advance(2);
-        Assert.Equal(1, Sql("UPDATE operation_receipt SET retained_receipt_hash='legacy',retained_legs_hash=NULL"));
+        Sql("""
+            DELETE FROM economy_progress_witness;
+            UPDATE operation_receipt SET retained_receipt_hash='legacy',retained_legs_hash=NULL,progress_hash=NULL;
+            """);
         await Advance(1);
         Assert.Equal(0, Retention.LastLedgerEntriesPruned);
         Assert.Single(Ledger().Legs);

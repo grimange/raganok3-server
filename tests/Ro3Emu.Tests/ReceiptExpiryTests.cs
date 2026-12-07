@@ -199,7 +199,8 @@ public sealed class ReceiptExpiryTests : IDisposable
         Assert.Equal(2, Count("SELECT COUNT(*) FROM economy_expiry"));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM economy_expiry WHERE from_seq<>to_seq OR expired<>1"));
         // Replace the exact runs with the counted batch an earlier writer would have produced.
-        FixtureSql.Execute(_accounts, "DELETE FROM economy_expiry; INSERT INTO economy_expiry VALUES(1,3,2)");
+        FixtureSql.Execute(_accounts, "DELETE FROM economy_progress_witness WHERE commit_seq IN (1,3); " +
+            "DELETE FROM economy_expiry; INSERT INTO economy_expiry(from_seq,to_seq,expired) VALUES(1,3,2)");
         var retainedOnly = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", kept - 1, kept);
         Assert.DoesNotContain(retainedOnly.Issues, i => i.Key.StartsWith("ledger/expir", StringComparison.Ordinal));
         Assert.True(retainedOnly.CompleteHistory);

@@ -82,33 +82,39 @@ internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long fu
         var receiptSeq = receipt.Parameters.Add("$seq", SqliteType.Integer);
         int expired = 0;
         long first = 0, last = 0;
+        bool witnessed = false;
         foreach (var (op, seq, key) in due)
         {
             eligibleOp.Value = op;
-            if (eligible.ExecuteScalar() is null || !EconomyLedgerReader.InspectOperation(db, tx, catalog, op).CanExpire) continue;
+            if (eligible.ExecuteScalar() is null) continue;
+            var inspection = EconomyLedgerReader.InspectOperation(db, tx, catalog, op);
+            if (!inspection.CanExpire) continue;
+            bool hasWitness = inspection.Receipt?.ProgressHash is not null;
             (sourceOp.Value, sourceKey.Value) = (op, key);
             source.ExecuteNonQuery();
             (receiptOp.Value, receiptSeq.Value) = (op, seq);
             expired += receipt.ExecuteNonQuery();
-            if (first != 0 && seq != last + 1)
+            if (first != 0 && (seq != last + 1 || witnessed != hasWitness))
             {
-                RecordRun(db, tx, first, last);
+                RecordRun(db, tx, first, last, witnessed);
                 first = 0;
             }
             if (first == 0) first = seq;
             last = seq;
+            witnessed = hasWitness;
         }
-        if (first != 0) RecordRun(db, tx, first, last);
+        if (first != 0) RecordRun(db, tx, first, last, witnessed);
         return expired;
     }
 
-    private static void RecordRun(SqliteConnection db, SqliteTransaction tx, long first, long last)
+    private static void RecordRun(SqliteConnection db, SqliteTransaction tx, long first, long last, bool witnessed)
     {
         using var range = DbSql.Command(db, tx,
-            "INSERT INTO economy_expiry(from_seq,to_seq,expired) VALUES($from,$to,$expired)");
+            "INSERT INTO economy_expiry(from_seq,to_seq,expired,progress_hash) VALUES($from,$to,$expired,$hash)");
         range.Parameters.AddWithValue("$from", first);
         range.Parameters.AddWithValue("$to", last);
         range.Parameters.AddWithValue("$expired", last - first + 1);
+        range.Parameters.AddWithValue("$hash", witnessed ? RetentionProgress.ReadRange(db, tx, first, last).Hash : DBNull.Value);
         range.ExecuteNonQuery();
     }
 }

@@ -24,12 +24,14 @@ public static partial class EconomyLedgerReader
     {
         private readonly Dictionary<string, MailReplayEvidence.Claim> _mailClaims = new(StringComparer.Ordinal);
         private bool? _hasMailProjection;
+        private bool? _hasProgressWitness;
 
         internal RetentionIntegrity.Inspection Inspect(string operation)
         {
             try
             {
                 _hasMailProjection = true; // The writer opens only the migrated schema.
+                _hasProgressWitness = true;
                 using var receipt = ReceiptRows(operation);
                 using var row = receipt.ExecuteReader();
                 if (!row.Read() || row.GetInt64(0) is <= 0 || row.GetInt64(0) > watermark)
@@ -69,6 +71,12 @@ public static partial class EconomyLedgerReader
             try
             {
                 ValidateRetentionHashes(receipt);
+                if (receipt.ProgressHash is not null)
+                {
+                    if (!(_hasProgressWitness ??= EconomySchema.Has(db, tx, "economy_progress_witness")))
+                        throw new InvalidDataException("Retained progression witness table is missing.");
+                    receipt.Progress = RetentionProgress.ReadReceipt(db, tx, receipt);
+                }
                 if ((scoped || receipt.Kind.StartsWith("mail/", StringComparison.Ordinal) ||
                      receipt.Source.StartsWith(MailReplayEvidence.SourcePrefix, StringComparison.Ordinal)) &&
                     ValidateMailAcknowledgement(receipt, row) is { } claim)
@@ -76,6 +84,7 @@ public static partial class EconomyLedgerReader
             }
             catch (Exception error) when (InvalidEvidence(error))
             {
+                if (receipt.Compacted) receipt.Progress = null;
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + receipt.Operation, error.Message));
             }
         }
@@ -94,12 +103,39 @@ public static partial class EconomyLedgerReader
                 throw new InvalidDataException("Retained ledger legs differ from the verified ledger.");
 
             bool transitioned = receipt.Compacted || removedLegs;
+            if (receipt.ProgressHash is not null && (!receipt.Compacted || !RetentionIntegrity.IsHash(receipt.ProgressHash) ||
+                    !RetentionIntegrity.IsHash(receipt.ReceiptHash)))
+                throw new InvalidDataException("Progression witness is not sealed by a compacted receipt.");
             if (receipt.ReceiptHash == RetentionIntegrity.Legacy && transitioned) return;
             if (transitioned
                 ? !RetentionIntegrity.IsHash(receipt.ReceiptHash) || !RetentionIntegrity.IsHash(receipt.LegsHash) ||
-                  RetentionIntegrity.HashReceipt(db, tx, receipt.Operation) != receipt.ReceiptHash
+                  RetentionIntegrity.HashReceipt(db, tx, receipt.Operation, receipt.ProgressHash) != receipt.ReceiptHash
                 : receipt.ReceiptHash is not null)
                 throw new InvalidDataException("Retained receipt differs from the verified completion.");
+        }
+
+        private void VerifyProgressWitnesses()
+        {
+            if (!(_hasProgressWitness ??= EconomySchema.Has(db, tx, "economy_progress_witness"))) return;
+            if (!EconomySchema.Has(db, tx, "operation_receipt", "progress_hash") ||
+                !EconomySchema.Has(db, tx, "economy_expiry", "progress_hash"))
+            {
+                issues.Add(new(EconomyIssueKind.Corruption, "progress/schema", "Progression witness seal schema is incomplete."));
+                return;
+            }
+            using var command = Command(db, tx, """
+                SELECT p.commit_seq FROM economy_progress_witness p
+                LEFT JOIN operation_receipt r ON r.commit_seq=p.commit_seq
+                WHERE p.commit_seq<=$through AND
+                    ((r.commit_seq IS NOT NULL AND r.progress_hash IS NULL) OR
+                     (r.commit_seq IS NULL AND (SELECT progress_hash FROM economy_expiry
+                        WHERE from_seq<=p.commit_seq AND to_seq>=p.commit_seq ORDER BY from_seq DESC LIMIT 1) IS NULL))
+                """);
+            command.Parameters.AddWithValue("$through", throughInclusive);
+            using var row = command.ExecuteReader();
+            while (row.Read())
+                issues.Add(new(EconomyIssueKind.Corruption, "progress/witness/" + row.GetInt64(0),
+                    "Progression witness has no sealed receipt or expiry range."));
         }
 
         private MailReplayEvidence.Claim? ValidateMailAcknowledgement(RetentionIntegrity.Receipt receipt, SqliteDataReader row)
