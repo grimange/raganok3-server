@@ -15,6 +15,8 @@ Operator acceptance of CRF-7 closed Phase 1A at the immutable SCE MVP baseline `
 
 Operator acceptance of CRF-18 closed Phase 1B at `a5da489b805a2031c8f72dff6ffebc995f65fcc5` after independent A1–A6 qualification. CRF-20 tracks the managed authoring and administration workflow in Phase 1C. [SCE Alpha closure and limitations](sce-alpha.md#phase-1b-closure) · [SCE Beta](sce-beta.md)
 
+The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e`. CRF-21 retains the independent SCE v1.0 `QA_PASS` at that same revision, with final operator acceptance pending. The readiness report traces the approved vision to delivered capabilities and records the recommended closure disposition. [SCE v1.0 readiness and completeness](sce-v1-readiness.md)
+
 ## Phase 1 assessment
 
 Use our RO3Emu fork as the runtime for an opt-in desktop RPG sandbox. Keep exported RO3 data as the compatibility catalogue and load original CRF content from validated, versioned JSON packs. Reuse existing gameplay services and give CRF quests independent durable state. An author should be able to change the encounter and its rewards by editing the pack and restarting the desktop host.
