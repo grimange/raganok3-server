@@ -1,0 +1,151 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Ro3Emu.Server.Accounts.Persistence;
+
+namespace Ro3Emu.Server.Economy;
+
+public static partial class EconomyLedgerReader
+{
+    // The writer calls the same validator as the full ledger pass, scoped to one indexed operation.
+    internal static RetentionIntegrity.Inspection InspectOperation(SqliteConnection db, SqliteTransaction tx,
+        EconomyCatalog? catalog, string operation)
+    {
+        using var meta = Command(db, tx, "SELECT realm_id,next_sequence,pruned_entry_seq FROM economy_meta WHERE singleton=1");
+        using var row = meta.ExecuteReader();
+        if (!row.Read()) return new(null, null, "Missing economy metadata.");
+        (string realm, long watermark, long pruned) = (row.GetString(0), row.GetInt64(1), row.GetInt64(2));
+        row.Close();
+        if (pruned < 0 || pruned > watermark) return new(null, null, "Invalid pruning watermark.");
+        return new ReadPass(db, tx, catalog, realm, watermark, pruned, 0, watermark, []).Inspect(operation);
+    }
+
+    private sealed partial class ReadPass
+    {
+        private readonly Dictionary<string, MailReplayEvidence.Claim> _mailClaims = new(StringComparer.Ordinal);
+        private bool? _hasMailProjection;
+
+        internal RetentionIntegrity.Inspection Inspect(string operation)
+        {
+            try
+            {
+                _hasMailProjection = true; // The writer opens only the migrated schema.
+                using var receipt = ReceiptRows(operation);
+                using var row = receipt.ExecuteReader();
+                if (!row.Read() || row.GetInt64(0) is <= 0 || row.GetInt64(0) > watermark)
+                    return new(null, null, "Missing operation receipt or invalid commit sequence.");
+                var retained = ProcessReceiptRow(row, row.GetInt64(0), scoped: true);
+                row.Close();
+                VerifyOperationSource(retained);
+                ReadAndValidateEntries(operation);
+                ValidateEventBeneficiaries();
+                PairTransfers();
+                ReconcileTotals();
+                var mail = RetentionIntegrity.IsHash(retained.ReceiptHash) || !retained.Compacted
+                    ? _mailClaims.GetValueOrDefault(operation) : null;
+                return new(retained, mail, issues.Find(i => i.Kind == EconomyIssueKind.Corruption)?.Detail);
+            }
+            catch (Exception error) when (InvalidEvidence(error))
+            {
+                return new(null, null, error.Message);
+            }
+        }
+
+        private static bool InvalidEvidence(Exception error) => error is InvalidDataException or JsonException or
+            EndOfStreamException or KeyNotFoundException or OverflowException or FormatException or ArgumentException or
+            InvalidOperationException or InvalidCastException or NullReferenceException;
+
+        private void VerifyOperationSource(RetentionIntegrity.Receipt receipt)
+        {
+            using var source = Command(db, tx, "SELECT realm_id,source_key FROM operation_source WHERE operation_id=$op");
+            source.Parameters.AddWithValue("$op", receipt.Operation);
+            using var row = source.ExecuteReader();
+            if (!row.Read() || row.GetString(0) != storedRealm || row.GetString(1) != receipt.Source || row.Read())
+                issues.Add(new(EconomyIssueKind.Corruption, "source/" + receipt.Source, "Receipt does not have one exact source claim."));
+        }
+
+        private void ValidateRetainedEvidence(RetentionIntegrity.Receipt receipt, SqliteDataReader row, bool scoped)
+        {
+            try
+            {
+                ValidateRetentionHashes(receipt);
+                if ((scoped || receipt.Kind.StartsWith("mail/", StringComparison.Ordinal) ||
+                     receipt.Source.StartsWith(MailReplayEvidence.SourcePrefix, StringComparison.Ordinal)) &&
+                    ValidateMailAcknowledgement(receipt, row) is { } claim)
+                    _mailClaims.Add(receipt.Operation, claim);
+            }
+            catch (Exception error) when (InvalidEvidence(error))
+            {
+                issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + receipt.Operation, error.Message));
+            }
+        }
+
+        private void ValidateRetentionHashes(RetentionIntegrity.Receipt receipt)
+        {
+            bool removedLegs = receipt.Evidence is EconomyLegEvidence.Pruned or EconomyLegEvidence.LegacyUnavailable;
+            if (receipt.LegsHash == RetentionIntegrity.Legacy)
+            {
+                if (!removedLegs) throw new InvalidDataException("Legacy pruning marker contradicts the surviving ledger.");
+            }
+            else if (receipt.LegsHash is { } legs
+                ? !RetentionIntegrity.IsHash(legs) || receipt.Evidence is EconomyLegEvidence.Invalid or EconomyLegEvidence.LegacyUnavailable ||
+                  receipt.Evidence == EconomyLegEvidence.Available && RetentionIntegrity.HashLegs(db, tx, receipt.Operation) != legs
+                : removedLegs)
+                throw new InvalidDataException("Retained ledger legs differ from the verified ledger.");
+
+            bool transitioned = receipt.Compacted || removedLegs;
+            if (receipt.ReceiptHash == RetentionIntegrity.Legacy && transitioned) return;
+            if (transitioned
+                ? !RetentionIntegrity.IsHash(receipt.ReceiptHash) || !RetentionIntegrity.IsHash(receipt.LegsHash) ||
+                  RetentionIntegrity.HashReceipt(db, tx, receipt.Operation) != receipt.ReceiptHash
+                : receipt.ReceiptHash is not null)
+                throw new InvalidDataException("Retained receipt differs from the verified completion.");
+        }
+
+        private MailReplayEvidence.Claim? ValidateMailAcknowledgement(RetentionIntegrity.Receipt receipt, SqliteDataReader row)
+        {
+            bool keyed = receipt.Source.StartsWith(MailReplayEvidence.SourcePrefix, StringComparison.Ordinal);
+            if (keyed && (receipt.Kind != MailReplayEvidence.CommandKind || row.GetString(5) != "" || row.GetInt64(6) != 0))
+                throw new InvalidDataException("Natural mail delivery has the wrong command or actor.");
+            _hasMailProjection ??= EconomySchema.Has(db, tx, "mail_delivery_replay");
+            var projected = _hasMailProjection.Value ? MailReplayEvidence.ReadProjection(db, tx, receipt) : null;
+            if (projected is not null && (!keyed || !receipt.Compacted))
+                throw new InvalidDataException("Unexpected replay projection for this mail receipt.");
+            if (!keyed) return null;
+            if (!receipt.Compacted) return MailReplayEvidence.ReadIntent((byte[])row.GetValue(15), receipt.Source);
+            var claim = MailReplayEvidence.RequireValid(projected, receipt.Source);
+            if (!RetentionIntegrity.IsHash(receipt.ReceiptHash) && receipt.Sequence > fromExclusive)
+                issues.Add(new(EconomyIssueKind.Coverage, "receipt/" + receipt.Operation,
+                    "Historical mail acknowledgement cannot be verified against its removed intent."));
+            return claim;
+        }
+
+        private void ValidateMailPosting(EconomyLeg leg, string key)
+        {
+            if (leg.Delta <= 0 || leg.Location.Compartment != EconomyCompartment.Mail ||
+                !_mailClaims.TryGetValue(leg.OperationId, out var claim)) return;
+            string role = claim.Role.ToString(CultureInfo.InvariantCulture);
+            string prefix = "role/" + role + "/mailbox/" + claim.Letter + "/";
+            if (leg.Location.Owner != new EconomyOwner(EconomyOwnerKind.Role, role) ||
+                !leg.Location.Key.StartsWith(prefix, StringComparison.Ordinal))
+                issues.Add(new(EconomyIssueKind.Corruption, key, "Mail posting points to a different delivered letter."));
+        }
+
+        private void VerifyMailProjections()
+        {
+            if (!(_hasMailProjection ??= EconomySchema.Has(db, tx, "mail_delivery_replay"))) return;
+            using var projection = Command(db, tx, """
+                SELECT m.source_key FROM mail_delivery_replay m LEFT JOIN operation_receipt r ON r.operation_id=m.operation_id
+                WHERE m.realm_id<>$realm OR r.operation_id IS NULL OR r.realm_id<>m.realm_id OR
+                      (r.commit_seq<=$through AND (r.source_key<>m.source_key OR r.command_kind<>$kind))
+                """);
+            projection.Parameters.AddWithValue("$realm", storedRealm);
+            projection.Parameters.AddWithValue("$through", throughInclusive);
+            projection.Parameters.AddWithValue("$kind", MailReplayEvidence.CommandKind);
+            using var row = projection.ExecuteReader();
+            while (row.Read())
+                issues.Add(new(EconomyIssueKind.Corruption, "mail/replay/" + row.GetString(0),
+                    "Mail replay projection has no matching committed receipt."));
+        }
+    }
+}

@@ -186,6 +186,7 @@ Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/<envelope>P
 Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/pendingAcknowledgementFault
 Ro3Emu.Server.Accounts.Persistence.EconomyEnvelopePlan/replay
 Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<batch>P
+Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<catalog>P
 Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<futureUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<ledgerCutoffUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.EconomyRetentionPlan/<mailCutoffUtcMs>P
@@ -454,9 +455,11 @@ Ro3Emu.Server.Accounts.Persistence.PronteraDefenseStationPlan/<open>P
 Ro3Emu.Server.Accounts.Persistence.RealmStatePlan/_kind
 Ro3Emu.Server.Accounts.Persistence.RealmStatePlan/_state
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<batch>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<catalog>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<cutoffUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptCompactionPlan/<futureUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<batch>P
+Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<catalog>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<cutoffUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<futureUtcMs>P
 Ro3Emu.Server.Accounts.Persistence.ReceiptExpiryPlan/<keep>P

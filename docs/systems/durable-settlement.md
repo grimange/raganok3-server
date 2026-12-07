@@ -76,19 +76,19 @@ conflict.
   a coverage limitation. Missing or invalid EXP on a receipt with its payload still present is corruption.
   Progression checks resume from the next retained reward's validated after-state. They still check later receipts,
   the closing progression when it has an anchor, and any backwards revisions relative to a retained witness.
-  This step skips `mail/*` receipts: a delivery's payload is
-  read again when its delivery key comes back, so mail waits for its own step below. Escrow receipts (auction, market) keep their child receipts. Each
-  run starts from the watermark `economy_meta.compacted_seq` and stops at the first receipt that is not due yet, so it
-  walks only the receipts recorded since the last run instead of the whole history. Receipts compacted by a version
-  that kept child results are walked once more, from `economy_meta.compacted_full_seq`, before new ones.
-- **Mail compaction** (`Accounts/Persistence/EconomyRetentionPlan.cs`, option `MailDays`, 2). A `mail/*` receipt's
-  replay key is copied into `mail_delivery_replay` first, then its payload is compacted like any other receipt;
-  `MailDeliveryReceiptReadPlan` answers a returning delivery key from that table.
+  Mail waits for its own cutoff. Escrow receipts keep their typed child results. Each run starts from
+  `economy_meta.compacted_seq` and stops at the first receipt that is due in a future run. The earlier backfill cursor
+  `compacted_full_seq` advances without removing historical child or owner acknowledgements.
+- **Mail compaction** (`Accounts/Persistence/EconomyRetentionPlan.cs`, option `MailDays`, 2). The verified keyed
+  delivery acknowledgement is written into `mail_delivery_replay` in the same transaction that removes the intent.
+  Replay requires the exact committed source, a valid acknowledgement, and consistent ledger evidence. A successful retry
+  returns the original letter ID even after the mailbox changes.
 - **Ledger pruning** (`Accounts/Persistence/EconomyRetentionPlan.cs`, option `LedgerDays`, 3). Older legs roll into
   `economy_daily_aggregate` (day, asset, reason, leg kind) and `economy_owner_daily_aggregate` (the same per owner).
   In the same transaction, pruning records `operation_receipt.pruned_leg_count` for each complete operation it rolls
-  up and deletes. Partial or mismatched leg sets stay available for audit. Panel and suspicion totals still include
-  the rollups. Legs pruned before the per-owner table existed count in the global sums only.
+  up and deletes. Partial or contradictory leg sets stay available for audit. Maintenance checks the affected global
+  and owner buckets before adding to them. An impossible historical total stays visible, and a contribution outside the
+  integer range leaves its original rows available. Panel and suspicion totals still include the rollups. Legs pruned before the per-owner table existed count in the global sums only.
   `economy_meta.pruned_entry_seq` is a scan cursor. A receipt with a future timestamp can still have all its rows
   below it. Reconciliation and replay check the retained rows, and intact payloads still supply evidence such as
   resolved EXP. A cut reports `ledger/pruned` only when it includes an operation whose legs were actually pruned.
@@ -99,8 +99,8 @@ conflict.
   each retained segment, and the opening and closing balances anchor the adjacent retained segments.
 - **Expiry** (`Accounts/Persistence/ReceiptExpiryPlan.cs`, option `ExpireDays`, 3, never before `Days`, `LedgerDays` or
   `MailDays`). A compacted receipt still kept about 1 KB forever (issue #667). Once a single-use receipt is behind both
-  the compaction and ledger scan cursors and past the window, expiry requires the compaction marker, its natural-source
-  claim, no surviving leg or owner acknowledgement, and a positive pruning attestation or a zero-leg receipt.
+  the compaction and ledger scan cursors and past the window, expiry requires a verified compacted receipt, an exact
+  natural-source claim, no surviving leg or owner acknowledgement, and verified pruning or a verified zero-leg receipt.
   Single use means an explicit kind with the exact key shape its builder mints (`Accounts/Persistence/SingleUseSources.cs`):
   monster kills `kill/{realm}/{run}/{generation}` (three server GUIDs, `RewardSourceId`), gathering, the per-call
   `{kind}/{role}/{guid}` keys of login reconciles, item-consuming casts, EXP and bound grants, and quest awards
@@ -113,6 +113,35 @@ conflict.
   evidence unavailable until the next retained segment. The walk starts from `economy_meta.expired_seq`.
 - New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
   `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).
+
+### Retention integrity lifecycle
+
+Compaction, pruning, expiry and receipt replay use the ledger reader's operation validator. The scoped read uses the
+writer transaction and indexed receipt, source and leg lookups. It checks the family's stored intent, typed outcome,
+authorizations, postings and transfer pairs wherever the corresponding evidence survives. A contradictory operation is
+passed over by maintenance with its evidence intact. The cursor tracks attempted work and later healthy operations can proceed.
+
+Before compaction removes a verified intent, it records a SHA-256 fingerprint of the ordered ledger legs and seals the
+retained receipt. The seal binds the original intent hash, receipt and source identities, timestamps, retained typed
+results, pruning state and the mail projection. With pruning first, pruning records the ledger fingerprint and seals
+the intact intent and outcome. With compaction first, pruning checks the stored fingerprint against the remaining
+rows and renews the receipt seal when it records the pruning attestation. The attestation, both rollups, deletion and
+cursor update commit atomically. Expiry verifies the surviving seal before removing the eligible receipt and source.
+A missing or contradictory proof on a receipt that required it is corruption.
+
+Migration v12 marks already compacted or attested rows as historical. It preserves source claims, payloads, typed
+outcomes, projections and rollups as stored. Historical compacted receipts cannot authorize fresh pruning or expiry
+when their earlier semantics cannot be verified. Historical keyed mail projections without enough original evidence
+keep their source claims and fail closed on retries. The checker can still report contradictions in historical projections,
+retained ledger rows and impossible aggregate buckets. Aggregate buckets have no per-operation attribution, and otherwise
+plausible historical aggregates cannot establish a settled interval. The realm-wide verdict stays `NotMeasured` while
+evidence or family coverage remains incomplete. A detectable contradiction produces `Fail`.
+
+Reproduce the desktop retention cases with the synthetic fixtures.
+
+```bash
+dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptExpiryTests'
+```
 
 ## Daily reset and equipment appraisal evidence
 

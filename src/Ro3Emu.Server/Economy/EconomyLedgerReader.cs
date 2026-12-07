@@ -10,7 +10,7 @@ using Ro3Emu.Server.Accounts.Persistence;
 namespace Ro3Emu.Server.Economy;
 
 /// <summary>Read-only manifest for NPC, family, reward and event envelopes in one committed sequence interval.</summary>
-public static class EconomyLedgerReader
+public static partial class EconomyLedgerReader
 {
     private sealed record ParsedIntent(IReadOnlyList<(EconomyAsset Asset, bool Cost, BigInteger Amount)> Amounts,
         EconomyRewardEvidence? RewardEvidence);
@@ -75,7 +75,7 @@ public static class EconomyLedgerReader
         return (storedRealm, watermark, prunedSeq);
     }
 
-    private sealed class ReadPass(SqliteConnection db, SqliteTransaction tx, EconomyCatalog catalog,
+    private sealed partial class ReadPass(SqliteConnection db, SqliteTransaction tx, EconomyCatalog? catalog,
         string storedRealm, long watermark, long prunedSeq, long fromExclusive, long throughInclusive, List<EconomyIssue> issues)
     {
         internal List<EconomyReceipt> Receipts { get; } = [];
@@ -88,7 +88,7 @@ public static class EconomyLedgerReader
         private readonly Dictionary<string, long[]> _originalStarterKits = new(StringComparer.Ordinal);
 
         private readonly List<EconomyLeg> _allTransferLegs = [];
-        private readonly Dictionary<long, (string Operation, int Count, string Source, long Actor, string Kind)> _allReceipts = [];
+        private readonly Dictionary<long, (string Operation, int Count, string Source, long Actor, string Kind, long Recorded, long Effective)> _allReceipts = [];
         private readonly Dictionary<(string Operation, EconomyAsset Asset, bool Cost), BigInteger> _intentAmounts = [];
         private readonly Dictionary<(string Operation, EconomyAsset Asset, bool Cost), BigInteger> _ledgerAmounts = [];
         private readonly Dictionary<(string Operation, EconomyAsset Asset, bool Cost, EconomyReason Reason), BigInteger> _escrowReasons = [];
@@ -113,7 +113,7 @@ public static class EconomyLedgerReader
             EconomyCompartment ToPart, EconomyReason ToReason), BigInteger> _e05LedgerEdges = [];
         private bool _obligationSchemaChecked;
         private bool _prunedInWindow, _legacyUnavailableInWindow;
-        private readonly EconomyExpiryRanges _expiry = EconomyExpiryRanges.Load(db, tx, watermark, issues);
+        private EconomyExpiryRanges? _expiry;
 
         internal void Execute()
         {
@@ -121,8 +121,11 @@ public static class EconomyLedgerReader
             {
                 RequireLedgerSchema(db, tx);
                 CheckWatermarkBounds();
+                _expiry = EconomyExpiryRanges.Load(db, tx, watermark, issues);
                 ReadReceipts();
+                EconomyRetentionRollup.ReadAggregates(db, tx, issues);
                 VerifySources();
+                VerifyMailProjections();
                 ReadAndValidateEntries();
                 ValidateEventBeneficiaries();
                 PairTransfers();
@@ -150,21 +153,8 @@ public static class EconomyLedgerReader
         private void ReadReceipts()
         {
             long expectedSequence = 1;
-            bool hasAttestation = EconomySchema.Has(db, tx, "operation_receipt", "pruned_leg_count");
-            // A read-only pre-migration database has the same uncertainty as a migrated legacy receipt.
-            string attestation = hasAttestation ? "r.pruned_leg_count" :
-                "CASE WHEN r.commit_seq<=$pruned AND r.leg_count>0 AND COUNT(e.entry_id)=0 THEN 0 END";
-            using (var receipt = Command(db, tx, $"""
-                SELECT r.commit_seq,r.operation_id,r.leg_count,r.source_key,r.realm_id,r.actor_account,r.actor_role,
-                    r.command_kind,r.request_fingerprint,r.intent_hash,r.outcome,r.child_receipts,r.before_revisions,
-                    r.after_revisions,r.effective_utc_ms,r.intent_payload,
-                    {attestation},COUNT(e.entry_id),MIN(e.leg_no),MAX(e.leg_no)
-                FROM operation_receipt r LEFT JOIN economy_entry e ON e.operation_id=r.operation_id
-                WHERE r.commit_seq<=$through GROUP BY r.commit_seq ORDER BY r.commit_seq
-                """))
+            using (var receipt = ReceiptRows(null))
             {
-                if (!hasAttestation) receipt.Parameters.AddWithValue("$pruned", prunedSeq);
-                receipt.Parameters.AddWithValue("$through", throughInclusive);
                 using var row = receipt.ExecuteReader();
                 while (row.Read())
                 {
@@ -180,7 +170,7 @@ public static class EconomyLedgerReader
             if (expectedSequence <= throughInclusive && !CreditExpiredGap(expectedSequence, throughInclusive))
                 issues.Add(new(EconomyIssueKind.Corruption, "ledger/sequence/" + expectedSequence,
                     "Committed receipt history ends before the requested cut."));
-            _expiry.Verify(db, tx, throughInclusive, issues);
+            _expiry?.Verify(db, tx, throughInclusive, issues);
             if (_prunedInWindow)
                 issues.Add(new(EconomyIssueKind.Coverage, "ledger/pruned", "The range includes operations with ledger legs rolled into daily aggregates."));
             if (_legacyUnavailableInWindow)
@@ -188,14 +178,41 @@ public static class EconomyLedgerReader
                     "Ledger legs were already absent before pruning recorded which operations it removed."));
         }
 
+        private SqliteCommand ReceiptRows(string? operation)
+        {
+            bool hasIntegrity = operation is not null || EconomySchema.Has(db, tx, "operation_receipt", "retained_legs_hash");
+            bool hasAttestation = operation is not null || EconomySchema.Has(db, tx, "operation_receipt", "pruned_leg_count");
+            // A read-only pre-migration database has the same uncertainty as a migrated legacy receipt.
+            string attestation = hasAttestation ? "r.pruned_leg_count" :
+                "CASE WHEN r.commit_seq<=$pruned AND r.leg_count>0 AND COUNT(e.entry_id)=0 THEN 0 END";
+            string integrity = hasIntegrity ? "r.retained_legs_hash" : $"CASE WHEN ({attestation}) IS NOT NULL THEN 'legacy' END";
+            string receiptIntegrity = hasIntegrity ? "r.retained_receipt_hash" :
+                $"CASE WHEN r.intent_payload=$compacted OR ({attestation}) IS NOT NULL THEN 'legacy' END";
+            string filter = operation is null ? "r.commit_seq<=$through" : "r.operation_id=$op";
+            var receipt = Command(db, tx, $"""
+                SELECT r.commit_seq,r.operation_id,r.leg_count,r.source_key,r.realm_id,r.actor_account,r.actor_role,
+                    r.command_kind,r.request_fingerprint,r.intent_hash,r.outcome,r.child_receipts,r.before_revisions,
+                    r.after_revisions,r.effective_utc_ms,r.intent_payload,
+                    {attestation},COUNT(e.entry_id),MIN(e.leg_no),MAX(e.leg_no),
+                    r.recorded_utc_ms,{integrity},{receiptIntegrity}
+                FROM operation_receipt r LEFT JOIN economy_entry e ON e.operation_id=r.operation_id
+                WHERE {filter} GROUP BY r.commit_seq ORDER BY r.commit_seq
+                """);
+            if (!hasIntegrity) receipt.Parameters.AddWithValue("$compacted", ReceiptBlobs.CompactedPayload);
+            if (!hasAttestation) receipt.Parameters.AddWithValue("$pruned", prunedSeq);
+            if (operation is null) receipt.Parameters.AddWithValue("$through", throughInclusive);
+            else receipt.Parameters.AddWithValue("$op", operation);
+            return receipt;
+        }
+
         private bool CreditExpiredGap(long first, long last)
         {
-            bool credited = _expiry.Credit(first, last, fromExclusive);
+            bool credited = _expiry?.Credit(first, last, fromExclusive) == true;
             if (last > fromExclusive) ReceiptGapEnds.Add(last);
             return credited;
         }
 
-        private void ProcessReceiptRow(SqliteDataReader row, long seq)
+        private RetentionIntegrity.Receipt ProcessReceiptRow(SqliteDataReader row, long seq, bool scoped = false)
         {
             string op = row.GetString(1), source = row.GetString(3), commandKind = row.GetString(7);
             int count = row.GetInt32(2);
@@ -209,7 +226,7 @@ public static class EconomyLedgerReader
             bool compacted = ReceiptBlobs.IsCompacted((byte[])row.GetValue(15));
             int outcomeLength = ((byte[])row.GetValue(10)).Length;
             if (compacted) CompactedOps.Add(op);
-            if (row.GetString(4) != storedRealm || !_allReceipts.TryAdd(seq, (op, count, source, row.GetInt64(6), commandKind)))
+            if (row.GetString(4) != storedRealm || !_allReceipts.TryAdd(seq, (op, count, source, row.GetInt64(6), commandKind, row.GetInt64(20), row.GetInt64(14))))
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + seq, "Duplicate or foreign realm receipt."));
             if (string.IsNullOrWhiteSpace(op) || string.IsNullOrWhiteSpace(source) ||
                 (!escrow && string.IsNullOrWhiteSpace(row.GetString(5))) ||
@@ -225,12 +242,17 @@ public static class EconomyLedgerReader
                 (rewardEvidence, beforeProgressRevision, afterProgressRevision) = ValidateReceiptPayload(
                     row, seq, op, source, commandKind, isEvent, family, economic, escrow,
                     evidence is EconomyLegEvidence.Available or EconomyLegEvidence.Invalid);
+            string? legsHash = row.IsDBNull(21) ? null : row.GetString(21);
+            string? receiptHash = row.IsDBNull(22) ? null : row.GetString(22);
+            var integrity = new RetentionIntegrity.Receipt(op, commandKind, storedRealm, source, seq, count, compacted, evidence, legsHash, receiptHash);
+            ValidateRetainedEvidence(integrity, row, scoped);
             if (seq > fromExclusive) Receipts.Add(new EconomyReceipt(seq, op, count, [source])
             {
                 ActorRoleId = row.GetInt64(6), CommandKind = commandKind, PayloadCompacted = compacted, RewardEvidence = rewardEvidence,
                 BeforeProgressRevision = beforeProgressRevision, AfterProgressRevision = afterProgressRevision,
                 LedgerLegEvidence = evidence
             });
+            return integrity;
         }
 
         private EconomyLegEvidence ReadLegEvidence(SqliteDataReader row, long seq, string op, int claimed)
@@ -262,8 +284,7 @@ public static class EconomyLedgerReader
                 ValidateEconomicChildren(commandKind, family, typedChildren);
                 return ValidateEconomicReceipt(row, seq, op, source, commandKind, typedChildren, compareLegs);
             }
-            catch (Exception error) when (error is InvalidDataException or JsonException or EndOfStreamException
-                or KeyNotFoundException or OverflowException or FormatException or ArgumentException or InvalidOperationException)
+            catch (Exception error) when (InvalidEvidence(error))
             {
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + op, "Invalid typed child result or revision evidence: " + error.Message));
                 return (null, null, null);
@@ -274,7 +295,7 @@ public static class EconomyLedgerReader
         {
             if (typedChildren.Length == 0) throw new InvalidDataException("Event has no typed children.");
             EventEconomyEvidence.ValidateRevisions(row.GetString(12), row.GetString(13), row.GetInt64(6));
-            var intent = EventEconomyEvidence.ReadIntent(catalog, (byte[])row.GetValue(15), row.GetString(9),
+            var intent = EventEconomyEvidence.ReadIntent(catalog ?? throw new InvalidDataException("Missing event denomination catalog."), (byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), row.GetString(7), row.GetString(8), source,
                 row.GetInt64(14), (byte[])row.GetValue(10));
             if (!compareLegs) return;
@@ -432,16 +453,18 @@ public static class EconomyLedgerReader
             }
         }
 
-        private void ReadAndValidateEntries()
+        private void ReadAndValidateEntries(string? operation = null)
         {
-            using var entry = Command(db, tx, """
+            string filter = operation is null ? "commit_seq<=$through" : "operation_id=$op";
+            using var entry = Command(db, tx, $"""
                 SELECT commit_seq,operation_id,leg_no,owner_kind,owner_id,compartment_kind,compartment_key,instance_key,
                     asset_kind,asset_id,asset_epoch,delta,reason_code,leg_kind,edge_no,before_fingerprint,after_fingerprint,
                     source_key,counterparty_owner_kind,counterparty_owner_id,counterparty_compartment_kind,
-                    counterparty_compartment_key,counterparty_instance_key
-                    FROM economy_entry WHERE commit_seq<=$through ORDER BY commit_seq,leg_no
+                    counterparty_compartment_key,counterparty_instance_key,recorded_utc_ms,effective_utc_ms
+                    FROM economy_entry WHERE {filter} ORDER BY commit_seq,leg_no
                 """);
-            entry.Parameters.AddWithValue("$through", throughInclusive);
+            if (operation is null) entry.Parameters.AddWithValue("$through", throughInclusive);
+            else entry.Parameters.AddWithValue("$op", operation);
             using var row = entry.ExecuteReader();
             while (row.Read()) ProcessEntryRow(row);
         }
@@ -485,6 +508,10 @@ public static class EconomyLedgerReader
             if (leg.Kind != EconomyLegKind.Transfer && counterparty is not null)
                 issues.Add(new(EconomyIssueKind.Corruption, legKey, "Non-transfer leg has a transfer counterpart."));
             ValidateEntryReason(seq, op, asset, leg, command, economic, escrow, eventIntent, compacted);
+            ValidateMailPosting(leg, legKey);
+            if (_allReceipts.TryGetValue(seq, out var receipt) &&
+                (receipt.Recorded != row.GetInt64(23) || receipt.Effective != row.GetInt64(24)))
+                issues.Add(new(EconomyIssueKind.Corruption, legKey, "Leg timestamps differ from the receipt."));
             ValidateEntryFingerprintsAndLocation(seq, op, source, asset, location, leg, command, economic, escrow);
             if (!compacted && !economic && !isEvent && !escrow && _allReceipts.ContainsKey(seq))
             {
@@ -548,7 +575,7 @@ public static class EconomyLedgerReader
             {
                 EconomyAssetKind.GuildResource => asset.Id is >= 1 and <= 5 && asset.Epoch.Length == 0,
                 EconomyAssetKind.EventResource => asset.Id == EconomyDenominations.EscortGoods && asset.Epoch.Length != 0,
-                _ => catalog.TryAsset(asset.Id, out var classified) && classified == asset
+                _ => catalog is null || catalog.TryAsset(asset.Id, out var classified) && classified == asset
             };
             if (!knownAsset && !(isEvent && EventEconomyMutation.ValidAsset(asset)))
                 issues.Add(new(EconomyIssueKind.Coverage, key, "Ledger denomination is not catalogued."));
@@ -1446,12 +1473,12 @@ public static class EconomyLedgerReader
     {
         EconomySchema.Require(db, tx, "operation_receipt", "commit_seq", "operation_id", "leg_count", "source_key",
             "realm_id", "actor_account", "actor_role", "command_kind", "request_fingerprint", "intent_hash", "outcome",
-            "child_receipts", "before_revisions", "after_revisions", "effective_utc_ms", "intent_payload");
+            "child_receipts", "before_revisions", "after_revisions", "recorded_utc_ms", "effective_utc_ms", "intent_payload");
         EconomySchema.Require(db, tx, "economy_entry", "entry_id", "commit_seq", "operation_id", "leg_no", "owner_kind",
             "owner_id", "compartment_kind", "compartment_key", "instance_key", "asset_kind", "asset_id", "asset_epoch",
             "delta", "reason_code", "leg_kind", "edge_no", "before_fingerprint", "after_fingerprint", "source_key",
             "counterparty_owner_kind", "counterparty_owner_id", "counterparty_compartment_kind",
-            "counterparty_compartment_key", "counterparty_instance_key");
+            "counterparty_compartment_key", "counterparty_instance_key", "recorded_utc_ms", "effective_utc_ms");
         EconomySchema.Require(db, tx, "operation_source", "realm_id", "source_key", "operation_id");
     }
 

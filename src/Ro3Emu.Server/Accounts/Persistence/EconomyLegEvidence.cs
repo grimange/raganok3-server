@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Server.Accounts.Persistence;
 
@@ -17,19 +18,13 @@ internal static class EconomyLegEvidenceRead
         return pruned == claimed ? EconomyLegEvidence.Pruned : EconomyLegEvidence.Invalid;
     }
 
-    internal static void RequireValid(SqliteConnection db, SqliteTransaction tx, string operation, long claimed)
+    internal static void RequireValid(SqliteConnection db, SqliteTransaction tx, string operation, long claimed,
+        EconomyCatalog? catalog = null)
     {
-        using var counts = DbSql.Command(db, tx, """
-            SELECT r.pruned_leg_count,COUNT(e.entry_id),MIN(e.leg_no),MAX(e.leg_no),
-                   r.commit_seq<=(SELECT pruned_entry_seq FROM economy_meta WHERE singleton=1),
-                   COUNT(CASE WHEN e.commit_seq<>r.commit_seq OR e.source_key<>r.source_key THEN 1 END)
-            FROM operation_receipt r LEFT JOIN economy_entry e ON e.operation_id=r.operation_id
-            WHERE r.operation_id=$op GROUP BY r.operation_id
-            """);
-        counts.Parameters.AddWithValue("$op", operation);
-        using var row = counts.ExecuteReader();
-        if (!row.Read() || Read(row, 0, claimed, row.GetBoolean(4)) == EconomyLegEvidence.Invalid || row.GetInt64(5) != 0)
-            throw new InvalidDataException("Operation receipt has missing, extra or nonconsecutive ledger legs.");
+        var inspection = EconomyLedgerReader.InspectOperation(db, tx, catalog, operation);
+        if (inspection.Corruption is { } corruption) throw new InvalidDataException(corruption);
+        if (inspection.Receipt is not { } receipt || receipt.LegCount != claimed)
+            throw new InvalidDataException("Operation receipt has inconsistent ledger evidence.");
     }
 
     internal static EconomyLegEvidence Read(SqliteDataReader row, int offset, long claimed, bool withinPruningCursor) => Classify(claimed,

@@ -236,8 +236,10 @@ public sealed class EconomyEnvelopeTests : IDisposable
         var afterTransfer = Cut();
         if (compacted)
         {
-            FixtureSql.Execute(_accounts, "UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op",
-                ("$time", DateTimeOffset.UtcNow.AddHours(-25).ToUnixTimeMilliseconds()), ("$op", operation));
+            FixtureSql.Execute(_accounts, """
+                UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op;
+                UPDATE economy_entry SET recorded_utc_ms=$time WHERE operation_id=$op;
+                """, ("$time", DateTimeOffset.UtcNow.AddHours(-25).ToUnixTimeMilliseconds()), ("$op", operation));
             var retention = new ReceiptRetention(Options.Create(new ServerOptions { DataDir = _directory }),
                 _accounts, TimeProvider.System, NullLogger<ReceiptRetention>.Instance);
             Assert.Equal(1, await retention.CompactAsync());

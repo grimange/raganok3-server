@@ -58,7 +58,7 @@ internal sealed class EventEconomyTransactionPlan(RoleItemPlan child, EventEcono
                 throw new InvalidDataException("Event receipt has a foreign realm identity.");
             if (legCount <= 0)
                 throw new InvalidDataException("Event receipt has an invalid ledger leg count.");
-            EconomyLegEvidenceRead.RequireValid(db, tx, mutation.OperationId, legCount);
+            EconomyLegEvidenceRead.RequireValid(db, tx, mutation.OperationId, legCount, mutation.Catalog);
             using var source = DbSql.Command(db, tx,
                 "SELECT 1 FROM operation_source WHERE realm_id=$realm AND source_key=$source AND operation_id=$op");
             source.Parameters.AddWithValue("$realm", realm);

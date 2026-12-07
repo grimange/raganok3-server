@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Google.Protobuf;
@@ -183,14 +181,6 @@ public sealed partial class MailService(AccountStore accounts, RoleStore roles, 
         if (expired.Length == 0) return false;
         box.Letters.RemoveAll(m => m.RemoveTime != 0 && now >= m.RemoveTime);
         return true;
-    }
-
-    private static string? DeliveryEconomySourceKey(long role, string deliveryKey)
-    {
-        if (deliveryKey.Length == 0) return null;
-        string prefix = $"mail/deliver/{role}/";
-        return prefix.Length + deliveryKey.Length <= 512 ? prefix + deliveryKey
-            : prefix + "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(deliveryKey)));
     }
 
     /// <summary>Hold the shared mailbox gate across an external atomic plan (auction escrow/settlement).</summary>
@@ -557,10 +547,10 @@ public sealed partial class MailService(AccountStore accounts, RoleStore roles, 
         if (!ConfiguredAttachments(letter.Attachments))
             throw new ArgumentException("Attachment needs a configured item and positive count.");
         using var mailbox = await EnterMailboxAsync(role);
-        string? deliverySource = DeliveryEconomySourceKey(role, letter.DeliveryKey);
+        string? deliverySource = MailReplayEvidence.SourceKey(role, letter.DeliveryKey);
         string? deliveryHash = deliverySource == null ? null : DeliverySemanticHash(letter, expiresAt, days);
         if (deliverySource != null && await accounts.ReadAsync<string?>(
-                new MailDeliveryReceiptReadPlan(deliverySource, role, letter.DeliveryKey, deliveryHash!)) is { } delivered)
+                new MailDeliveryReceiptReadPlan(deliverySource, role, letter.DeliveryKey, deliveryHash!, accounts.EscrowCatalog)) is { } delivered)
             return delivered;
         string id;
         {

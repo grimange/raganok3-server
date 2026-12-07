@@ -26,7 +26,7 @@ public static partial class EconomySnapshotReader
         ["economy_expiry"] = "from_seq to_seq expired",
         ["operation_receipt"] = "operation_id realm_id commit_seq actor_account actor_role command_kind request_fingerprint "
             + "intent_hash intent_payload source_key recorded_utc_ms effective_utc_ms outcome child_receipts before_revisions "
-            + "after_revisions leg_count pruned_leg_count",
+            + "after_revisions leg_count pruned_leg_count retained_legs_hash retained_receipt_hash",
         ["operation_source"] = "realm_id source_key operation_id",
         ["economy_entry"] = "entry_id commit_seq operation_id leg_no recorded_utc_ms effective_utc_ms owner_kind owner_id "
             + "compartment_kind compartment_key instance_key asset_kind asset_id asset_epoch delta reason_code leg_kind edge_no "

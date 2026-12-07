@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Ro3Emu.Server.Economy;
 
 namespace Ro3Emu.Server.Accounts.Persistence;
 
@@ -16,7 +17,7 @@ namespace Ro3Emu.Server.Accounts.Persistence;
 /// - **Accounted:** each consecutive run deleted records its exact bounds in <c>economy_expiry</c>. Older counted
 ///   batches can also include kept sequences.
 /// </summary>
-internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long futureUtcMs, int batch, IReadOnlySet<string> keep) : DbPlan
+internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long futureUtcMs, int batch, IReadOnlySet<string> keep, EconomyCatalog catalog) : DbPlan
 {
     internal override int Bytes => 256;
     internal override string Label => "economy/receipt-expiry";
@@ -67,19 +68,11 @@ internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long fu
         return new Batch(expired, passed, !reachedRecent && read == batch);
     }
 
-    private static int Delete(SqliteConnection db, SqliteTransaction tx, List<(string Operation, long Sequence, string Source)> due)
+    private int Delete(SqliteConnection db, SqliteTransaction tx, List<(string Operation, long Sequence, string Source)> due)
     {
         using var eligible = DbSql.Command(db, tx, """
-            SELECT 1 FROM operation_receipt r
-            WHERE r.operation_id=$op AND r.intent_payload=$marker AND r.outcome=X''
-              AND (r.leg_count=0 AND r.pruned_leg_count IS NULL
-                   OR r.leg_count>0 AND r.pruned_leg_count=r.leg_count)
-              AND NOT EXISTS (SELECT 1 FROM economy_entry e WHERE e.operation_id=r.operation_id)
-              AND NOT EXISTS (SELECT 1 FROM owner_operation_receipt o WHERE o.operation_id=r.operation_id)
-              AND EXISTS (SELECT 1 FROM operation_source s WHERE s.operation_id=r.operation_id
-                          AND s.source_key=r.source_key AND s.realm_id=r.realm_id)
+            SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM owner_operation_receipt WHERE operation_id=$op)
             """);
-        eligible.Parameters.AddWithValue("$marker", ReceiptBlobs.CompactedPayload);
         var eligibleOp = eligible.Parameters.Add("$op", SqliteType.Text);
         using var source = DbSql.Command(db, tx, "DELETE FROM operation_source WHERE source_key=$source AND operation_id=$op");
         var sourceOp = source.Parameters.Add("$op", SqliteType.Text);
@@ -92,7 +85,7 @@ internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long fu
         foreach (var (op, seq, key) in due)
         {
             eligibleOp.Value = op;
-            if (eligible.ExecuteScalar() is null) continue;
+            if (eligible.ExecuteScalar() is null || !EconomyLedgerReader.InspectOperation(db, tx, catalog, op).CanExpire) continue;
             (sourceOp.Value, sourceKey.Value) = (op, key);
             source.ExecuteNonQuery();
             (receiptOp.Value, receiptSeq.Value) = (op, seq);

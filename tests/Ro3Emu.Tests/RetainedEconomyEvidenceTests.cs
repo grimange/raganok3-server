@@ -15,11 +15,7 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
     private const int ItemEntry = 1000000;
     private static readonly EconomyAsset Currency = new(EconomyAssetKind.Currency, 1);
     private static readonly EconomyAsset Item = new(EconomyAssetKind.Item, ItemEntry);
-    private static readonly EconomyCatalog Catalog = new(new Dictionary<long, EconomyAssetKind>
-    {
-        [1] = EconomyAssetKind.Currency,
-        [ItemEntry] = EconomyAssetKind.Item
-    });
+    private static readonly EconomyCatalog Catalog = EconomyCatalog.Load(SyntheticData.Dir);
 
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
     private readonly IOptions<ServerOptions> _options = Options.Create(new ServerOptions
@@ -97,7 +93,7 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
         var closing = Cut();
         Sql("DELETE FROM economy_entry WHERE operation_id=$op AND leg_no=1", partial);
         var retention = Retention();
-        Assert.Equal(2, await retention.CompactAsync());
+        Assert.Equal(1, await retention.CompactAsync());
         Assert.Equal(0, retention.LastLedgerEntriesPruned);
         Assert.Equal(0, await retention.ExpireAsync());
 
@@ -136,7 +132,12 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
         string old = await Commit("reward", _now.AddDays(-4), expirable: true);
         var closing = Cut();
         Assert.Equal(1, await Retention().CompactAsync());
-        Sql("ALTER TABLE operation_receipt DROP COLUMN pruned_leg_count; PRAGMA user_version=10");
+        Sql("""
+            ALTER TABLE operation_receipt DROP COLUMN retained_receipt_hash;
+            ALTER TABLE operation_receipt DROP COLUMN retained_legs_hash;
+            ALTER TABLE operation_receipt DROP COLUMN pruned_leg_count;
+            PRAGMA user_version=10;
+            """);
         AssertLegacyCoverage(Check(opening, closing));
         _accounts.Dispose();
         _accounts = new(_options);
@@ -170,6 +171,91 @@ public sealed class RetainedEconomyEvidenceTests : IDisposable
         Assert.Contains(ledger.Issues, issue => issue.Key == "ledger/pruned");
         Assert.Equal(EconomyLegEvidence.Pruned, Assert.Single(ledger.Receipts, r => r.OperationId == pruned).LedgerLegEvidence);
         AssertFailure(Check(opening, closing), "receipt/" + missing);
+    }
+
+    [Theory]
+    [InlineData("reward", false)]
+    [InlineData("reward", true)]
+    [InlineData("event", false)]
+    [InlineData("event", true)]
+    [InlineData("envelope", false)]
+    [InlineData("envelope", true)]
+    [InlineData("escrow", false)]
+    [InlineData("escrow", true)]
+    public async Task ContradictoryOperationsCannotBePrunedOrExpired(string family, bool afterCompaction)
+    {
+        var opening = Cut();
+        string bad = await Commit(family, _now.AddDays(-4), expirable: family == "reward");
+        string good = await Commit("reward", _now.AddDays(-4), expirable: true);
+        var closing = Cut();
+        if (afterCompaction)
+        {
+            _options.Value.ReceiptRetention.LedgerDays = 0;
+            var compactOnly = new ReceiptRetention(_options, _accounts, new FixedClock(_now), NullLogger<ReceiptRetention>.Instance);
+            Assert.Equal(2, await compactOnly.CompactAsync());
+            _options.Value.ReceiptRetention.LedgerDays = 3;
+        }
+        Sql("UPDATE economy_entry SET reason_code=0 WHERE operation_id=$op AND leg_no=0", bad);
+        AssertFailure(Check(opening, closing), "leg/" + bad);
+
+        var retention = Retention();
+        await retention.CompactAsync();
+        Assert.Equal(1, retention.LastLedgerEntriesPruned);
+        Assert.Equal(1, await retention.ExpireAsync());
+        Assert.NotNull(EconomyReceiptReader.Read(_accounts.DatabasePath, bad));
+        Assert.Null(EconomyReceiptReader.Read(_accounts.DatabasePath, good));
+        var window = Window(opening, closing);
+        Assert.Contains(window.Legs, l => l.OperationId == bad);
+        Assert.Equal(afterCompaction, Assert.Single(window.Receipts).PayloadCompacted);
+        AssertFailure(Check(opening, closing), "leg/" + bad);
+    }
+
+    [Fact]
+    public async Task HistoricalImpossibleRollupsStayVisibleWithoutCreatingReceiptProof()
+    {
+        var opening = Cut();
+        string old = await Commit("reward", _now.AddDays(-4), expirable: true);
+        var closing = Cut();
+        var retention = Retention();
+        Assert.Equal(1, await retention.CompactAsync());
+        Sql("""
+            ALTER TABLE operation_receipt DROP COLUMN retained_receipt_hash;
+            ALTER TABLE operation_receipt DROP COLUMN retained_legs_hash;
+            PRAGMA user_version=11;
+            UPDATE economy_daily_aggregate SET reason_code=0;
+            UPDATE economy_owner_daily_aggregate SET reason_code=0;
+            """);
+
+        _accounts.Dispose();
+        _accounts = new(_options);
+        _roles = new(_accounts);
+        AssertFailure(Check(opening, closing), "economy_daily_aggregate/");
+        AssertFailure(Check(opening, closing), "economy_owner_daily_aggregate/");
+        Assert.Equal(0, await Retention().ExpireAsync());
+        Assert.NotNull(EconomyReceiptReader.Read(_accounts.DatabasePath, old));
+    }
+
+    [Fact]
+    public async Task AContradictoryHistoricalBucketCannotBeMadePlausibleByValidPostings()
+    {
+        var opening = Cut();
+        string reward = await Commit("reward", _now.AddDays(-4), expirable: true);
+        string unrelated = await Commit("envelope", _now.AddDays(-4));
+        var closing = Cut();
+        Sql("""
+            INSERT INTO economy_daily_aggregate(day_utc,asset_kind,asset_id,reason_code,leg_kind,entry_count,net_delta,abs_delta)
+            SELECT strftime('%Y-%m-%d',recorded_utc_ms/1000,'unixepoch'),asset_kind,asset_id,reason_code,leg_kind,0,0,0
+            FROM economy_entry WHERE operation_id=$op;
+            """, reward);
+
+        var retention = Retention();
+        await retention.CompactAsync();
+        Assert.Equal(1, retention.LastLedgerEntriesPruned);
+        Assert.Equal(0, await retention.ExpireAsync());
+        var window = Window(opening, closing);
+        Assert.Single(window.Legs, l => l.OperationId == reward);
+        Assert.DoesNotContain(window.Legs, l => l.OperationId == unrelated);
+        AssertFailure(Check(opening, closing), "economy_daily_aggregate/");
     }
 
     private async Task<string> Commit(string family, DateTimeOffset recorded, bool expirable = false)

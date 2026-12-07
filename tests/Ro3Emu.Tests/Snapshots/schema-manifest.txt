@@ -1,4 +1,4 @@
-user_version=11
+user_version=12
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -362,6 +362,8 @@ table operation_receipt
   col realm_id TEXT nn=1 pk=0 def=
   col recorded_utc_ms INTEGER nn=1 pk=0 def=
   col request_fingerprint TEXT nn=1 pk=0 def=
+  col retained_legs_hash TEXT nn=0 pk=0 def=
+  col retained_receipt_hash TEXT nn=0 pk=0 def=
   col source_key TEXT nn=1 pk=0 def=
 table operation_source
   col operation_id TEXT nn=1 pk=0 def=
@@ -568,8 +570,10 @@ index feedback_note_report on feedback_note: CREATE INDEX feedback_note_report O
 index gift_code_redemption_code on gift_code_redemption: CREATE INDEX gift_code_redemption_code ON gift_code_redemption(code,account)
 index guild_member_guild on guild_member: CREATE INDEX guild_member_guild ON guild_member(guild_id)
 index item_role on item: CREATE INDEX item_role ON item(role_id)
+index mail_delivery_replay_operation on mail_delivery_replay: CREATE INDEX mail_delivery_replay_operation ON mail_delivery_replay(operation_id)
 index mvp_award_pending_player on mvp_award_obligation: CREATE INDEX mvp_award_pending_player ON mvp_award_obligation(player_id,delivered)
 index operation_receipt_mail_seq on operation_receipt: CREATE INDEX operation_receipt_mail_seq ON operation_receipt(commit_seq) WHERE command_kind >= 'mail/' AND command_kind < 'mail0'
+index operation_receipt_mail_source on operation_receipt: CREATE INDEX operation_receipt_mail_source ON operation_receipt(source_key) WHERE source_key >= 'mail/deliver/' AND source_key < 'mail/deliver0'
 index operation_source_key on operation_source: CREATE INDEX operation_source_key ON operation_source(source_key)
 index operation_source_operation on operation_source: CREATE INDEX operation_source_operation ON operation_source(operation_id)
 index role_account on role: CREATE INDEX role_account ON role(account)

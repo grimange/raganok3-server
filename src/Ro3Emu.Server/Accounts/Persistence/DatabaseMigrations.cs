@@ -25,7 +25,28 @@ internal static partial class DatabaseMigrations
         new(9, "crf_quest_progress", ApplyCrfQuestProgress),
         new(10, "crf_quest_definition", ApplyCrfQuestDefinitions),
         new(11, "economy_leg_retention", ApplyEconomyLegRetention),
+        new(12, "retention_integrity", ApplyRetentionIntegrity),
     ];
+
+    private static void ApplyRetentionIntegrity(SqliteConnection db, SqliteTransaction tx)
+    {
+        SchemaSql.AddColumn(db, tx, "operation_receipt", "retained_legs_hash", "TEXT");
+        SchemaSql.AddColumn(db, tx, "operation_receipt", "retained_receipt_hash", "TEXT");
+        SchemaSql.Execute(db, tx, """
+            CREATE INDEX IF NOT EXISTS mail_delivery_replay_operation ON mail_delivery_replay(operation_id);
+            CREATE INDEX IF NOT EXISTS operation_receipt_mail_source ON operation_receipt(source_key)
+                WHERE source_key >= 'mail/deliver/' AND source_key < 'mail/deliver0';
+            """);
+        using var legacy = DbSql.Command(db, tx, """
+            UPDATE operation_receipt SET retained_receipt_hash=$legacy
+            WHERE retained_receipt_hash IS NULL AND (intent_payload=$marker OR pruned_leg_count IS NOT NULL);
+            UPDATE operation_receipt SET retained_legs_hash=$legacy
+            WHERE retained_legs_hash IS NULL AND pruned_leg_count IS NOT NULL;
+            """);
+        legacy.Parameters.AddWithValue("$legacy", RetentionIntegrity.Legacy);
+        legacy.Parameters.AddWithValue("$marker", ReceiptBlobs.CompactedPayload);
+        legacy.ExecuteNonQuery();
+    }
 
     internal static int CurrentVersion => All[^1].Version;
 

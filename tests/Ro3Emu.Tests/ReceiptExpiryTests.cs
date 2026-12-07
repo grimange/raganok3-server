@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -23,7 +24,7 @@ public sealed class ReceiptExpiryTests : IDisposable
     public ReceiptExpiryTests()
     {
         _directory = Path.Combine(Path.GetTempPath(), "ro3-expiry-" + Guid.NewGuid().ToString("N"));
-        _options = new ServerOptions { DataDir = _directory };
+        _options = new ServerOptions { DataDir = _directory, GameDataDir = SyntheticData.Dir };
         (_options.ReceiptRetention.Days, _options.ReceiptRetention.LedgerDays, _options.ReceiptRetention.MailDays) = (1, 1, 1);
         _options.ReceiptRetention.ExpireDays = 1;
         _accounts = new AccountStore(Options.Create(_options));
@@ -154,13 +155,38 @@ public sealed class ReceiptExpiryTests : IDisposable
         // The walk passes a receipt once: with a window under a week, waiting for the week would keep the award forever.
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         long weekly = now - 3 * 86_400, daily = now - 86_400 - 43_200, recorded = (now - 86_400 - 21_600) * 1000;
-        string task = $"task/{_role}/10200190/1/{daily}/{weekly}", kill = KillKey();
-        Kill(kill, 10);
-        FixtureSql.Execute(_accounts, "UPDATE operation_source SET source_key=$task WHERE source_key=$kill", ("$task", task), ("$kill", kill));
-        FixtureSql.Execute(_accounts, "UPDATE operation_receipt SET command_kind='cd13e/quest-award',source_key=$task,recorded_utc_ms=$at "
-            + "WHERE source_key=$kill", ("$task", task), ("$kill", kill), ("$at", recorded));
+        string task = $"task/{_role}/10200190/1/{daily}/{weekly}";
+        var builder = _roles.NewTransaction();
+        builder.ItemDelta(_role, [], []);
+        builder.Add(new RoleAwardStatePlan(_role, _roles.LoadProgress(_role), [], "{}"u8.ToArray(), null, null, null, false));
+        byte[] outcome = """{"Version":1,"Task":10200190,"Count":1,"AwardId":0}"""u8.ToArray();
+        builder.WithEconomy(new EconomyMutation(Guid.NewGuid().ToString("N"), "expiry-account", _role, "cd13e/quest-award",
+            Convert.ToHexString(SHA256.HashData(outcome)), task, recorded, [], [], outcome,
+            new EconomyRewardEvidence(1, 0, 1, 0, 1, 0, 1, 0, 0, 0)));
+        _roles.Commit(builder, "test/expiry-quest");
+        FixtureSql.Execute(_accounts, "UPDATE operation_receipt SET recorded_utc_ms=$at WHERE source_key=$task",
+            ("$task", task), ("$at", recorded));
         await ExpireAsync();
         Assert.Equal(0, Count("SELECT COUNT(*) FROM operation_receipt WHERE source_key=$op", task));
+    }
+
+    [Fact]
+    public async Task ExpiryPreservesAReceiptWhoseSealedEvidenceChanged()
+    {
+        string changed = KillKey(), healthy = KillKey();
+        long sequence = Kill(changed, 10);
+        long through = Kill(healthy, 20);
+        var retention = Retention();
+        Assert.Equal(2, await retention.CompactAsync());
+        Assert.Equal(1, FixtureSql.Execute(_accounts,
+            "UPDATE operation_receipt SET request_fingerprint='changed' WHERE commit_seq=$sequence", ("$sequence", sequence)));
+
+        Assert.Equal(1, await retention.ExpireAsync());
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM operation_source WHERE source_key=$op", changed));
+        Assert.Equal(0, Count("SELECT COUNT(*) FROM operation_source WHERE source_key=$op", healthy));
+        var ledger = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, through);
+        string operation = Assert.Single(ledger.Receipts).OperationId;
+        Assert.Contains(ledger.Issues, issue => issue.Kind == EconomyIssueKind.Corruption && issue.Key == "receipt/" + operation);
     }
 
     [Fact]

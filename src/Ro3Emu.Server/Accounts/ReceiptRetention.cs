@@ -83,7 +83,7 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
         var now = clock.GetUtcNow();
         long future = now.Add(FutureMargin).ToUnixTimeMilliseconds();
         int batch = Math.Clamp(settings.BatchSize, 1, MaxBatch);
-        long total = 0, passed = 0, misdated = 0, backfilled = 0;
+        long total = 0, passed = 0, misdated = 0;
         if (settings.Days > 0)
         {
             long cutoff = now.AddDays(-settings.Days).ToUnixTimeMilliseconds();
@@ -91,11 +91,10 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                var result = await pace.RunAsync<ReceiptCompactionPlan.Batch>(size => new ReceiptCompactionPlan(cutoff, future, size), ct);
+                var result = await pace.RunAsync<ReceiptCompactionPlan.Batch>(size => new ReceiptCompactionPlan(cutoff, future, size, accounts.EscrowCatalog), ct);
                 total += result.Compacted;
                 passed += result.Passed;
                 misdated += result.Future;
-                backfilled += result.Backfilled;
                 LastPassed = passed;
                 if (!result.More || pace.Spent) break;
                 await pace.PauseAsync(ct);
@@ -110,7 +109,7 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
             {
                 ct.ThrowIfCancellationRequested();
                 var retained = await pace.RunAsync<EconomyRetentionPlan.Batch>(
-                    size => new EconomyRetentionPlan(ledgerCutoff, mailCutoff, future, size), ct);
+                    size => new EconomyRetentionPlan(ledgerCutoff, mailCutoff, future, size, accounts.EscrowCatalog), ct);
                 LastMailCompacted += retained.MailCompacted;
                 LastLedgerEntriesPruned += retained.LedgerEntriesPruned;
                 if (!retained.More || pace.Spent) break;
@@ -119,7 +118,6 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
         }
         if (total > 0) LogCompacted(log, total, settings.Days);
         if (misdated > 0) LogMisdated(log, misdated);
-        if (backfilled > 0) LogBackfilled(log, backfilled);
         if (LastMailCompacted > 0) LogMailCompacted(log, LastMailCompacted, settings.MailDays);
         if (LastLedgerEntriesPruned > 0) LogLedgerPruned(log, LastLedgerEntriesPruned, settings.LedgerDays);
         return total;
@@ -152,7 +150,7 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var result = await pace.RunAsync<ReceiptExpiryPlan.Batch>(size => new ReceiptExpiryPlan(cutoff, now.ToUnixTimeMilliseconds(), future, size, keep), ct);
+            var result = await pace.RunAsync<ReceiptExpiryPlan.Batch>(size => new ReceiptExpiryPlan(cutoff, now.ToUnixTimeMilliseconds(), future, size, keep, accounts.EscrowCatalog), ct);
             LastExpired += result.Expired;
             if (!result.More || pace.Spent) break;
             await pace.PauseAsync(ct);
@@ -304,8 +302,6 @@ public sealed partial class ReceiptRetention(IOptions<ServerOptions> options, Ac
         + "so the clock was wrong when they were written or is wrong now; compaction passed them and kept their data")]
     private static partial void LogMisdated(ILogger logger, long count);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Dropped the child results and owner acknowledgements of {Count} receipts compacted by an earlier version")]
-    private static partial void LogBackfilled(ILogger logger, long count);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Receipt compaction failed; it runs again at the next interval")]
     private static partial void LogFailed(ILogger logger, Exception exception);

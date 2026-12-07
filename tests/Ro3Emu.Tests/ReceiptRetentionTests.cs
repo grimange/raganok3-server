@@ -29,7 +29,7 @@ public sealed class ReceiptRetentionTests : IDisposable
     {
         string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         _directory = Path.Combine(root, ".loadtest-temp", "receipt-retention-" + Guid.NewGuid().ToString("N"));
-        _options = new ServerOptions { DataDir = _directory };
+        _options = new ServerOptions { DataDir = _directory, GameDataDir = SyntheticData.Dir };
         _options.ReceiptRetention.Days = 1;
         _options.ReceiptRetention.BatchSize = 2;
         _options.ReceiptRetention.LedgerDays = 0;
@@ -83,7 +83,7 @@ public sealed class ReceiptRetentionTests : IDisposable
     private ReceiptRetention Retention() => new(Options.Create(_options), _accounts, TimeProvider.System,
         NullLogger<ReceiptRetention>.Instance);
 
-    private ReceiptRetention DefaultRetention() => new(Options.Create(new ServerOptions { DataDir = _directory }),
+    private ReceiptRetention DefaultRetention() => new(Options.Create(new ServerOptions { DataDir = _directory, GameDataDir = SyntheticData.Dir }),
         _accounts, TimeProvider.System, NullLogger<ReceiptRetention>.Instance);
 
     private EconomySnapshot Cut() => EconomySnapshotReader.Read(_accounts.DatabasePath, Catalog, "auto");
@@ -284,25 +284,32 @@ public sealed class ReceiptRetentionTests : IDisposable
     }
 
     /// <summary>A database compacted by an earlier version: payloads dropped up to the watermark, child results and owner
-    /// acknowledgements kept. The next run drops those once (compacted_full_seq), then compacts new receipts as usual.</summary>
+    /// acknowledgements kept. Retention preserves that remaining evidence and compacts new receipts as usual.</summary>
     [Fact]
-    public async Task ReceiptsCompactedByAnEarlierVersionLoseTheirChildResultsOnce()
+    public async Task ReceiptsCompactedByAnEarlierVersionKeepTheirSurvivingChildResults()
     {
-        string[] old = [Commit(10), Commit(20), Commit(30)];
+        string[] old = [Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N")];
+        for (int i = 0; i < old.Length; i++)
+        {
+            long exp = (i + 1) * 10;
+            await _roles.CommitAsync(KillTransaction(Kill(old[i], exp), exp), "test/retention-historical-owner");
+        }
         string mail = Commit(40);
         Run("UPDATE operation_receipt SET command_kind='mail/deliver' WHERE operation_id=$op", ("$op", mail));
-        Run("UPDATE operation_receipt SET intent_payload=$marker,outcome=X'' WHERE command_kind NOT LIKE 'mail/%'",
+        Run("UPDATE operation_receipt SET intent_payload=$marker,outcome=X'',retained_receipt_hash='legacy' WHERE command_kind NOT LIKE 'mail/%'",
             ("$marker", ReceiptBlobs.CompactedPayload));
         Run("UPDATE economy_meta SET compacted_seq=(SELECT MAX(commit_seq) FROM operation_receipt),compacted_full_seq=0");
         string fresh = Commit(50);
         Run("UPDATE operation_receipt SET recorded_utc_ms=1 WHERE operation_id=$op", ("$op", fresh));
 
-        Assert.Equal(1, await Retention().CompactAsync()); // the backfill (two batches of 2), then the new receipt
-        foreach (string op in old.Append(fresh))
+        Assert.Equal(1, await Retention().CompactAsync());
+        foreach (string op in old)
         {
-            Assert.True(ReceiptBlobs.IsCompacted(Scalar<byte[]>("SELECT child_receipts FROM operation_receipt WHERE operation_id=$op", op)));
-            Assert.Equal(0L, Scalar<long>("SELECT COUNT(*) FROM owner_operation_receipt WHERE operation_id=$op", op));
+            Assert.False(ReceiptBlobs.IsCompacted(Scalar<byte[]>("SELECT child_receipts FROM operation_receipt WHERE operation_id=$op", op)));
+            Assert.Equal(1L, Scalar<long>("SELECT COUNT(*) FROM owner_operation_receipt WHERE operation_id=$op", op));
         }
+        Assert.True(ReceiptBlobs.IsCompacted(Scalar<byte[]>("SELECT child_receipts FROM operation_receipt WHERE operation_id=$op", fresh)));
+        Assert.Equal(0L, Scalar<long>("SELECT COUNT(*) FROM owner_operation_receipt WHERE operation_id=$op", fresh));
         Assert.False(ReceiptBlobs.IsCompacted(Scalar<byte[]>("SELECT child_receipts FROM operation_receipt WHERE operation_id=$op", mail)));
         Assert.Equal(LastSequence(), Watermark());
         Assert.Equal(Watermark(), Scalar<long>("SELECT compacted_full_seq FROM economy_meta WHERE singleton=1 AND $op=$op", ""));
@@ -652,59 +659,6 @@ public sealed class ReceiptRetentionTests : IDisposable
         using var reader = cmd.ExecuteReader();
         while (reader.Read()) plan.Add(reader.GetString(3));
         Assert.Contains(plan, line => line.Contains("operation_receipt_mail_seq", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task OldMailReceiptsCompactIntoMailDeliveryReplayAndStillReplay()
-    {
-        string op = Guid.NewGuid().ToString("N");
-        string source = "mail:delivery:retention-test";
-        string deliveryKey = "k-retention-1";
-        string semanticHash = "HASH-ABC-123";
-        string letterId = "987654321";
-        string evidenceJson = System.Text.Json.JsonSerializer.Serialize(new
-        {
-            Role = _role, DeliveryKey = deliveryKey, DeliverySemanticHash = semanticHash, LetterId = letterId,
-        });
-        byte[] evidenceBytes = Encoding.UTF8.GetBytes(evidenceJson);
-        string evidenceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(evidenceBytes));
-        byte[] payload = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
-        {
-            OperationId = op, SourceKey = source, CommandKind = "mail/deliver", ActorAccount = "", ActorRoleId = 0L,
-            Evidence = new[] { new { Json = evidenceJson, Bytes = evidenceBytes.Length, Hash = evidenceHash } },
-        }));
-        string payloadHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
-
-        long fiveDaysAgo = DateTimeOffset.UtcNow.AddDays(-5).ToUnixTimeMilliseconds();
-        string realm = Scalar<string>("SELECT realm_id FROM economy_meta WHERE singleton=1 AND $op=$op", "");
-        Run("""
-            UPDATE economy_meta SET next_sequence=next_sequence+1 WHERE singleton=1;
-            INSERT INTO operation_receipt(operation_id,realm_id,commit_seq,actor_account,actor_role,command_kind,
-                request_fingerprint,intent_hash,intent_payload,source_key,recorded_utc_ms,effective_utc_ms,outcome,
-                child_receipts,before_revisions,after_revisions,leg_count)
-            VALUES($op,$realm,(SELECT next_sequence FROM economy_meta WHERE singleton=1),'',0,'mail/deliver',
-                $hash,$hash,$payload,$source,$ts,$ts,X'',X'','','',0);
-            INSERT INTO operation_source(realm_id,source_key,operation_id) VALUES($realm,$source,$op);
-            """, ("$op", op), ("$realm", realm), ("$hash", payloadHash), ("$payload", payload), ("$source", source), ("$ts", fiveDaysAgo));
-
-        _options.ReceiptRetention.MailDays = 30;
-        var retention = Retention();
-        await retention.CompactAsync();
-        Assert.Equal(0, retention.LastMailCompacted);
-        Assert.False(ReceiptBlobs.IsCompacted(Blobs(op).Payload));
-
-        long fortyDaysAgo = DateTimeOffset.UtcNow.AddDays(-40).ToUnixTimeMilliseconds();
-        Run("UPDATE operation_receipt SET recorded_utc_ms=$ts WHERE operation_id=$op", ("$ts", fortyDaysAgo), ("$op", op));
-
-        await retention.CompactAsync();
-        Assert.Equal(1, retention.LastMailCompacted);
-        Assert.True(ReceiptBlobs.IsCompacted(Blobs(op).Payload));
-
-        string? replayed = await _accounts.ReadAsync<string?>(
-            new MailDeliveryReceiptReadPlan(source, _role, deliveryKey, semanticHash));
-        Assert.Equal(letterId, replayed);
-        await Assert.ThrowsAsync<EconomyOperationConflictException>(() =>
-            _accounts.ReadAsync<string?>(new MailDeliveryReceiptReadPlan(source, _role, deliveryKey, "WRONG-HASH")));
     }
 
     [Fact]
