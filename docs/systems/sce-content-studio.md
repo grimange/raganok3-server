@@ -23,11 +23,12 @@ Managed mode requires both file-backed content-pack options to be unset. Create 
 
 ## Author and release a campaign
 
-1. Open the revision to use as a base and choose **Add a pack**. Use a separate slot for each pack. Give it a pack ID and a schema version, then declare its exact dependencies. Use the sections below the pack's identity to edit individual records. Stage each pack from the most recent draft to assemble a multi-pack revision.
-2. Use **Find** on compatible catalogue fields to search by name or exact ID. For authored references, the picker searches the open pack and eligible declared dependencies in the base revision. Stage the referenced pack first to make it discoverable. You can enter a known reference directly while assembling packs in a different order.
-3. Use **Stage new revision** to save a snapshot. Changing one slot creates a new revision of the whole catalogue. You can open an older revision by ID and use it as a new branch. A tab temporarily retains unstaged edits across reloads. Stage them to keep them in the revision store. **Advanced JSON** can import a file or edit text directly. Switching modes preserves supported manifest fields, and text that cannot be shown in the structured editor stays available in Advanced JSON.
-4. Use **Validate revision** to check the complete catalogue, including compatibility and persistent quest shapes. The first failure includes a path where available, and **Edit flagged pack** opens the relevant slot. A draft can contain unresolved dependencies while you work. A revision must pass validation before selection.
-5. Use **Select for restart**, confirm the selection and restart the same desktop host with the same catalogue and state directory. The server revalidates on selection and startup. Check **Running** before testing game interactions. For rollback, open an older revision, validate it, select it and restart. Committed player progress and rewards remain stored. See [publication and recovery](sce-beta.md#publication-and-recovery) if the selected revision prevents startup.
+1. In **Author**, choose a content pack or **Add a pack**. Give each new pack its own slot, pack ID and schema version, then declare exact dependencies in **Pack settings**. Stage each pack on the latest working revision to assemble a multi-pack catalogue.
+2. Choose a category, search for a record or add one. Quests, workshop actions and dungeons also have filters. The editor groups related fields, such as quest objectives, merchant offers and dungeon waves. On a narrow screen, pick a **Content category** and switch between **Browse** and **Editor**. **Workshop** edits recipes and training directly on the dialogue choice that owns them. Use **Open in dialogue** to see the choice in context.
+3. Use **Find** to look up catalogue entries by name or ID. Authored references come from the open pack and eligible declared dependencies in the working revision. Stage a pack before referencing it through the picker. You can enter an exact reference directly while assembling packs in a different order.
+4. Use **Stage new revision** in the editor toolbar to save an immutable snapshot of the whole catalogue. The toolbar shows whether a draft is saved in this browser tab. Drafts survive reloads in the same tab. Stage them to keep them in the revision store. **Advanced JSON** edits or imports the same manifest and preserves supported fields when you switch modes. Manifests that the structured editor cannot open are still available in Advanced JSON.
+5. Open **Validation** and choose **Validate revision** to check the complete saved catalogue, including dependencies and persistent quest shapes. The page flags any unstaged drafts in the working revision. When the validator identifies a specific pack and field, **Edit flagged pack** opens the relevant editor and focuses the field where possible.
+6. Use **Select for restart**, confirm the selection and restart the same desktop host with the same catalogue and state directory. **Revisions** shows the running and selected revisions and lets you open an older revision. To roll back, open the older revision, validate it, select it and restart. Committed player progress and rewards remain stored. **Players** opens read-only saved-state inspection. See [publication and recovery](sce-beta.md#publication-and-recovery) if the selected revision prevents startup.
 
 ## Supported authoring
 
@@ -40,21 +41,32 @@ Managed mode requires both file-backed content-pack options to be unset. Create 
 | Encounters and dungeons | Dialogue and realm-time scheduled world encounters, spawn points and participation rewards, solo and cooperative rooms, waves, ordinary enemies and bosses, time limits and clear rewards |
 | Revision operations | Stage changes or slot removal, inspect history, validate, select, restart and roll back |
 
-See the [SCE manifest reference](crf-content-packs.md) for each schema version, field constraints and examples. The catalogue picker uses the local compatibility export. It helps find references, while the full revision validator checks requirements such as placement, interaction ownership, item compatibility and recorded quest shapes. Coordinate fields use the map's existing coordinates and nav grid. Dialogue is edited as entries, nodes and choices. Visual map placement, a graph canvas and automatic restart are outside this workflow. Client presentation depends on the existing client adapters and the matching export. The authoring CLI remains a separate open requirement. Realm-wide economy measurement remains `NotMeasured`.
+See the [SCE manifest reference](crf-content-packs.md) for schema versions, field constraints and examples. The catalogue picker uses the local compatibility export. The full revision validator checks placement, interaction ownership, item compatibility and recorded quest shapes. Placement uses numeric coordinates on the existing map and navigation grid. Dialogue is edited as entries, nodes and choices without a graph canvas. Activation requires an explicit restart. Client presentation depends on the existing client adapters and the matching export. The authoring CLI remains a separate open requirement. Realm-wide economy measurement remains `NotMeasured`.
+
+## Workspace screenshots
+
+The initial Studio placed revision controls, expandable authoring forms and player lookup in one page. The workspace opens directly into authoring. Pack choice, searchable records and the open editor are visible together at desktop widths. The editor toolbar stays in view while long record sections scroll below it.
+
+| View | Browser evidence |
+|---|---|
+| Authoring | [Quest briefing](sce-content-studio/01-quest-workspace.png), [authored reference search](sce-content-studio/02-authored-reference.png), [dialogue](sce-content-studio/03-dialogue.png), [recipe editor](sce-content-studio/04-workshop.png) |
+| Release | [Unresolved dependency and repair](sce-content-studio/05-validation.png), [revision selected for restart](sce-content-studio/06-revisions.png) |
+| Responsive authoring | [Light theme](sce-content-studio/07-mobile-light.png), [dark theme](sce-content-studio/08-mobile-dark.png) |
 
 ## Reproduce the browser and gameplay exercise
 
-The opt-in test launches an isolated desktop host using invented fixture data. It drives Chromium through the real panel, records screenshots, compares the stored manifests to the fixtures, then uses the normal game protocol after restart. It also selects the empty initial revision, restarts again and checks that committed state survives rollback. The test needs Node.js and Playwright with Chromium. Neither is a runtime dependency of the panel.
+The opt-in test launches an isolated desktop host using invented fixture data. Chromium authors eight packs through the panel, compares every staged manifest to its fixture, and exercises draft recovery, catalogue search, content filters, the workshop, mode switching and an unresolved dependency. The game-protocol checks after restart cover quest and dialogue progression, merchants, training and crafting, timed encounters and solo and cooperative dungeons. The test then selects the empty initial revision, restarts again and checks that committed state survives rollback. Running the test requires Node.js and Playwright with Chromium.
 
 ```sh
 studio_deps=$(mktemp -d)
 npm install --prefix "$studio_deps" playwright@1.61.1
 "$studio_deps/node_modules/.bin/playwright" install chromium
 RO3EMU_STUDIO_PLAYWRIGHT="$studio_deps/node_modules/playwright" \
-RO3EMU_STUDIO_RESULTS="$PWD/TestResults/crf24/browser" RO3EMU_NO_CLIENT_DATA=1 \
+RO3EMU_STUDIO_RESULTS="$PWD/TestResults/crf24/workspace/browser" RO3EMU_NO_CLIENT_DATA=1 \
+RO3EMU_TEST_PORT_RANGE=22000-24999 \
 dotnet test tests/Ro3Emu.Tests -c Release \
-  --filter 'FullyQualifiedName~ContentStudioBrowser' \
-  --logger 'trx;LogFileName=browser.trx' --results-directory TestResults/crf24
+  --filter 'FullyQualifiedName~ContentStudioBrowser|FullyQualifiedName~ManagedContentPanelRequires' \
+  --logger 'trx;LogFileName=browser.trx' --results-directory TestResults/crf24/workspace
 ```
 
 Set `RO3EMU_STUDIO_CHROMIUM` to the absolute path of an installed Chromium-compatible executable to use it instead of the Playwright browser. [Browser driver](../../tests/Ro3Emu.Tests/Fixtures/ContentStudio/browser.cjs) · [Campaign test](../../tests/Ro3Emu.Tests/StoryOptionalSandboxTests.ContentStudio.cs)

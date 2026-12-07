@@ -98,11 +98,12 @@ function studioListRow(field, binding, ctx, path, index, entry, draw) {
   const rowPath = path + '[' + index + ']';
   const scope = { ...ctx, rowIndex: index };
   const summary = h('summary');
-  const update = value => { summary.textContent = field.singular + ' ' + (index + 1) + (value ? ' · ' + value : ''); };
-  update(entry?.id ?? (typeof entry === 'string' ? entry : ''));
+  const update = value => {
+    summary.textContent = [field.singular + ' ' + (index + 1), ...studioEntryDetails(field, value)].filter(Boolean).join(' · ');
+  };
+  update(entry);
   const scoped = { ...scope, changed: () => {
-    const value = entries[index];
-    update(value?.id ?? (typeof value === 'string' ? value : ''));
+    update(entries[index]);
     ctx.changed();
   } };
   const move = offset => {
@@ -132,6 +133,17 @@ function studioListRow(field, binding, ctx, path, index, entry, draw) {
   return row;
 }
 
+function studioEntryDetails(field, value) {
+  if (typeof value === 'string') return [value];
+  if (!studioRecord(value)) return [];
+  if (value.text) return [value.id, value.text];
+  if (value.itemId != null && value.count != null) return [value.count + ' × item ' + value.itemId];
+  if (value.commodityId != null) return ['Commodity ' + value.commodityId, value.unitPrice != null && 'Price ' + value.unitPrice];
+  if (value.monsterTemplateId != null) return ['Monster ' + value.monsterTemplateId];
+  if ([value.x, value.y, value.z].every(Number.isFinite)) return [[value.x, value.y, value.z].join(', ')];
+  return [value.id ?? value.node, field.entry.variants?.[value.type]?.label];
+}
+
 function studioOpenRow(row) {
   row.open = true;
   row.dispatchEvent(new Event('studio-open'));
@@ -148,7 +160,7 @@ function studioVariantField(field, binding, ctx, path) {
     level: { label: 'Minimum level', fields: field.fields.level },
     quest: { label: 'Quest state', fields: field.fields.quest },
   } : field.variants;
-  const host = h('div', { class: 'studio-wide stack' });
+  const host = h('div', { class: 'studio-wide studio-variant', 'data-studio-path': path });
   const value = binding.get();
   if (value != null && !studioRecord(value)) return studioShapeError(field.label, path, 'an object');
   const current = condition ? (value?.questId != null || value?.state != null ? 'quest' : 'level') : value?.type ?? '';
@@ -161,8 +173,9 @@ function studioVariantField(field, binding, ctx, path) {
     document.getElementById(studioFieldId(path + '-type'))?.focus();
   });
   const active = Object.hasOwn(variants, current) ? variants[current] : null;
-  host.append(select, value && active && studioFields([...(condition ? [] : field.fields ?? []), ...active.fields], value, ctx, path),
-    current && !active ? studioShapeError(label, path, 'a supported type') : null);
+  host.append(select);
+  if (value && active) host.append(studioFields([...(condition ? [] : field.fields ?? []), ...active.fields], value, ctx, path));
+  if (current && !active) host.append(studioShapeError(label, path, 'a supported type'));
   return host;
 }
 
@@ -217,7 +230,7 @@ function studioInput(field, binding, ctx, path, owner) {
     return studioShapeError(field.label, path, field.kind === 'text' ? 'text' : 'a number');
   const input = h(field.multiline ? 'textarea' : 'input', {
     id: studioFieldId(path), class: 'input', type: field.inputType ?? (field.kind === 'number' ? 'number' : 'text'),
-    step: field.kind === 'number' ? (field.decimal ? 'any' : '1') : null, rows: field.multiline ? 3 : null,
+    step: field.kind === 'number' ? (field.decimal ? 'any' : '1') : null, rows: field.multiline ? 4 : null,
     spellcheck: field.multiline || field.key === 'name' || field.key === 'text' ? null : 'false',
     oninput: event => {
       const input = event.target;
@@ -237,5 +250,7 @@ function studioInput(field, binding, ctx, path, owner) {
     }
     input.focus();
   });
-  return studioLabeled(field.label, path, input, search);
+  const wrapper = studioLabeled(field.label, path, input, search);
+  if (field.multiline) wrapper.classList.add('studio-wide');
+  return wrapper;
 }

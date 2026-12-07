@@ -40,7 +40,8 @@ function studioFinder(field, ctx, path, owner, choose) {
     try {
       const hits = await studioMatches(field, ctx, owner, query.value.trim());
       if (serial !== token || pane.hidden) return;
-      status.textContent = hits.length ? hits.length + ' matches. Refine by name or exact ID.' : 'No matches. You can enter an ID directly.';
+      status.textContent = hits.length ? plural(hits.length, 'match', 'matches') + '. Refine by name or exact ID.'
+        : 'No matches. You can enter an ID directly.';
       results.replaceChildren(...hits.map(row => h('li', null,
         studioButton(row.name ? row.name + ' · ' + row.id : row.id, () => { close(); choose(row); }))));
     } catch (error) {
