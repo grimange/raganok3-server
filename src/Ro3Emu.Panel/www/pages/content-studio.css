@@ -145,3 +145,11 @@
   .studio-inspector-head { flex-wrap: wrap; }
   .studio-inspector-head > .field { flex-basis: 100%; }
 }
+
+.studio-drafts-menu { color: var(--ink); }
+.studio-drafts-menu > summary { cursor: pointer; }
+.studio-drafts-menu[open] { flex-basis: 100%; }
+.studio-drafts-menu > div { margin-top: var(--s2); }
+.studio-release-readiness { margin-top: var(--s3); }
+.studio-draft-conflict { margin: var(--s3); }
+.studio-draft-conflict textarea { margin-top: var(--s2); }

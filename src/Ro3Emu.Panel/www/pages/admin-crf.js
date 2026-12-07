@@ -17,6 +17,7 @@ function crfRevisionLink(revision, slot, options = {}) {
 }
 
 const crfRevisionApi = revision => crfApi + '/revisions/' + revision;
+const crfManifest = (revision, slot) => api('GET', crfRevisionApi(revision) + '/packs/' + encodeURIComponent(slot));
 const crfRevisionLabel = id => id == null ? 'Recovery mode' : 'Revision ' + id;
 const crfViews = [
   ['author', 'Author', 'pen'], ['validate', 'Validation', 'shield'],
@@ -24,7 +25,8 @@ const crfViews = [
 ];
 
 async function crfPage() {
-  if (!state.session?.account) throw new ApiError('Log in to manage content.', 401);
+  const account = state.session?.account;
+  if (!account) throw new ApiError('Log in to manage content.', 401);
   if (state.session.twoFactorRequired)
     return [pageHead({ title: 'SCE Content Studio' }), card(null, null, body(link('/account', null, 'Set up two-factor authentication')))];
   const query = new URLSearchParams(location.search);
@@ -37,19 +39,32 @@ async function crfPage() {
   const position = { category: query.get('category'), record: query.get('record'), field: query.get('field') };
   let workspace;
   if (active === 'author') {
-    const pack = slot ? await api('GET', crfRevisionApi(revision) + '/packs/' + encodeURIComponent(slot)) : null;
-    workspace = crfEditor(current.info.id, slot, pack?.manifest, current.packs, position);
+    workspace = await crfAuthor(current, slot, query.get('draft'), position, account);
   } else if (active === 'validate') {
-    workspace = crfRevision(current, overview, slot);
+    workspace = crfRevision(current, overview, slot, account);
   } else if (active === 'history') {
     workspace = crfHistory(overview, current.info, slot);
   } else {
     workspace = crfPlayerLookup();
   }
-  return h('div', { class: 'studio-app' }, crfHeader(current.info.id, slot, active, overview, position), workspace);
+  return h('div', { class: 'studio-app' }, crfHeader(current, slot, active, overview, position, query.get('draft'), account), workspace);
 }
 
-function crfHeader(revision, slot, active, overview, position) {
+async function crfAuthor({ info, packs }, slot, origin, position, account) {
+  const drafts = studioPendingDrafts(account).filter(draft => draft.slot === slot);
+  const pending = drafts.find(draft => String(draft.origin) === origin) ?? (drafts.length === 1 ? drafts[0] : null);
+  if (!pending && drafts.length) {
+    return card('Choose a pending draft', null, body(
+      h('p', null, 'This slot has multiple drafts. Open one to review its base and continue editing.'),
+      studioDraftList(drafts, info.id, packs)));
+  }
+  const manifest = slot ? (await crfManifest(info.id, slot)).manifest : null;
+  const compare = pending && slot && pending.base !== info.id;
+  const conflict = compare && (await crfManifest(pending.base, slot)).manifest !== manifest;
+  return crfEditor(info.id, slot, manifest, packs, position, account, pending, conflict);
+}
+
+function crfHeader({ info: { id: revision }, packs }, slot, active, overview, position, origin, account) {
   const pending = overview.running !== overview.selected;
   return h('header', { class: 'studio-header' },
     h('div', { class: 'studio-heading' }, h('h1', { class: 'title' }, 'SCE Content Studio'),
@@ -57,10 +72,11 @@ function crfHeader(revision, slot, active, overview, position) {
         h('span', null, 'Working ', h('strong', null, crfRevisionLabel(revision))),
         h('span', null, 'Running ', h('strong', null, crfRevisionLabel(overview.running))),
         pending && link(crfRevisionLink(revision, slot, { view: 'history' }), { class: 'chip studio-pending' },
-          'Restart to load revision ' + overview.selected))),
+          'Restart to load revision ' + overview.selected),
+        studioDraftMenu(account, revision, packs))),
     h('nav', { class: 'studio-views', 'aria-label': 'Studio workspace' }, crfViews.map(([id, name, glyph]) => {
       const target = () => crfRevisionLink(revision, slot, { view: id === 'author' ? null : id,
-        new: slot ? null : 1, category: position.category, record: position.record });
+        new: slot ? null : 1, draft: origin, category: position.category, record: position.record });
       return link(target(), { 'aria-current': id === active ? 'page' : null,
         onclick: event => { event.currentTarget.href = target(); } }, icon(glyph), name);
     })));
@@ -91,44 +107,59 @@ function crfHistory(overview, working, slot) {
         link(crfRevisionLink(working.id, slot, { view: 'validate' }), { class: 'btn secondary sm' }, 'Validate working revision')))));
 }
 
-function crfRevision({ info, packs }, overview, slot) {
+function crfRevision({ info, packs }, overview, slot, account) {
   const result = h('div', { class: 'studio-validation-message', role: 'status' },
     h('strong', null, 'Ready to validate'), h('p', null, 'Check the saved packs and their dependencies before choosing a revision for restart.'));
+  const readiness = h('section', { class: 'studio-release-readiness', 'aria-label': 'Workspace release readiness' });
   const dialog = h('div');
+  const canPublish = () => valid && info.id !== overview.selected && !studioOperation && !studioPendingDrafts(account).length;
+  let valid = false;
   const publish = h('button', { type: 'button', class: 'btn primary', disabled: true, onclick: async () => {
-    if (dialog.firstChild) return;
+    if (!canPublish() || dialog.firstChild) return;
     const approved = await confirmBox(dialog, 'Select revision ' + info.id + ' for the next desktop server restart?', 'Confirm selection');
     publish.focus();
-    if (!approved) return;
-    publish.disabled = validate.disabled = true;
+    if (!approved || !canPublish() || !publish.isConnected) return;
+    studioSetOperation(true);
+    validate.disabled = true;
     try {
       await api('POST', crfApi + '/selection', { revision: info.id, expected: overview.selected });
       toast('Revision ' + info.id + ' selected. Restart the desktop server to load it.');
-      navigate(crfRevisionLink(info.id, slot, { view: 'history' }));
+      if (publish.isConnected) navigate(crfRevisionLink(info.id, slot, { view: 'history' }));
     } catch (error) {
+      valid = false;
       crfValidationMessage(result, 'Unable to select revision', error.message, 'error');
+    } finally {
       validate.disabled = false;
+      studioSetOperation(false);
     }
   } }, 'Select for restart');
   const validate = h('button', { type: 'button', class: 'btn secondary', onclick: async () => {
-    validate.disabled = publish.disabled = true;
+    validate.disabled = true;
+    valid = false;
+    studioRefreshDrafts();
     crfValidationMessage(result, 'Checking revision ' + info.id + '…');
     try {
       const report = await api('GET', crfRevisionApi(info.id) + '/validate');
-      publish.disabled = !report.valid || info.id === overview.selected;
-      if (report.valid) crfValidationMessage(result, 'The full revision passed validation.',
-        info.id === overview.selected ? 'This revision is already selected for restart.' : 'You can now select it for the next desktop restart.', 'valid');
+      valid = report.valid;
+      if (valid) crfValidationMessage(result, 'The full revision passed validation.',
+        info.id === overview.selected ? 'This revision is already selected for restart.' : 'The saved catalogue is valid.', 'valid');
       else crfValidationError(result, info.id, packs, report.error);
     } catch (error) { crfValidationMessage(result, 'Unable to validate revision', error.message, 'error'); }
-    finally { validate.disabled = false; }
+    finally { validate.disabled = false; studioRefreshDrafts(); }
   } }, 'Validate revision');
-  const draftCount = studioDraftCount(info.id);
+  studioWatchDrafts(readiness, () => {
+    const drafts = studioPendingDrafts(account);
+    publish.disabled = !canPublish();
+    const label = drafts.length === 1 ? '1 unstaged pack draft' : drafts.length + ' unstaged pack drafts';
+    readiness.replaceChildren(...(drafts.length ? [
+      h('p', { class: 'studio-draft-warning', role: 'status' }, label,
+        ' in this workspace. Stage or discard pending drafts before selecting any revision.'),
+      studioDraftList(drafts, info.id, packs),
+    ] : []));
+    readiness.hidden = !drafts.length;
+  });
   return h('div', { class: 'studio-workflows' },
-    card('Validate ' + crfRevisionLabel(info.id).toLowerCase(), [validate, publish], body(
-      draftCount ? h('p', { class: 'studio-draft-warning' },
-        'You have ', draftCount === 1 ? '1 unstaged pack draft' : draftCount + ' unstaged pack drafts',
-        ' in this revision. Stage your edits to include them in validation.') : null,
-      result, dialog)),
+    card('Validate ' + crfRevisionLabel(info.id).toLowerCase(), [validate, publish], body(result, readiness, dialog)),
     card('Packs in this revision', null, body(packs.length ? h('ul', { class: 'studio-pack-review' },
       packs.map(pack => crfPackRow(info.id, pack))) : h('p', { class: 'hint' }, 'This revision has no pack slots.'))));
 }

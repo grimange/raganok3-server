@@ -51,6 +51,7 @@ public sealed partial class StoryOptionalSandboxTests
         }, clock);
         using var editor = await ContentEditorAsync(host, port);
         await RunStudioBrowser(port, "author");
+        await RunStudioBrowser(port, "drafts");
         await AssertManagedSelectionAsync(editor, 0, StudioRevision);
         Assert.DoesNotContain(host.Service<WorldData>().Map(Field)!.Npcs, n => n.CrfInput != null);
 

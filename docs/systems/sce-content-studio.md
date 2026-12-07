@@ -23,12 +23,26 @@ Managed mode requires both file-backed content-pack options to be unset. Create 
 
 ## Author and release a campaign
 
-1. In **Author**, choose a content pack or **Add a pack**. Give each new pack its own slot, pack ID and schema version, then declare exact dependencies in **Pack settings**. Stage each pack on the latest working revision to assemble a multi-pack catalogue.
+1. In **Author**, choose a content pack or **Add a pack**. Give each new pack its own slot, pack ID and schema version, then declare exact dependencies in **Pack settings**. You can edit multiple packs before staging. Stage each pack in turn on the working revision to assemble the catalogue.
 2. Choose a category, search for a record or add one. Quests, workshop actions and dungeons also have filters. The editor groups related fields, such as quest objectives, merchant offers and dungeon waves. On a narrow screen, pick a **Content category** and switch between **Browse** and **Editor**. **Workshop** edits recipes and training directly on the dialogue choice that owns them. Use **Open in dialogue** to see the choice in context.
 3. Use **Find** to look up catalogue entries by name or ID. Authored references come from the open pack and eligible declared dependencies in the working revision. Stage a pack before referencing it through the picker. You can enter an exact reference directly while assembling packs in a different order.
-4. Use **Stage new revision** in the editor toolbar to save an immutable snapshot of the whole catalogue. The toolbar shows whether a draft is saved in this browser tab. Drafts survive reloads in the same tab. Stage them to keep them in the revision store. **Advanced JSON** edits or imports the same manifest and preserves supported fields when you switch modes. Manifests that the structured editor cannot open are still available in Advanced JSON.
-5. Open **Validation** and choose **Validate revision** to check the complete saved catalogue, including dependencies and persistent quest shapes. The page flags any unstaged drafts in the working revision. When the validator identifies a specific pack and field, **Edit flagged pack** opens the relevant editor and focuses the field where possible.
+4. Use **Stage new revision** in the editor toolbar to save an immutable snapshot of the whole catalogue. The toolbar shows whether the current draft is saved in this browser tab. **Pending drafts** lists the tab’s unstaged work across the workspace. **Advanced JSON** edits or imports the same manifest and preserves supported fields when you switch modes. Manifests that the structured editor cannot open are still available in Advanced JSON.
+5. Open **Validation** and choose **Validate revision** to check the complete saved catalogue, including dependencies and persistent quest shapes. Catalogue validation checks the saved snapshot. A separate workspace check lists all pending drafts and blocks **Select for restart** until you stage or discard them. When the validator identifies a specific pack and field, **Edit flagged pack** opens the relevant editor and focuses the field where possible.
 6. Use **Select for restart**, confirm the selection and restart the same desktop host with the same catalogue and state directory. **Revisions** shows the running and selected revisions and lets you open an older revision. To roll back, open the older revision, validate it, select it and restart. Committed player progress and rewards remain stored. **Players** opens read-only saved-state inspection. See [publication and recovery](sce-beta.md#publication-and-recovery) if the selected revision prevents startup.
+
+## Draft lifecycle
+
+A draft belongs to the signed-in account and browser tab. Its identity records the original revision and pack slot. Its base records the saved manifest it was edited against. The draft keeps the same identity when you open a different revision or deliberately change its base. Use the same tab for recovery after reload. Stage drafts to store them on the server. Drafts do not sync between tabs or devices. If tab storage is full or unavailable, the editor retains the draft in memory and warns before leaving the page.
+
+| Contract | Workspace behavior |
+| --- | --- |
+| DL-01 · Preservation | Pack switching, workspace navigation, reloads in the same tab and editor mode changes retain pending text. **Advanced JSON** keeps its exact text until you make a structured edit, which serializes the supported manifest fields. |
+| DL-02 · Visibility | **Pending drafts** is available across Author, Validation, Revisions and Players. It shows each draft’s base and opens its original context when the pack slot is absent from the working revision. |
+| DL-03 · Revision continuity | Staging consumes only the submitted draft after the server confirms the new immutable revision. Other packs remain pending. Open them on the new working revision to keep editing against an unchanged saved manifest. Historical drafts stored by older versions keep their original identities. If a slot has multiple drafts, pick which one to open. |
+| DL-04 · Conflict protection | If the saved manifest differs from the draft’s base, the editor keeps the draft and disables staging. Use **Compare saved manifest** and **Advanced JSON** to review or merge changes. Choose **Use this revision as draft base** and confirm when the draft is ready to replace that manifest. You can also open the draft’s base revision and continue there. A new pack with an occupied slot must be renamed before staging. |
+| DL-05 · Explicit discard | **Discard local draft** clears the chosen draft only after confirmation. Removing a saved pack requires resolving drafts for that slot first. Importing over edited manifest text requires confirmation. |
+| DL-06 · Release integrity | **Validate revision** checks the saved catalogue through the existing server loader. **Select for restart** also requires a workspace with no pending drafts, including drafts from other revisions. The saved catalogue can pass validation while release selection is blocked. This workspace guard applies to the Studio tab. The managed API continues to validate immutable server revisions and check the expected selection. |
+| DL-07 · Failure recovery | A refused or unconfirmed stage leaves the draft listed under the same identity with the same text and slot. Fix the error and retry from the editor. Review **Revisions** if a response was interrupted after the server may have saved a revision. |
 
 ## Supported authoring
 
@@ -50,12 +64,13 @@ The initial Studio placed revision controls, expandable authoring forms and play
 | View | Browser evidence |
 |---|---|
 | Authoring | [Quest briefing](sce-content-studio/01-quest-workspace.png), [authored reference search](sce-content-studio/02-authored-reference.png), [dialogue](sce-content-studio/03-dialogue.png), [recipe editor](sce-content-studio/04-workshop.png) |
+| Drafts | [Two pending packs](sce-content-studio/11-two-pending-drafts.png), [valid catalogue with selection blocked](sce-content-studio/12-saved-valid-release-blocked.png), [manifest conflict review](sce-content-studio/13-conflict-review.png), [failed stage recovery](sce-content-studio/14-failed-stage-keeps-draft.png) |
 | Release | [Unresolved dependency and repair](sce-content-studio/05-validation.png), [revision selected for restart](sce-content-studio/06-revisions.png) |
 | Responsive authoring | [Light theme](sce-content-studio/07-mobile-light.png), [dark theme](sce-content-studio/08-mobile-dark.png) |
 
 ## Reproduce the browser and gameplay exercise
 
-The opt-in test launches an isolated desktop host using invented fixture data. Chromium authors eight packs through the panel, compares every staged manifest to its fixture, and exercises draft recovery, catalogue search, content filters, the workshop, mode switching and an unresolved dependency. The game-protocol checks after restart cover quest and dialogue progression, merchants, training and crafting, timed encounters and solo and cooperative dungeons. The test then selects the empty initial revision, restarts again and checks that committed state survives rollback. Running the test requires Node.js and Playwright with Chromium.
+The opt-in test launches an isolated desktop host using invented fixture data. Chromium authors eight packs through the panel, compares every staged manifest to its fixture, and exercises draft recovery, catalogue search, content filters, the workshop, mode switching and an unresolved dependency. A second browser phase edits two packs, stages them sequentially, checks draft recovery from historical revisions and reloads, resolves a manifest conflict, and verifies a real staging refusal and explicit discard. It checks that catalogue validation can pass while pending work blocks release selection. The game-protocol checks after restart cover quest and dialogue progression, merchants, training and crafting, timed encounters and solo and cooperative dungeons. The test then selects the empty initial revision, restarts again and checks that committed state survives rollback. Running the test requires Node.js and Playwright with Chromium.
 
 ```sh
 studio_deps=$(mktemp -d)
@@ -69,4 +84,4 @@ dotnet test tests/Ro3Emu.Tests -c Release \
   --logger 'trx;LogFileName=browser.trx' --results-directory TestResults/crf24/workspace
 ```
 
-Set `RO3EMU_STUDIO_CHROMIUM` to the absolute path of an installed Chromium-compatible executable to use it instead of the Playwright browser. [Browser driver](../../tests/Ro3Emu.Tests/Fixtures/ContentStudio/browser.cjs) · [Campaign test](../../tests/Ro3Emu.Tests/StoryOptionalSandboxTests.ContentStudio.cs)
+Set `RO3EMU_STUDIO_CHROMIUM` to the absolute path of an installed Chromium-compatible executable to use it instead of the Playwright browser. [Browser driver](../../tests/Ro3Emu.Tests/Fixtures/ContentStudio/browser.cjs) · [Draft lifecycle replay](../../tests/Ro3Emu.Tests/Fixtures/ContentStudio/drafts.cjs) · [Campaign test](../../tests/Ro3Emu.Tests/StoryOptionalSandboxTests.ContentStudio.cs)

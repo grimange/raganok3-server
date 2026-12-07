@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { verifyDraftLifecycle } = require('./drafts.cjs');
 const { chromium } = require(process.env.RO3EMU_STUDIO_PLAYWRIGHT || 'playwright');
 
 const [base, phase, output, revision] = process.argv.slice(2);
@@ -171,7 +172,7 @@ async function stage(page, slot) {
     await d.button('Cancel').click();
     await d.category('Quests').click();
     await d.view('Validation').click();
-    await page.getByText(/1 unstaged pack draft in this revision/).waitFor();
+    await page.getByText(/1 unstaged pack draft in this workspace/).waitFor();
     await d.view('Author').click();
     await screenshot(page, '01-quest-workspace', d.at('quests[0].briefing'));
     await d.button('Advanced JSON').click();
@@ -288,6 +289,7 @@ async function run() {
   try {
     await signedIn(page);
     if (phase === 'author') await authorCampaign(page);
+    else if (phase === 'drafts') await verifyDraftLifecycle(page, { base, revision, driver, screenshot });
     else if (phase === 'rollback') {
       await driver(page).view('Players').click();
       await page.getByLabel('Character', { exact: true }).fill('StudioAuthor');
