@@ -143,18 +143,18 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
 
         if (watermark <= after) return (0, false);
 
-        RollUp(db, tx, after, watermark);
-
-        int pruned;
-        using (var del = DbSql.Command(db, tx, """
-            DELETE FROM economy_entry
-            WHERE commit_seq > $after AND commit_seq <= $upto AND recorded_utc_ms < $cutoff
-            """))
+        var (operations, expected) = AttestPrunedOperations(db, tx, after, watermark);
+        int pruned = 0;
+        if (expected > 0)
         {
-            del.Parameters.AddWithValue("$after", after);
-            del.Parameters.AddWithValue("$upto", watermark);
-            del.Parameters.AddWithValue("$cutoff", ledgerCutoffUtcMs);
+            string selected = JsonSerializer.Serialize(operations);
+            RollUp(db, tx, selected);
+            using var del = DbSql.Command(db, tx,
+                "DELETE FROM economy_entry WHERE operation_id IN (SELECT value FROM json_each($operations))");
+            del.Parameters.AddWithValue("$operations", selected);
             pruned = del.ExecuteNonQuery();
+            if (pruned != expected)
+                throw new InvalidDataException("Ledger pruning removed a different number of rows than it attested.");
         }
 
         using (var advance = DbSql.Command(db, tx,
@@ -166,9 +166,38 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
         return (pruned, !reachedRecent && read == batch);
     }
 
+    /// <summary>Attest only complete operations. Invalid or partial evidence stays visible to reconciliation.</summary>
+    private (List<string> Operations, long Count) AttestPrunedOperations(SqliteConnection db, SqliteTransaction tx, long after, long watermark)
+    {
+        using var attest = DbSql.Command(db, tx, """
+            UPDATE operation_receipt AS r SET pruned_leg_count=leg_count
+            WHERE commit_seq>$after AND commit_seq<=$upto AND recorded_utc_ms<$cutoff AND leg_count>0
+              AND pruned_leg_count IS NULL AND (
+                SELECT COUNT(*)=r.leg_count AND MIN(leg_no)=0 AND MAX(leg_no)=r.leg_count-1
+                  AND MIN(commit_seq)=r.commit_seq AND MAX(commit_seq)=r.commit_seq
+                  AND MIN(recorded_utc_ms)=r.recorded_utc_ms AND MAX(recorded_utc_ms)=r.recorded_utc_ms
+                  AND MIN(source_key)=r.source_key AND MAX(source_key)=r.source_key
+                FROM economy_entry e WHERE e.operation_id=r.operation_id
+              )
+            RETURNING operation_id,leg_count
+            """);
+        attest.Parameters.AddWithValue("$after", after);
+        attest.Parameters.AddWithValue("$upto", watermark);
+        attest.Parameters.AddWithValue("$cutoff", ledgerCutoffUtcMs);
+        var operations = new List<string>();
+        long count = 0;
+        using var row = attest.ExecuteReader();
+        while (row.Read())
+        {
+            operations.Add(row.GetString(0));
+            count += row.GetInt64(1);
+        }
+        return (operations, count);
+    }
+
     /// <summary>The legs about to be pruned, summed per day into economy_daily_aggregate and per owner and day into
     /// economy_owner_daily_aggregate, in the transaction that deletes them.</summary>
-    private void RollUp(SqliteConnection db, SqliteTransaction tx, long after, long watermark)
+    private static void RollUp(SqliteConnection db, SqliteTransaction tx, string operations)
     {
         using (var agg = DbSql.Command(db, tx, """
             INSERT INTO economy_daily_aggregate(day_utc, asset_kind, asset_id, reason_code, leg_kind, entry_count, net_delta, abs_delta)
@@ -176,7 +205,7 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
                    asset_kind, asset_id, reason_code, leg_kind,
                    COUNT(*), SUM(delta), SUM(ABS(delta))
             FROM economy_entry
-            WHERE commit_seq > $after AND commit_seq <= $upto AND recorded_utc_ms < $cutoff
+            WHERE operation_id IN (SELECT value FROM json_each($operations))
             GROUP BY 1, asset_kind, asset_id, reason_code, leg_kind
             ON CONFLICT(day_utc, asset_kind, asset_id, reason_code, leg_kind) DO UPDATE SET
                 entry_count = entry_count + excluded.entry_count,
@@ -184,9 +213,7 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
                 abs_delta = abs_delta + excluded.abs_delta
             """))
         {
-            agg.Parameters.AddWithValue("$after", after);
-            agg.Parameters.AddWithValue("$upto", watermark);
-            agg.Parameters.AddWithValue("$cutoff", ledgerCutoffUtcMs);
+            agg.Parameters.AddWithValue("$operations", operations);
             agg.ExecuteNonQuery();
         }
 
@@ -197,7 +224,7 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
             SELECT owner_kind, owner_id, strftime('%Y-%m-%d', recorded_utc_ms / 1000, 'unixepoch'),
                    asset_kind, asset_id, reason_code, leg_kind, COUNT(*), SUM(delta), SUM(ABS(delta))
             FROM economy_entry
-            WHERE commit_seq > $after AND commit_seq <= $upto AND recorded_utc_ms < $cutoff
+            WHERE operation_id IN (SELECT value FROM json_each($operations))
             GROUP BY owner_kind, owner_id, 3, asset_kind, asset_id, reason_code, leg_kind
             ON CONFLICT(owner_kind, owner_id, day_utc, asset_kind, asset_id, reason_code, leg_kind) DO UPDATE SET
                 entry_count = entry_count + excluded.entry_count,
@@ -205,9 +232,7 @@ internal sealed class EconomyRetentionPlan(long ledgerCutoffUtcMs, long mailCuto
                 abs_delta = abs_delta + excluded.abs_delta
             """))
         {
-            owners.Parameters.AddWithValue("$after", after);
-            owners.Parameters.AddWithValue("$upto", watermark);
-            owners.Parameters.AddWithValue("$cutoff", ledgerCutoffUtcMs);
+            owners.Parameters.AddWithValue("$operations", operations);
             owners.ExecuteNonQuery();
         }
     }

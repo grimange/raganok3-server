@@ -59,8 +59,7 @@ internal sealed class EconomyReceiptResolveReadPlan(EconomyMutation mutation, in
         source.Parameters.AddWithValue("$key", mutation.SourceKey);
         source.Parameters.AddWithValue("$op", mutation.OperationId);
         if (source.ExecuteScalar() is null) throw new InvalidDataException("Committed receipt lost its source claim.");
-        if (mutation.IsFamily || mutation.IsProgression)
-            FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, mutation.OperationId, legCount);
+        EconomyLegEvidenceRead.RequireValid(db, tx, mutation.OperationId, legCount);
         return results;
     }
 }

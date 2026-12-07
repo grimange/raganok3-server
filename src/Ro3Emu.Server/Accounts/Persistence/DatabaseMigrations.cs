@@ -24,6 +24,7 @@ internal static partial class DatabaseMigrations
         new(8, "operation_source_operation_index", ApplyOperationSourceOperationIndex),
         new(9, "crf_quest_progress", ApplyCrfQuestProgress),
         new(10, "crf_quest_definition", ApplyCrfQuestDefinitions),
+        new(11, "economy_leg_retention", ApplyEconomyLegRetention),
     ];
 
     internal static int CurrentVersion => All[^1].Version;
@@ -206,6 +207,18 @@ internal static partial class DatabaseMigrations
             CREATE INDEX IF NOT EXISTS operation_receipt_mail_seq
                 ON operation_receipt(commit_seq)
                 WHERE command_kind >= 'mail/' AND command_kind < 'mail0';
+            """);
+    }
+
+    private static void ApplyEconomyLegRetention(SqliteConnection db, SqliteTransaction tx)
+    {
+        if (!SchemaSql.AddColumn(db, tx, "operation_receipt", "pruned_leg_count", "INTEGER CHECK(pruned_leg_count>=0)")) return;
+        // The old cursor did not identify which receipts lost rows. Freeze the uncertainty at migration time
+        // so the subsequent loss of an operation's retained legs cannot be mistaken for old pruning.
+        SchemaSql.Execute(db, tx, """
+            UPDATE operation_receipt SET pruned_leg_count=0
+            WHERE commit_seq<=(SELECT pruned_entry_seq FROM economy_meta WHERE singleton=1) AND leg_count>0
+              AND NOT EXISTS (SELECT 1 FROM economy_entry e WHERE e.operation_id=operation_receipt.operation_id)
             """);
     }
 

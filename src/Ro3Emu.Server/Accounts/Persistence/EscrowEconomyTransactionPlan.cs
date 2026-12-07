@@ -438,7 +438,7 @@ internal sealed class EscrowEconomyReceiptResolveReadPlan(EscrowEconomyIntent in
         sourceClaim.Parameters.AddWithValue("$key", intent.SourceKey);
         sourceClaim.Parameters.AddWithValue("$op", intent.OperationId);
         if (sourceClaim.ExecuteScalar() is null) throw new InvalidDataException("E03 source claim is missing.");
-        FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, intent.OperationId, legs);
+        EconomyLegEvidenceRead.RequireValid(db, tx, intent.OperationId, legs);
         return result;
     }
 }

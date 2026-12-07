@@ -89,7 +89,7 @@ internal sealed class ProgressionEconomyTransactionPlan(RoleItemPlan child, Econ
         if (legCount < 0) throw new InvalidDataException("Negative family ledger leg count.");
         row.Close();
         ValidateSource(db, tx, realm);
-        ValidateLegCount(db, tx, mutation.OperationId, legCount);
+        EconomyLegEvidenceRead.RequireValid(db, tx, mutation.OperationId, legCount);
         result = values;
         isReplay = true;
         return true;
@@ -178,9 +178,6 @@ internal sealed class ProgressionEconomyTransactionPlan(RoleItemPlan child, Econ
         source.Parameters.AddWithValue("$op", mutation.OperationId);
         if (source.ExecuteScalar() is null) throw new InvalidDataException("Family receipt lost natural source claim.");
     }
-
-    internal static void ValidateLegCount(SqliteConnection db, SqliteTransaction tx, string operation, int claimed) =>
-        FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, operation, claimed);
 
     private List<EconomyLeg> BuildLegs(
         Dictionary<(EconomyAsset Asset, EconomyLocation Location), EconomyHolding> before,

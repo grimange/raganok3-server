@@ -1,3 +1,5 @@
+using Ro3Emu.Server.Accounts.Persistence;
+
 namespace Ro3Emu.Server.Economy;
 
 public enum EconomyLegKind { Source = 1, Sink = 2, Transfer = 3, Metadata = 4 }
@@ -108,6 +110,7 @@ public sealed record EconomyReceipt(long CommitSequence, string OperationId, int
     public string CommandKind { get; init; } = "";
     /// <summary>The durable compaction marker replaced the intent that carried EXP evidence.</summary>
     public bool PayloadCompacted { get; init; }
+    internal EconomyLegEvidence LedgerLegEvidence { get; init; }
     public EconomyRewardEvidence? RewardEvidence { get; init; }
     public long? BeforeProgressRevision { get; init; }
     public long? AfterProgressRevision { get; init; }
@@ -134,10 +137,10 @@ public sealed record EconomyLedgerWindow(string RealmId, string CatalogVersion, 
     /// <summary>Receipts read whose intent was compacted, including those at or before the opening cut.</summary>
     public int CompactedReceipts { get; init; }
 
-    /// <summary>Watermark through which row-level ledger legs can have been pruned.</summary>
+    /// <summary>Retention scan cursor. Operations at or below it can still have all their legs.</summary>
     public long PrunedEntrySequence { get; init; }
 
-    internal IReadOnlyList<long> ExpiredReceiptGapEnds { get; init; } = [];
+    internal IReadOnlyList<long> ReceiptGapEnds { get; init; } = [];
     internal IReadOnlyList<EconomyStarterAppraisal> HistoricalStarterGrants { get; init; } = [];
 }
 

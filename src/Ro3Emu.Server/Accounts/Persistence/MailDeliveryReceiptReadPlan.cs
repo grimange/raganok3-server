@@ -55,7 +55,7 @@ internal sealed class MailDeliveryReceiptReadPlan(string sourceKey, long role, s
                 throw new InvalidDataException("Committed mail delivery has a foreign realm.");
         if (compacted)
             return ReadCompactedReplay(db, tx, realm, operation);
-        FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, operation, legs);
+        EconomyLegEvidenceRead.RequireValid(db, tx, operation, legs);
 
         using var intent = JsonDocument.Parse(payload);
         var root = intent.RootElement;

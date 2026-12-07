@@ -70,8 +70,9 @@ conflict.
   twice, but it is no longer answered with its old result, which only a retry within seconds of the commit needs.
   Kept forever, the child results and owner acknowledgements of monster kills grew a small realm by about 3 GB a week
   (issue #473). The ledger reader exposes the stored marker on each receipt in the window as `PayloadCompacted`
-  and counts compacted receipts read in `CompactedReceipts`. It still checks sequence, available legs and source
-  claims. Intent-dependent checks require the retained payload. A compacted reward's unavailable EXP evidence is
+  and counts compacted receipts read in `CompactedReceipts`. It still checks sequence, leg counts and numbering,
+  source linkage, legal reasons and locations, and transfer pairs for the rows that remain. The checker reports
+  `ledger/compacted` for intent-dependent checks in the cut. A compacted reward's unavailable EXP evidence is
   a coverage limitation. Missing or invalid EXP on a receipt with its payload still present is corruption.
   Progression checks resume from the next retained reward's validated after-state. They still check later receipts,
   the closing progression when it has an anchor, and any backwards revisions relative to a retained witness.
@@ -84,25 +85,32 @@ conflict.
   replay key is copied into `mail_delivery_replay` first, then its payload is compacted like any other receipt;
   `MailDeliveryReceiptReadPlan` answers a returning delivery key from that table.
 - **Ledger pruning** (`Accounts/Persistence/EconomyRetentionPlan.cs`, option `LedgerDays`, 3). Older legs roll into
-  `economy_daily_aggregate` (day, asset, reason, leg kind) and `economy_owner_daily_aggregate` (the same per owner) in
-  the transaction that deletes them. Panel totals, a character's totals and the suspicion window add these sums, so only
-  row-level detail is lost; legs pruned before the per-owner table existed count in the global sums only.
-  A reconciliation cut crossing `pruned_entry_seq` has `ledger/pruned` coverage and omits exact whole-window
-  asset and location residuals. The retained suffix still has leg, fingerprint and balance checks, and intact
-  receipt payloads still supply their own evidence, including EXP.
+  `economy_daily_aggregate` (day, asset, reason, leg kind) and `economy_owner_daily_aggregate` (the same per owner).
+  In the same transaction, pruning records `operation_receipt.pruned_leg_count` for each complete operation it rolls
+  up and deletes. Partial or mismatched leg sets stay available for audit. Panel and suspicion totals still include
+  the rollups. Legs pruned before the per-owner table existed count in the global sums only.
+  `economy_meta.pruned_entry_seq` is a scan cursor. A receipt with a future timestamp can still have all its rows
+  below it. Reconciliation and replay check the retained rows, and intact payloads still supply evidence such as
+  resolved EXP. A cut reports `ledger/pruned` only when it includes an operation whose legs were actually pruned.
+  Migration v11 records a zero attestation for positive-count operations that already had no rows below the old
+  cursor. That historical absence yields `ledger/legacy-prune` coverage. If an operation still had rows at migration,
+  their subsequent disappearance is corruption. A read-only pre-v11 file can only report the historical uncertainty.
+  Actual gaps suppress exact whole-window asset and location residuals. Fingerprint continuity is checked within
+  each retained segment, and the opening and closing balances anchor the adjacent retained segments.
 - **Expiry** (`Accounts/Persistence/ReceiptExpiryPlan.cs`, option `ExpireDays`, 3, never before `Days`, `LedgerDays` or
   `MailDays`). A compacted receipt still kept about 1 KB forever (issue #667). Once a single-use receipt is behind both
-  the compaction and the ledger pruning watermarks and past the window, the receipt and its source claim are deleted.
+  the compaction and ledger scan cursors and past the window, expiry requires the compaction marker, its natural-source
+  claim, no surviving leg or owner acknowledgement, and a positive pruning attestation or a zero-leg receipt.
   Single use means an explicit kind with the exact key shape its builder mints (`Accounts/Persistence/SingleUseSources.cs`):
   monster kills `kill/{realm}/{run}/{generation}` (three server GUIDs, `RewardSourceId`), gathering, the per-call
   `{kind}/{role}/{guid}` keys of login reconciles, item-consuming casts, EXP and bound grants, and quest awards
   `task/{role}/{quest}/{count}/{daily epoch}/{weekly epoch}` once their day closed (epochs only move forward and the
   completion count commits with the award; the week is not waited for, since the walk passes each receipt once). Starter kits, daily resets, mail and escrow stay compacted.
-  Kills a dungeon reward obligation names (`KillSourceKey`) stay. Each batch that deletes something writes
-  `economy_expiry(from_seq, to_seq, expired)`; the ledger reader accepts a sequence gap only inside those ranges, requires
-  each range to miss exactly its count (a lost kept receipt is still corruption), and reports `ledger/expired` coverage
-  for a window that contains one. A witnessed gap interrupts the progression chain until retained evidence anchors
-  it again. The walk starts from `economy_meta.expired_seq`.
+  Kills a dungeon reward obligation names (`KillSourceKey`) stay. Each consecutive run of deleted receipts writes
+  `economy_expiry(from_seq, to_seq, expired)`. The reader also supports historical counted batches that contain kept
+  receipts. It verifies the full count of a batch even when a historical closing cut splits it, and reports
+  `ledger/expired` only for a cut containing an actual gap. An expired receipt can leave both asset and progression
+  evidence unavailable until the next retained segment. The walk starts from `economy_meta.expired_seq`.
 - New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
   `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).
 

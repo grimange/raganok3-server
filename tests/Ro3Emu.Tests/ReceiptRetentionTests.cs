@@ -516,8 +516,8 @@ public sealed class ReceiptRetentionTests : IDisposable
         using (var db = _accounts.Open())
         using (var tx = db.BeginTransaction(deferred: true))
         {
-            FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, op, 2);
-            FamilyEconomyTransactionPlan.ValidateLegCount(db, tx, op2, 2);
+            EconomyLegEvidenceRead.RequireValid(db, tx, op, 2);
+            EconomyLegEvidenceRead.RequireValid(db, tx, op2, 2);
         }
 
         // Panel economy summary includes economy_daily_aggregate totals for pruned history when unfiltered by role/account.

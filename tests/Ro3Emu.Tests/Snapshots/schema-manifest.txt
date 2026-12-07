@@ -1,4 +1,4 @@
-user_version=10
+user_version=11
 table account
   col created_utc TEXT nn=1 pk=0 def=
   col name TEXT nn=0 pk=1 def=
@@ -358,6 +358,7 @@ table operation_receipt
   col leg_count INTEGER nn=1 pk=0 def=
   col operation_id TEXT nn=0 pk=1 def=
   col outcome BLOB nn=1 pk=0 def=
+  col pruned_leg_count INTEGER nn=0 pk=0 def=
   col realm_id TEXT nn=1 pk=0 def=
   col recorded_utc_ms INTEGER nn=1 pk=0 def=
   col request_fingerprint TEXT nn=1 pk=0 def=

@@ -53,8 +53,10 @@ internal sealed class EconomyEnvelopePlan(RoleItemPlan child, EconomyEnvelope en
             object?[] children = EconomyTransactionPlan.DecodeChildReceipts((byte[])row.GetValue(8));
             if (children.Length != child.ChildCount || row.GetInt32(9) < 0)
                 throw new InvalidDataException("Committed E05d receipt has an invalid result or leg count.");
+            long legCount = row.GetInt64(9);
             string realm = row.GetString(10);
             row.Close();
+            EconomyLegEvidenceRead.RequireValid(db, tx, envelope.OperationId, legCount);
             VerifyClaim(db, tx, realm);
             result = children;
             replay = true;

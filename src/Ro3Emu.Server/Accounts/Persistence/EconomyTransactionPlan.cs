@@ -61,8 +61,10 @@ internal sealed class EconomyTransactionPlan(RoleItemPlan child, EconomyMutation
                 throw new InvalidDataException("Committed economic receipt has an invalid leg count.");
             ValidateChildReceipts(original, child.Parts[0] is ItemDeltaWritePlan replayDelta
                 ? replayDelta.ExpectedReceiptCount : -1, mutation.CommandKind);
+            long legCount = row.GetInt64(8);
             string storedRealm = row.GetString(7);
             row.Close();
+            EconomyLegEvidenceRead.RequireValid(db, tx, mutation.OperationId, legCount);
             using var meta = DbSql.Command(db, tx, "SELECT realm_id FROM economy_meta WHERE singleton=1");
             if (meta.ExecuteScalar() is not string actualRealm || actualRealm != storedRealm)
                 throw new InvalidDataException("Committed purchase receipt has a foreign realm identity.");

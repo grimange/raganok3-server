@@ -35,8 +35,10 @@ internal sealed class EconomyEnvelopeResolveReadPlan(EconomyEnvelope envelope, i
         var children = EconomyTransactionPlan.DecodeChildReceipts((byte[])row.GetValue(9));
         if (children.Length != childCount || row.GetInt32(10) < 0)
             throw new InvalidDataException("Committed E05d child receipt count is invalid.");
+        long legCount = row.GetInt64(10);
         string realm = row.GetString(0);
         row.Close();
+        EconomyLegEvidenceRead.RequireValid(db, tx, envelope.OperationId, legCount);
         using var meta = DbSql.Command(db, tx, "SELECT realm_id FROM economy_meta WHERE singleton=1");
         if (meta.ExecuteScalar() is not string actual || actual != realm)
             throw new InvalidDataException("Committed E05d receipt has a foreign realm identity.");

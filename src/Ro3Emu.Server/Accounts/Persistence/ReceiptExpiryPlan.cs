@@ -9,12 +9,12 @@ namespace Ro3Emu.Server.Accounts.Persistence;
 /// quest award or gathering still kept about 1 KB forever, for an idempotency no later request can need:
 /// - **Single use:** the kind and key shapes of <see cref="SingleUseSources"/>, keys no later request can produce again; a
 ///   replay of the operation itself comes within seconds of its commit (a lost acknowledgement or a crash).
-/// - **Settled:** only receipts behind both watermarks, so the payload is compacted and the ledger legs are already rolled
-///   into <c>economy_daily_aggregate</c>; a receipt that still has legs or an owner acknowledgement is skipped.
+/// - **Settled:** requires the compaction marker and pruning attestation (or a zero-leg receipt).
+///   Receipts with surviving legs, lost source claims or owner acknowledgements stay available to the audit.
 /// - **Kept:** every other kind, any key of another shape, and the terminal kills dungeon reward obligations name
 ///   (<paramref name="keep"/>), which the ledger audit re-checks while their earned receipt is whole.
-/// - **Accounted:** each batch that deleted something records <c>economy_expiry(from_seq, to_seq, expired)</c>, so the ledger
-///   audit tells the gaps from a lost receipt: a range must miss exactly that many sequences.
+/// - **Accounted:** each consecutive run deleted records its exact bounds in <c>economy_expiry</c>. Older counted
+///   batches can also include kept sequences.
 /// </summary>
 internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long futureUtcMs, int batch, IReadOnlySet<string> keep) : DbPlan
 {
@@ -58,14 +58,6 @@ internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long fu
             }
         }
         int expired = Delete(db, tx, due);
-        if (expired > 0)
-        {
-            using var range = DbSql.Command(db, tx, "INSERT INTO economy_expiry(from_seq,to_seq,expired) VALUES($from,$to,$expired)");
-            range.Parameters.AddWithValue("$from", after + 1);
-            range.Parameters.AddWithValue("$to", watermark);
-            range.Parameters.AddWithValue("$expired", expired);
-            range.ExecuteNonQuery();
-        }
         if (watermark > after)
         {
             using var advance = DbSql.Command(db, tx, "UPDATE economy_meta SET expired_seq=$seq WHERE singleton=1 AND expired_seq<$seq");
@@ -75,29 +67,55 @@ internal sealed class ReceiptExpiryPlan(long cutoffUtcMs, long nowUtcMs, long fu
         return new Batch(expired, passed, !reachedRecent && read == batch);
     }
 
-    /// <summary>Deletes the due receipts with their source claims, skipping one that still has legs or an acknowledgement.</summary>
     private static int Delete(SqliteConnection db, SqliteTransaction tx, List<(string Operation, long Sequence, string Source)> due)
     {
-        using var held = DbSql.Command(db, tx, """
-            SELECT (SELECT COUNT(*) FROM economy_entry WHERE operation_id=$op)+(SELECT COUNT(*) FROM owner_operation_receipt WHERE operation_id=$op)
+        using var eligible = DbSql.Command(db, tx, """
+            SELECT 1 FROM operation_receipt r
+            WHERE r.operation_id=$op AND r.intent_payload=$marker AND r.outcome=X''
+              AND (r.leg_count=0 AND r.pruned_leg_count IS NULL
+                   OR r.leg_count>0 AND r.pruned_leg_count=r.leg_count)
+              AND NOT EXISTS (SELECT 1 FROM economy_entry e WHERE e.operation_id=r.operation_id)
+              AND NOT EXISTS (SELECT 1 FROM owner_operation_receipt o WHERE o.operation_id=r.operation_id)
+              AND EXISTS (SELECT 1 FROM operation_source s WHERE s.operation_id=r.operation_id
+                          AND s.source_key=r.source_key AND s.realm_id=r.realm_id)
             """);
-        var heldOp = held.Parameters.Add("$op", SqliteType.Text);
+        eligible.Parameters.AddWithValue("$marker", ReceiptBlobs.CompactedPayload);
+        var eligibleOp = eligible.Parameters.Add("$op", SqliteType.Text);
         using var source = DbSql.Command(db, tx, "DELETE FROM operation_source WHERE source_key=$source AND operation_id=$op");
         var sourceOp = source.Parameters.Add("$op", SqliteType.Text);
-        var sourceKey = source.Parameters.Add("$source", SqliteType.Text); // operation_source_key: the claim is found by its key
+        var sourceKey = source.Parameters.Add("$source", SqliteType.Text);
         using var receipt = DbSql.Command(db, tx, "DELETE FROM operation_receipt WHERE operation_id=$op AND commit_seq=$seq");
         var receiptOp = receipt.Parameters.Add("$op", SqliteType.Text);
         var receiptSeq = receipt.Parameters.Add("$seq", SqliteType.Integer);
         int expired = 0;
+        long first = 0, last = 0;
         foreach (var (op, seq, key) in due)
         {
-            heldOp.Value = op;
-            if ((long)held.ExecuteScalar()! != 0) continue;
+            eligibleOp.Value = op;
+            if (eligible.ExecuteScalar() is null) continue;
             (sourceOp.Value, sourceKey.Value) = (op, key);
             source.ExecuteNonQuery();
             (receiptOp.Value, receiptSeq.Value) = (op, seq);
             expired += receipt.ExecuteNonQuery();
+            if (first != 0 && seq != last + 1)
+            {
+                RecordRun(db, tx, first, last);
+                first = 0;
+            }
+            if (first == 0) first = seq;
+            last = seq;
         }
+        if (first != 0) RecordRun(db, tx, first, last);
         return expired;
+    }
+
+    private static void RecordRun(SqliteConnection db, SqliteTransaction tx, long first, long last)
+    {
+        using var range = DbSql.Command(db, tx,
+            "INSERT INTO economy_expiry(from_seq,to_seq,expired) VALUES($from,$to,$expired)");
+        range.Parameters.AddWithValue("$from", first);
+        range.Parameters.AddWithValue("$to", last);
+        range.Parameters.AddWithValue("$expired", last - first + 1);
+        range.ExecuteNonQuery();
     }
 }

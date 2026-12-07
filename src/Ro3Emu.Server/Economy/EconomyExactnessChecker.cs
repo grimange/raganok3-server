@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using Ro3Emu.Server.Accounts.Persistence;
 
 namespace Ro3Emu.Server.Economy;
 
@@ -50,12 +51,20 @@ public static class EconomyExactnessChecker
                 Unknown("ledger/cut", "Ledger identity or actual committed range differs from the snapshots");
 
             ValidateLedger(ledger, issues);
-            bool pruned = ledger.FromExclusive < ledger.ThroughInclusive && ledger.FromExclusive < ledger.PrunedEntrySequence;
-            if (!pruned) ReconcileHoldings(before, after, ledger, assets, locations, issues);
-            else if (!issues.Any(i => i.Kind == EconomyIssueKind.Coverage && i.Key == "ledger/pruned"))
-                Unknown("ledger/pruned", "Requested range lacks row-level ledger legs.");
-            ValidateFingerprints(opening, closing, ledger, pruned, appraisals, issues);
-            ValidateCommittedBalances(pruned ? after : before, ledger, pruned, issues);
+            var gaps = ledger.ReceiptGapEnds.Concat(ledger.Receipts
+                .Where(r => r.LedgerLegEvidence != EconomyLegEvidence.Available).Select(r => r.CommitSequence))
+                .Distinct().Order().ToArray();
+            if (gaps.Length == 0) ReconcileHoldings(before, after, ledger, assets, locations, issues);
+            if (ledger.Receipts.Any(r => r.PayloadCompacted))
+                Unknown("ledger/compacted", "Receipt compaction removed semantic intent and result evidence.");
+            ValidateFingerprints(opening, closing, ledger, gaps, appraisals, issues);
+            var commits = ledger.Legs.GroupBy(x => x.CommitSequence);
+            if (gaps.Length == 0) ValidateCommittedBalances(before, commits.OrderBy(x => x.Key), 1, issues);
+            else
+            {
+                ValidateCommittedBalances(before, commits.Where(x => x.Key < gaps[0]).OrderBy(x => x.Key), 1, issues);
+                ValidateCommittedBalances(after, commits.Where(x => x.Key > gaps[^1]).OrderByDescending(x => x.Key), -1, issues);
+            }
             ValidateRewardProgress(opening, closing, ledger, issues);
         }
         var verdict = issues.Any(x => x.Kind == EconomyIssueKind.Corruption) ? EconomyVerdict.Fail
@@ -105,11 +114,11 @@ public static class EconomyExactnessChecker
     {
         var roles = ledger.Receipts.OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).GroupBy(x => x.ActorRoleId);
         foreach (var receipts in roles.Where(g => g.Any(r => EconomyMutation.IsRewardCommand(r.CommandKind))))
-            ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ExpiredReceiptGapEnds, issues);
+            ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ReceiptGapEnds, issues);
     }
 
     private static void ValidateRoleProgress(long role, IEnumerable<EconomyReceipt> receipts, EconomySnapshot opening,
-        EconomySnapshot closing, IReadOnlyList<long> expiredGapEnds, List<EconomyIssue> issues)
+        EconomySnapshot closing, IReadOnlyList<long> receiptGapEnds, List<EconomyIssue> issues)
     {
         string roleKey = "progress/" + role;
         if (!opening.Progress.TryGetValue(role, out var known))
@@ -123,7 +132,7 @@ public static class EconomyExactnessChecker
         int nextGap = 0;
         foreach (var receipt in receipts)
         {
-            while (nextGap < expiredGapEnds.Count && expiredGapEnds[nextGap] < receipt.CommitSequence)
+            while (nextGap < receiptGapEnds.Count && receiptGapEnds[nextGap] < receipt.CommitSequence)
             {
                 known = null;
                 revisionContinuous = false;
@@ -147,7 +156,7 @@ public static class EconomyExactnessChecker
                 known = null;
             if (reward) known = ReadRewardTransition(receipt.RewardEvidence, known, key, issues);
         }
-        if (nextGap < expiredGapEnds.Count)
+        if (nextGap < receiptGapEnds.Count)
         {
             known = null;
             revisionContinuous = false;
@@ -289,10 +298,15 @@ public static class EconomyExactnessChecker
             if (leg.Kind == EconomyLegKind.Metadata && (string.IsNullOrEmpty(leg.BeforeFingerprint) || string.IsNullOrEmpty(leg.AfterFingerprint)))
                 Fail(key, "Metadata change lacks before/after evidence");
         }
+        var legCounts = ledger.Legs.GroupBy(x => x.OperationId, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Count(), StringComparer.Ordinal);
         foreach (var receipt in ledger.Receipts)
-            if (receipt.CommitSequence > ledger.PrunedEntrySequence &&
-                ledger.Legs.Count(x => x.OperationId == receipt.OperationId) != receipt.LegCount)
+        {
+            int actual = legCounts.GetValueOrDefault(receipt.OperationId);
+            bool unavailable = receipt.LedgerLegEvidence is EconomyLegEvidence.Pruned or EconomyLegEvidence.LegacyUnavailable;
+            if (unavailable ? actual != 0 || receipt.LegCount <= 0 : actual != receipt.LegCount)
                 Fail($"receipt/{receipt.OperationId}", "Receipt leg count mismatch");
+        }
         foreach (var edge in ledger.Legs.Where(x => x.Kind == EconomyLegKind.Transfer).GroupBy(x => (x.OperationId, x.EdgeNumber)))
         {
             var legs = edge.ToArray();
@@ -302,7 +316,7 @@ public static class EconomyExactnessChecker
         }
     }
 
-    private static void ValidateIdentity(EconomyAsset asset, EconomyLocation location, string key, List<EconomyIssue> issues)
+    internal static void ValidateIdentity(EconomyAsset asset, EconomyLocation location, string key, List<EconomyIssue> issues)
     {
         if (!Enum.IsDefined(asset.Kind) || asset.Id <= 0 || asset.Epoch == null || !Enum.IsDefined(location.Owner.Kind) ||
             !Enum.IsDefined(location.Compartment) || string.IsNullOrWhiteSpace(location.Owner.Id) || string.IsNullOrWhiteSpace(location.Key) ||
@@ -311,9 +325,9 @@ public static class EconomyExactnessChecker
     }
 
     private static void ValidateFingerprints(EconomySnapshot opening, EconomySnapshot closing, EconomyLedgerWindow ledger,
-        bool pruned, List<EconomyStarterAppraisal> appraisals, List<EconomyIssue> issues)
+        long[] gaps, List<EconomyStarterAppraisal> appraisals, List<EconomyIssue> issues)
     {
-        var initial = (pruned ? [] : opening.Holdings).Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
+        var initial = opening.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
         var final = closing.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
@@ -322,22 +336,39 @@ public static class EconomyExactnessChecker
             ? ledger.HistoricalStarterGrants.ToDictionary(g => new BalanceKey(g.Asset, g.Location))
             : [];
         var order = ledger.Receipts.GroupBy(x => x.OperationId).ToDictionary(x => x.Key, x => x.First().CommitOrder);
+        int nextGap = 0;
         foreach (var leg in ledger.Legs.OrderBy(x => x.CommitSequence).ThenBy(x => order.GetValueOrDefault(x.OperationId)).ThenBy(x => x.LegNumber))
         {
+            if (SkipGapsBefore(leg.CommitSequence))
+            {
+                states.Clear();
+                originalGrants.Clear();
+            }
             var key = new BalanceKey(leg.Asset, leg.Location);
             if (leg.Asset.Kind == EconomyAssetKind.Item &&
                 ((leg.Delta < 0 && string.IsNullOrEmpty(leg.BeforeFingerprint)) || (leg.Delta > 0 && string.IsNullOrEmpty(leg.AfterFingerprint))))
                 issues.Add(new(EconomyIssueKind.Coverage, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Item debit/credit lacks fingerprint evidence"));
             if (leg.BeforeFingerprint == null && leg.AfterFingerprint == null && !initial.ContainsKey(key) && !final.ContainsKey(key)) continue;
-            if ((!pruned || states.ContainsKey(key)) && !Matches(key, leg.BeforeFingerprint))
+            // Missing counts have already failed validation; any surviving rows in that commit still
+            // provide their own leg evidence but cannot connect to either adjacent state.
+            if (nextGap < gaps.Length && gaps[nextGap] == leg.CommitSequence) continue;
+            if ((nextGap == 0 || states.ContainsKey(key)) && !Matches(key, leg.BeforeFingerprint))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Before fingerprint does not match the committed state chain"));
             if (originalGrants.TryGetValue(key, out var grant) && grant.GrantOperationId != leg.OperationId)
                 originalGrants.Remove(key);
             states[key] = leg.AfterFingerprint;
         }
-        foreach (var key in pruned ? states.Keys.AsEnumerable() : states.Keys.Concat(final.Keys).Distinct())
+        if (nextGap < gaps.Length) return; // closing is separated from every last-seen state
+        foreach (var key in gaps.Length > 0 ? states.Keys.AsEnumerable() : states.Keys.Concat(final.Keys).Distinct())
             if (!Matches(key, final.GetValueOrDefault(key)))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{key}", "Closing instance fingerprint differs from ledger evidence"));
+
+        bool SkipGapsBefore(long sequence)
+        {
+            int previous = nextGap;
+            while (nextGap < gaps.Length && gaps[nextGap] < sequence) nextGap++;
+            return previous != nextGap;
+        }
 
         bool Matches(BalanceKey key, string? witnessed)
         {
@@ -350,15 +381,13 @@ public static class EconomyExactnessChecker
         }
     }
 
-    private static void ValidateCommittedBalances(Dictionary<BalanceKey, BigInteger> endpoint, EconomyLedgerWindow ledger,
-        bool pruned, List<EconomyIssue> issues)
+    private static void ValidateCommittedBalances(Dictionary<BalanceKey, BigInteger> endpoint,
+        IEnumerable<IGrouping<long, EconomyLeg>> commits, int direction, List<EconomyIssue> issues)
     {
         var state = new Dictionary<BalanceKey, BigInteger>(endpoint);
-        var commits = ledger.Legs.GroupBy(x => x.CommitSequence);
-        // After pruning, the closing snapshot can anchor the retained suffix.
-        foreach (var commit in pruned ? commits.OrderByDescending(x => x.Key) : commits.OrderBy(x => x.Key))
+        foreach (var commit in commits)
         {
-            foreach (var leg in commit) Add(state, new(leg.Asset, leg.Location), pruned ? -(BigInteger)leg.Delta : leg.Delta);
+            foreach (var leg in commit) Add(state, new(leg.Asset, leg.Location), (BigInteger)leg.Delta * direction);
             foreach (var key in commit.Select(x => new BalanceKey(x.Asset, x.Location)).Distinct())
                 if (state[key] < 0 || state[key] > long.MaxValue)
                     issues.Add(new(EconomyIssueKind.Corruption, $"balance/{commit.Key}/{key}", "Committed balance underflow/overflow"));

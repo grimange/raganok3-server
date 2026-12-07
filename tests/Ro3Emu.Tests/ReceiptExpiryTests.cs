@@ -140,11 +140,11 @@ public sealed class ReceiptExpiryTests : IDisposable
         var after = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", expiredThrough, recent);
         Assert.DoesNotContain(after.Issues, i => i.Key is "ledger/expired" or "ledger/expiry-cut");
 
-        // A kept receipt lost inside the range is still corruption.
+        // A kept receipt between exact expiry ranges is still corruption.
         FixtureSql.Execute(_accounts, "DELETE FROM operation_source WHERE source_key='monster:other-shape'");
         FixtureSql.Execute(_accounts, "DELETE FROM operation_receipt WHERE source_key='monster:other-shape'");
         var tampered = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, recent);
-        Assert.Contains(tampered.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key.StartsWith("ledger/expiry/", StringComparison.Ordinal));
+        Assert.Contains(tampered.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key.StartsWith("ledger/sequence/", StringComparison.Ordinal));
         Assert.Equal(EconomyVerdict.Fail, EconomyExactnessChecker.Check(opening, closing, tampered).Verdict);
     }
 
@@ -164,21 +164,26 @@ public sealed class ReceiptExpiryTests : IDisposable
     }
 
     [Fact]
-    public async Task ACutInsideAnExpiryRangeIsCoverageUnlessMoreAreMissingThanItDeleted()
+    public async Task AHistoricalCutInsideAnExpiryRangeChecksTheCountAndReportsOnlyRealGaps()
     {
         Kill(KillKey(), 10);
         long kept = Kill("monster:kept", 20);
         Kill(KillKey(), 30);
         await ExpireAsync();
-        Assert.Equal(1, Count("SELECT COUNT(*) FROM economy_expiry"));
+        Assert.Equal(2, Count("SELECT COUNT(*) FROM economy_expiry"));
+        Assert.Equal(0, Count("SELECT COUNT(*) FROM economy_expiry WHERE from_seq<>to_seq OR expired<>1"));
+        // Replace the exact runs with the counted batch an earlier writer would have produced.
+        FixtureSql.Execute(_accounts, "DELETE FROM economy_expiry; INSERT INTO economy_expiry VALUES(1,3,2)");
+        var retainedOnly = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", kept - 1, kept);
+        Assert.DoesNotContain(retainedOnly.Issues, i => i.Key.StartsWith("ledger/expir", StringComparison.Ordinal));
+        Assert.True(retainedOnly.CompleteHistory);
+        var cutWithGap = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, kept);
+        Assert.Contains(cutWithGap.Issues, i => i.Key == "ledger/expired");
+        Assert.DoesNotContain(cutWithGap.Issues, i => i.Kind == EconomyIssueKind.Corruption);
 
-        var cut = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, kept);
-        Assert.Contains(cut.Issues, i => i.Key == "ledger/expiry-cut");
-        Assert.DoesNotContain(cut.Issues, i => i.Kind == EconomyIssueKind.Corruption);
-
-        FixtureSql.Execute(_accounts, "UPDATE economy_expiry SET expired=1, to_seq=to_seq+5");
-        var short1 = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, kept + 1);
-        Assert.Contains(short1.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key.StartsWith("ledger/expiry/", StringComparison.Ordinal));
+        FixtureSql.Execute(_accounts, "UPDATE economy_expiry SET expired=1");
+        var damaged = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", kept - 1, kept);
+        Assert.Contains(damaged.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key.StartsWith("ledger/expiry/", StringComparison.Ordinal));
     }
 
     [Fact]
