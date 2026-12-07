@@ -1,23 +1,35 @@
 # RO3 Custom RPG Foundation
 
-## Operator-approved project vision
+## Phase 1 closure
 
-| Phase | Outcome |
-| --- | --- |
-| 1A | SCE MVP |
-| 1B | SCE Alpha — comprehensive content engine expansion |
-| 1C | SCE Beta — content authoring and administration |
-| 1D | SCE v1.0 — integrated server qualification |
-| 2 | Reconstructed client transformation |
-| 3 | RPG gameplay experiments |
+On 2026-12-08 the operator accepted CRF-21 and CRF-23 and closed Phase 1A–1D for the independently qualified opt-in Linux desktop server scope. The immutable **SCE v1.0 product baseline** is `ad99307b8746bc865c795a0d09836f6bcdbe8e9e` (tree `735d2f7304453d75f081ffd39788ce82457082d6`). Use the full commit ID to reproduce that product as `crf/desktop` advances. The independently reviewed **readiness report** is pinned separately at `c187c555a9015f2b404afb84f6b7ace055ac81e8`. The operator accepted its **Ready with Conditions** disposition. The original approved vision remains at `44c209638971750a7eeaf1cf49ec700dd6f31c66`. [Accepted product](https://github.com/grimange/raganok3-server/commit/ad99307b8746bc865c795a0d09836f6bcdbe8e9e) · [Reviewed readiness report](https://github.com/grimange/raganok3-server/blob/c187c555a9015f2b404afb84f6b7ace055ac81e8/docs/systems/sce-v1-readiness.md) · [Approved vision](https://github.com/grimange/raganok3-server/blob/44c209638971750a7eeaf1cf49ec700dd6f31c66/docs/systems/crf-vision.md)
 
-Operator acceptance of CRF-7 closed Phase 1A at the immutable SCE MVP baseline `4c12caeb79033153051c126c67397426c0db1794`, independently qualified across M1–M6. The Phase 1B roadmap expands that baseline. Phase 1 concludes with SCE v1.0 qualification in Phase 1D. [Accepted MVP revision](https://github.com/grimange/raganok3-server/commit/4c12caeb79033153051c126c67397426c0db1794) · [SCE Alpha roadmap](sce-alpha.md)
+| Milestone | Status and accepted revision | Kaneo evidence |
+| --- | --- | --- |
+| 1A · SCE MVP | **Closed** at [`4c12caeb79033153051c126c67397426c0db1794`](https://github.com/grimange/raganok3-server/commit/4c12caeb79033153051c126c67397426c0db1794) | CRF-7 independent M1–M6 `QA_PASS` `tkek96wuped73y7hb83wfjj1` and operator acceptance `bb1frkiyj0rq6ynrayqi45hk` |
+| 1B · SCE Alpha | **Closed** at [`a5da489b805a2031c8f72dff6ffebc995f65fcc5`](https://github.com/grimange/raganok3-server/commit/a5da489b805a2031c8f72dff6ffebc995f65fcc5) | CRF-18 independent A1–A6 `QA_PASS` `wbaup5e8elv5wzoxxge9h3xm` and operator acceptance `m414vqqdjdr6okku0uyc0lga`. CRF-19 records the economy witness follow-up. |
+| 1C · SCE Beta | **Closed** at the v1.0 product revision | CRF-20 independent managed workflow and RIL-I01–I07 `QA_PASS` `t54oidii55hzolmokf7hhct2` and operator acceptance `jhjvkpslalgtd2hqip4cpv3v` |
+| 1D · SCE v1.0 | **Closed** at the v1.0 product revision | CRF-21 independent `QA_PASS` `a947dkbvskb73lkld7a96qfe` and operator acceptance `ywbwvt86ffp3dflg593jos5l` |
+| Phase 1 readiness audit | **Accepted** at the reviewed report revision | CRF-23 independent audit `QA_PASS` `pry1ilhel5h6msf442zl9g47` and operator acceptance `griemc32po22492e3gon3gsp` |
 
-Operator acceptance of CRF-18 closed Phase 1B at `a5da489b805a2031c8f72dff6ffebc995f65fcc5` after independent A1–A6 qualification. CRF-20 tracks the managed authoring and administration workflow in Phase 1C. [SCE Alpha closure and limitations](sce-alpha.md#phase-1b-closure) · [SCE Beta](sce-beta.md)
+### Qualified scope and limitations
 
-The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e`. CRF-21 retains the independent SCE v1.0 `QA_PASS` at that same revision, with final operator acceptance pending. The readiness report traces the approved vision to delivered capabilities and records the recommended closure disposition. [SCE v1.0 readiness and completeness](sce-v1-readiness.md)
+The accepted engine runs external JSON packs on the ordinary server routes with CRF explicitly enabled. CRF-21's Lantern Road and Trail Crossing campaign covered the managed panel, server-authoritative objectives and services, timed encounters, cooperative dungeon rewards, failure and restart recovery, and content rollback on the same player database. The campaign combined schemas 1 and 8. Support for intermediate schemas is documented by the pinned loader and separate feature fixtures. See the original report and Kaneo review for the evidence and coverage of each capability. [Pack format](crf-content-packs.md) · [Managed authoring workflow](sce-beta.md)
+
+- The **dedicated authoring CLI** remains an unfulfilled requirement of the approved vision. The operator explicitly carried it forward as a non-blocking follow-up. Use the managed JSON panel and documented manifests for the accepted workflow.
+- The engine uses compatible RO3 scenes, assets and economy catalogue data. Broader quest branching, regional rules, progression, and author-defined drops and currencies remain partial. Raids, new maps and assets, and autonomous-player planning and policy remain deferred. Controlled scripting remains conditional on a demonstrated authoring need. [Alpha capability scope](sce-alpha.md#capability-scope)
+- Realm-wide economy reconciliation remains **NotMeasured**. The campaign reconciled covered assets and locations, with 11 mutation families uncovered, one synthetic currency unclassified and some historical and progression witnesses unavailable. CRF-22 remains the separate REB initiative for production-scale settlement performance and storage growth. [Settlement coverage](durable-settlement.md)
+- Linux desktop qualification used disposable loopback hosts and synthetic fixtures. Windows, matched-export and player-visible client behavior, external autonomous-player integration, production load and public hosting, and physical database-loss restore remain outside that qualification. Same-database content rollback is covered. The original regression skips and generated protobuf warnings remain recorded in the audit. CRF-2 remains a non-blocking desktop readiness and unchanged-client compatibility probe. [Desktop operating model](../guide/crf-desktop.md)
+
+### Roadmap after v1.0
+
+**SCE Content Studio** is the proposed next post-v1.0 enhancement. It belongs inside the existing RO3Emu web panel and must use the panel's native theme and existing UI components. It requires a separately authorized assignment. The dedicated authoring CLI remains a separate open requirement.
+
+**Phase 2 — Reconstructed client transformation** remains deferred pending a suitably qualified RO3 client reconstruction baseline. The SCE acceptance prerequisite is satisfied. **Phase 3 — RPG gameplay experiments** remains future work on the integrated platform under the approved vision.
 
 ## Phase 1 assessment
+
+This section records the original assessment of the desktop base. The closure above records qualification and acceptance of the delivered engine.
 
 Use our RO3Emu fork as the runtime for an opt-in desktop RPG sandbox. Keep exported RO3 data as the compatibility catalogue and load original CRF content from validated, versioned JSON packs. Reuse existing gameplay services and give CRF quests independent durable state. An author should be able to change the encounter and its rewards by editing the pack and restarting the desktop host.
 
@@ -86,6 +98,8 @@ One original solo quest in a known outdoor area, exercised by a fresh non-GM rol
 Use the existing `SyntheticHost` or protocol harness and invented fixture data. Add the minimum invented original task definitions needed for the standard-profile comparison if using synthetic data. Export-backed tests supply extra coverage. Keep client exports and logs outside version control. [Testing guide](../guide/testing.md)
 
 ## Phase 1A dependency-ordered roadmap
+
+This section preserves the approved MVP work sequence and criteria. The milestones above record their final disposition.
 
 | Kaneo | Depends on | Work and exit evidence |
 | --- | --- | --- |

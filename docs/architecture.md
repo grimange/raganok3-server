@@ -70,6 +70,15 @@ DLLs `Ro3Emu.ClientHooks` and `Ro3Emu.Loc`, the `Ro3Emu.ClientTools` CLI that bu
 `CodeShapeTests.CoreLayersRespectGameBoundaries` keeps `Data` and `Net` at zero references to `Game` and holds
 `Accounts`, `Maps` and `Economy` at their current counts.
 
+### Server Content Engine
+
+The opt-in desktop SCE resolves authored JSON packs through the shared loader and registers validated content
+with the host's world data. Existing gameplay owners admit actions on the normal routes and settle durable
+outcomes through the writer. In managed mode the panel stages and selects catalogue revisions. A successful
+server restart activates the selection. [Accepted v1.0 baseline](systems/custom-rpg-foundation.md#phase-1-closure) ·
+[Pack format](systems/crf-content-packs.md) ·
+[Managed authoring and rollback](systems/sce-beta.md#publication-and-recovery)
+
 ## 2. Message pipeline
 
 1. **SDK login (HTTP, port 5380).** `/sdk/login` checks or registers the account (PBKDF2, off the loop), refuses a

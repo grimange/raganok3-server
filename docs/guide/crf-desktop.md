@@ -4,7 +4,18 @@ Use the existing **RO3 Custom RPG Foundation** Kaneo project. Git holds the impl
 guidance. Kaneo holds assignments, dependencies, evidence handoffs, verdicts and operator acceptance. CRF-10
 gates desktop readiness (CRF-2) and the first implementation (CRF-3). CRF-1 owns the assessment and roadmap.
 
-## Delivering Phase 1
+## Using the accepted SCE v1.0 baseline
+
+Phase 1A–1D is closed. For reproduction, check out the immutable product commit
+`ad99307b8746bc865c795a0d09836f6bcdbe8e9e` and use the desktop qualification inputs recorded in CRF-21.
+`crf/desktop` is the fork publication branch and can advance independently of the product pin. The reviewed
+readiness report and operator decisions are indexed in the [Phase 1 closure](../systems/custom-rpg-foundation.md#phase-1-closure).
+
+Use the [managed JSON workflow](../systems/sce-beta.md) to stage, validate and select content, then restart
+the isolated host to activate it. Revalidate older revisions before rollback on the same database. The
+dedicated authoring CLI remains a non-blocking follow-up. Realm-wide economy remains `NotMeasured`.
+
+## Delivering desktop CRF changes
 
 Prefer a working server slice through the normal host and protocol entry points. Reuse the game loop, durable
 settlement, typed configuration views and synthetic host. Keep stock behavior as the default. Qualify the
@@ -13,8 +24,9 @@ build, test and formatting instructions. Record what actually ran and which clai
 
 Use separate desktop state, identities and ports. Before starting a host, verify effective loopback listen
 and advertised addresses and the disposable data path. Keep live AP services, hosts, data and deployment
-configuration out of the assignment. Phase 1 acceptance concerns server behavior. CRF-2 can report bounded
-observations of the unchanged client. Client reconstruction and player-visible qualification belong to Phase 2.
+configuration out of the assignment. SCE v1.0 acceptance covers qualified desktop server behavior. CRF-2 can
+report bounded observations of the unchanged client and remains non-blocking. Phase 2 owns player-visible
+qualification and remains deferred pending a qualified RO3 client reconstruction baseline.
 
 See [Story-Optional Sandbox](../systems/story-optional-sandbox.md) for the desktop server profile and its
 protocol qualification.

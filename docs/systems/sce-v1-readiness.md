@@ -1,5 +1,7 @@
 # SCE v1.0 readiness and completeness report
 
+> This report records the assessment before operator acceptance. The operator subsequently accepted the reviewed desktop scope and closed Phase 1. [Phase 1 closure](custom-rpg-foundation.md#phase-1-closure) · [Original reviewed publication](https://github.com/grimange/raganok3-server/blob/c187c555a9015f2b404afb84f6b7ace055ac81e8/docs/systems/sce-v1-readiness.md)
+
 ## Executive assessment
 
 **Ready with Conditions.** The qualified revision supports authoring and running an original RPG campaign on the opt-in desktop server. The independent campaign exercised publication, normal gameplay routes, cooperative rewards, recovery and same-database rollback. The platform is maintainable within its declarative model and known RO3 asset catalogue. A dedicated authoring CLI remains an open requirement of the approved vision. The managed panel and documented JSON workflow cover the qualified desktop use case. No blocking server finding was demonstrated within that scope. [Approved CRF vision](https://github.com/grimange/raganok3-server/blob/44c209638971750a7eeaf1cf49ec700dd6f31c66/docs/systems/crf-vision.md) · [SCE Beta operator workflow](sce-beta.md)

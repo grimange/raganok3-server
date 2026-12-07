@@ -2,9 +2,13 @@
 
 SCE Beta gives a desktop operator a browser-based manifest editor, revision history, catalogue validation and read-only player inspection. It uses the accepted SCE Alpha pack formats and startup pipeline. The game server still owns action admission, quest progress and settlement.
 
+## Phase 1C closure
+
+The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e` after independent qualification of the managed workflow and RIL-I01–I07. Phase 1C is closed. The same revision is the accepted SCE v1.0 product baseline. CRF-20 retains the independent verdict (`t54oidii55hzolmokf7hhct2`) and operator acceptance (`jhjvkpslalgtd2hqip4cpv3v`). The dedicated authoring CLI is an open vision requirement carried forward by the Phase 1 closure. [Accepted SCE v1.0 scope](custom-rpg-foundation.md#phase-1-closure)
+
 ## Implementation sequence
 
-CRF-20 tracks the integrated workflow on the accepted [SCE Alpha baseline](sce-alpha.md#phase-1b-closure). Its milestones are the immutable revision store and catalogue validation, the desktop authoring and inspection panel, and the release and rollback exercise through ordinary game protocol. Independent QA and operator acceptance follow on the same ticket.
+CRF-20 built on the accepted Alpha baseline. It delivered the immutable revision store and catalogue validation, the desktop authoring and inspection panel, and the release and rollback exercise through ordinary game protocol. [SCE Alpha closure](sce-alpha.md#phase-1b-closure)
 
 ## Start the managed desktop
 
@@ -33,7 +37,7 @@ The editor accepts all [SCE manifest versions](crf-content-packs.md), including 
 
 ## Publication and recovery
 
-Revisions store immutable manifests in the desktop database. A revision references the entire catalogue, and each revision records its parent and author. Editing an inactive revision can branch the history. Selection and its audit record commit together. The game continues using the running revision until the next successful startup. A selected revision that fails startup checks admits no player and requires recovery or a compatible catalogue.
+Revisions store immutable manifests in the desktop database. A revision references the entire catalogue, and each revision records its parent and author. Editing an inactive revision can branch the history. A staged draft can be invalid while an operator assembles its dependencies. **Validate revision**, **Select for restart** and startup run full catalogue validation. Selection and its audit record commit together. The game continues using the running revision until the next successful startup. A selected revision that fails startup checks admits no player and requires recovery or a compatible catalogue.
 
 If startup fails after selection, launch with the same settings and append `--Ro3Emu:CrfContentRecovery=true`. The desktop starts with an empty authored catalogue and keeps the selected revision and player records. Use the panel to validate and select a usable revision, including revision 0 if necessary. Remove the recovery flag and restart before resuming authored play.
 
