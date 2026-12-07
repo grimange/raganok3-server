@@ -4,6 +4,9 @@ A field or dungeon monster's AI is its `NPCConfig._iAI` row in `AIConfig`. `Mons
 roam distance and time, chase distance and leash (`_iUnFightParam`) from it when it builds the monster's template. This
 page covers the two fields that decide how the attackers of one player stand around it.
 
+The [Monster Tactical Intelligence assessment](monster-tactical-intelligence.md) traces the full server behavior and
+defines how to extend it while preserving the stock baseline.
+
 ## Client data
 
 - `AIConfig._iIsSurround` (0 or 1) and `AIConfig._iSurroundDistance` (cm), read through the `AIConfig` view.
