@@ -21,29 +21,40 @@ public sealed class LocalServer : IAsyncDisposable
     private LocalServer(Process process, Task stdout, Task stderr, string url, string dataDir, string operatorToken)
     { _process = process; _stdout = stdout; _stderr = stderr; Url = url; DataDir = dataDir; OperatorToken = operatorToken; }
 
-    public static async Task<LocalServer> StartAsync(string repo, string outputDir, int diskDelayMs, bool pass, CancellationToken ct)
+    public static async Task<LocalServer> StartAsync(RunnerOptions options, string outputDir, CancellationToken ct)
     {
-        var dll = Path.Combine(repo, "src", "Ro3Emu.Server", "bin", "Release", "net10.0", "Ro3Emu.Server.dll");
+        var dll = Path.Combine(options.RepositoryRoot, "src", "Ro3Emu.Server", "bin", "Release", "net10.0", "Ro3Emu.Server.dll");
         if (!File.Exists(dll)) throw new FileNotFoundException("Build the Release server first: dotnet build src/Ro3Emu.Server -c Release", dll);
         string runId = Guid.NewGuid().ToString("N");
-        string data = Path.Combine(repo, ".loadtest", "server-" + runId);
+        string data = Path.Combine(options.RepositoryRoot, ".loadtest", "server-" + runId);
         Directory.CreateDirectory(data);
         // MsgCatalog reads DataDir, while game tables read GameDataDir. Preserve normal traffic-log
         // decoding in the fresh database directory; the shared data junction is only read.
-        File.Copy(Path.Combine(repo, "data", "msgtable.tsv"), Path.Combine(data, "msgtable.tsv"));
+        string catalog = Path.Combine(options.GameDataDir, "msgtable.tsv");
+        if (File.Exists(catalog)) File.Copy(catalog, Path.Combine(data, "msgtable.tsv"));
         int http = FreePort(), micro = FreePort(), game = FreePort();
         while (micro == http) micro = FreePort();
         while (game == http || game == micro) game = FreePort();
         string url = $"http://127.0.0.1:{http}";
         var start = new ProcessStartInfo("dotnet")
         {
-            WorkingDirectory = repo,
+            WorkingDirectory = options.RepositoryRoot,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
         start.ArgumentList.Add(dll);
+        if (options.FarmDiagnostic)
+        {
+            // Use the fixed local defaults for diagnostic comparisons, independent of shell realm settings.
+            foreach (string key in start.Environment.Keys.Where(k => k.StartsWith("Ro3Emu", StringComparison.OrdinalIgnoreCase)).ToArray())
+                start.Environment.Remove(key);
+            if (options.KillBagSyncMs is { } quiet)
+                start.Environment["Ro3Emu__KillBagSyncMs"] = quiet.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["Ro3Emu__LoopProfileLogMinutes"] = "1";
+            start.Environment["Logging__LogLevel__Ro3Emu.Server.Diagnostics.LoopProfileLog"] = "Information";
+        }
         start.Environment["Ro3Emu__PublicHost"] = "127.0.0.1";
         start.Environment["Ro3Emu__BindAddress"] = "127.0.0.1";
         start.Environment["Ro3Emu__GuildFounding"] = "instant"; // S5's guilds have no responders to wait for
@@ -53,7 +64,7 @@ public sealed class LocalServer : IAsyncDisposable
         start.Environment["Ro3Emu__DataDir"] = data;
         string token = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         start.Environment["Ro3Emu__OperatorToken"] = token;
-        start.Environment["Ro3Emu__GameDataDir"] = Path.Combine(repo, "data"); // shared junction: read only
+        start.Environment["Ro3Emu__GameDataDir"] = options.GameDataDir; // shared junction: read only
         // The measured configuration is production's: tables parsed before admission, no traffic log.
         start.Environment["Ro3Emu__PreloadGameData"] = "true";
         start.Environment["Ro3Emu__TrafficLog"] = "off";
@@ -62,9 +73,9 @@ public sealed class LocalServer : IAsyncDisposable
         start.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
         start.Environment["Ro3Emu__GmOpenWhenEmpty"] = "true"; // S9 dresses its bots with the client's GM presets
         // Always set, so a value left in the operator's shell cannot slow a run whose report says 0.
-        start.Environment["Ro3Emu__Testing__WriterCommitDelayMs"] = diskDelayMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        start.Environment["Ro3Emu__Pass__Play"] = pass ? "true" : "false";
-        start.Environment["Ro3Emu__Pass__FreePremium"] = pass ? "true" : "false";
+        start.Environment["Ro3Emu__Testing__WriterCommitDelayMs"] = options.DiskDelayMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["Ro3Emu__Pass__Play"] = options.Pass ? "true" : "false";
+        start.Environment["Ro3Emu__Pass__FreePremium"] = options.Pass ? "true" : "false";
         Directory.CreateDirectory(outputDir);
         Process? process = null;
         LocalServer? result = null;

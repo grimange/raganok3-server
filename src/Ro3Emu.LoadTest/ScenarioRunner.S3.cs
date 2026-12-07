@@ -109,7 +109,7 @@ public sealed partial class ScenarioRunner
         _s3Fixtures.Add("four field roles received a Miner certificate and were positioned at the authored 10522 collection area");
         // ShopConfig 10: NPC 100002, class 301, level-10 unlock; commodity 113 costs 100 zeny.
         var commodity = new Ro3Emu.Server.Data.GameData(
-            Microsoft.Extensions.Options.Options.Create(new Ro3Emu.Server.ServerOptions { GameDataDir = Path.Combine(options.RepositoryRoot, "data") }),
+            Microsoft.Extensions.Options.Options.Create(new Ro3Emu.Server.ServerOptions { GameDataDir = options.GameDataDir }),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Ro3Emu.Server.Data.GameData>.Instance).Row("ShopCommodityConfig", 113);
         if (commodity is { } row)
         {
@@ -118,7 +118,7 @@ public sealed partial class ScenarioRunner
             _s3ShopGoodsCount = (int)Math.Max(1, Ro3Emu.Server.Data.GameData.Int(row, "_iItemPerMount"));
         }
         report.S3SetupFixtures = [.. _s3Fixtures];
-        _s3EconomyCatalog = EconomyCatalog.Load(Path.Combine(options.RepositoryRoot, "data"));
+        _s3EconomyCatalog = EconomyCatalog.Load(options.GameDataDir);
         report.S3OpeningEconomy = S3EconomyReader.Read(report.ServerDataDir, _s3EconomyCatalog);
         _s3Prepared = true;
     }
@@ -148,7 +148,7 @@ public sealed partial class ScenarioRunner
         await Task.Delay(500, ct);
         if (report.ServerDataDir != null)
         {
-            _s3EconomyCatalog ??= EconomyCatalog.Load(Path.Combine(options.RepositoryRoot, "data"));
+            _s3EconomyCatalog ??= EconomyCatalog.Load(options.GameDataDir);
             report.S3ClosingEconomy = S3EconomyReader.Read(report.ServerDataDir, _s3EconomyCatalog);
             if (report.S3OpeningEconomy is { } opening)
                 report.S3CommittedLedger = S3EconomyReader.ReadLedger(report.ServerDataDir, _s3EconomyCatalog,

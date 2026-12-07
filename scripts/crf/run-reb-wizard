@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run from a clean CRF desktop checkout with the local .NET SDK on PATH.
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo 'Usage: scripts/crf/run-reb-wizard ISOLATED_GAME_DATA NEW_EVIDENCE_DIR' >&2
+    exit 64
+fi
+
+cd "$(dirname "$0")/../.."
+game_data=$(realpath -- "$1")
+evidence=$(realpath -m -- "$2")
+[[ -d "$game_data/config" ]]
+[[ "$evidence" == "$PWD"/.loadtest/* && "$evidence" != "$game_data" && "$evidence" != "$game_data/"* ]]
+[[ "$(git branch --show-current)" == crf/desktop || "$(git branch --show-current)" == crf/* ]]
+[[ -z "$(git status --porcelain)" ]]
+mkdir -- "$evidence"
+
+runner="$PWD/src/Ro3Emu.LoadTest/bin/Release/net10.0/Ro3Emu.LoadTest.dll"
+server="$PWD/src/Ro3Emu.Server/bin/Release/net10.0/Ro3Emu.Server.dll"
+sdk_bin=$(realpath -- "$(command -v dotnet)")
+record() {
+    printf '%q ' "$@" >> "$evidence/commands.sh"
+    printf '\n' >> "$evidence/commands.sh"
+}
+
+git rev-parse HEAD > "$evidence/source-revision.txt"
+(cd "$game_data" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$evidence/input.sha256"
+{
+    date -u +%FT%TZ
+    uname -srmo
+    getconf _NPROCESSORS_ONLN
+    "$sdk_bin" --info
+} > "$evidence/environment.txt"
+
+build=("$sdk_bin" build src/Ro3Emu.LoadTest/Ro3Emu.LoadTest.csproj -c Release --disable-build-servers -m:1)
+record "${build[@]}"
+"${build[@]}" > "$evidence/build.log" 2>&1
+sha256sum "$runner" "$server" > "$evidence/binaries.sha256"
+
+run() {
+    local name=$1 skill=$2 bots=$3 seconds=$4 auction=$5 delay=$6 bag=$7
+    local args=(env -i PATH="$(dirname "$sdk_bin"):/usr/bin:/bin" LANG=C.UTF-8 "$sdk_bin" "$runner"
+        --scenario S10 --server-local --game-data "$game_data" --kits 2200 --farm-skill "$skill"
+        --farm-auction-ms "$auction" --disk-delay-ms "$delay" --kill-bag-sync-ms "$bag"
+        --dense-map 10111 --all-farmers --bots "$bots" --duration-seconds "$seconds"
+        --snapshot-minutes 1 --output "$evidence/$name")
+    record "${args[@]}"
+    local result=0
+    "${args[@]}" > "$evidence/$name.runner.log" 2>&1 || result=$?
+    printf '%s %s\n' "$name" "$result" | tee -a "$evidence/exits.txt"
+    # Exit 2 means the runner retained a non-qualifying report. Inspect AbortReason and proof coverage.
+    [[ $result == 0 || $result == 2 ]] && [[ -s "$evidence/$name.json" ]]
+}
+
+run single             1210005 1 75  0   0  2000
+run area               1210905 1 100 0   0  2000
+run ground             1210610 1 100 0   0  2000
+run sustained          1210005 1 180 0   0  2000
+run group-quiet        1210005 4 90  0   0  2000
+run group-market       1210005 4 90  525 0  2000
+run group-writer-delay 1210005 4 90  525 15 2000
+run group-bag-eager    1210005 4 90  525 0  0
+
+(cd "$evidence" && find . -maxdepth 1 -type f ! -name files.sha256 -print0 |
+    sort -z | xargs -0 sha256sum) > "$evidence/files.sha256"

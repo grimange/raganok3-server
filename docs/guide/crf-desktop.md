@@ -34,6 +34,8 @@ qualification and remains deferred pending a qualified RO3 client reconstruction
 See [Story-Optional Sandbox](../systems/story-optional-sandbox.md) for the desktop server profile and its
 protocol qualification.
 
+For timing and performance qualification, use the [Runtime Execution Budget framework](../systems/runtime-execution-budget.md).
+
 ## Assignment and review
 
 Use `Plan CRF-N`, `Work CRF-N` or `QA CRF-N` with the shared repository skill. Within an authorized assignment

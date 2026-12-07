@@ -165,6 +165,44 @@ public sealed class LoadTestRunnerTests
     }
 
     [Fact]
+    public void Wizard_diagnostics_require_a_local_S10_and_an_explicit_kit()
+    {
+        Assert.Throws<ArgumentException>(() => RunnerOptions.Parse(
+            ["--scenario", "S10", "--server", "http://127.0.0.1", "--kill-bag-sync-ms", "0"]));
+        Assert.Throws<ArgumentException>(() => RunnerOptions.Parse(
+            ["--scenario", "S10", "--server-local", "--farm-skill", "1210005"]));
+        var options = RunnerOptions.Parse(
+            ["--scenario", "S10", "--server-local", "--farm-skill", "1210005", "--kits", "2200", "--farm-auction-ms", "0"]);
+        Assert.True(options.FarmDiagnostic);
+        Assert.Equal(0, options.FarmAuctionMs);
+    }
+
+    [Theory]
+    [InlineData(true, true, "NOT MEASURED")]
+    [InlineData(true, false, "NOT MEASURED")]
+    [InlineData(false, true, "FAIL")]
+    [InlineData(false, false, "PASS")]
+    public void Busy_gate_requires_observed_counters_and_full_qualification(bool omitCounter, bool diagnostic, string expected)
+    {
+        var report = new RunReport
+        {
+            Scenario = "S2", RequestedBots = 300, TargetBots = 300, FarmDiagnostic = diagnostic,
+            RequestedSeconds = 600, StartedUtc = DateTimeOffset.UtcNow, MeasurementPhase = "scenario",
+            Actions = new() { ["walk"] = new(1, 1, 1, 0, 0, 0, new(1, 1, 1, 1)) },
+            Messages = new() { [1] = new(1, 1, 1, 0, 0, 0, new(1, 1, 1, 1)) { Admitted = 1 } }
+        };
+        report.ServerBefore = JsonNode.Parse("""{"epoch":"one","elapsedSeconds":0,"loop":{"ticks":0,"busyMs":0}}""");
+        report.ServerAfter = JsonNode.Parse("""{"epoch":"one","elapsedSeconds":600,"loop":{"ticks":12000,"busyMs":1200}}""");
+        if (omitCounter) report.ServerBefore!["loop"]!.AsObject().Remove("busyMs");
+        if (diagnostic && !omitCounter) report.ServerAfter!["loop"]!["busyMs"] = 500000;
+        var rows = TargetEvaluation.Evaluate(report);
+        Assert.Equal(expected, rows[2].Status);
+        Assert.Equal("NOT MEASURED", rows[1].Status);
+        Assert.Equal("NOT MEASURED", rows[9].Status);
+        Assert.Equal("NOT MEASURED", rows[13].Status);
+    }
+
+    [Fact]
     public void Reduced_offer_never_passes_targets_and_every_target_row_is_reported()
     {
         var report = new RunReport

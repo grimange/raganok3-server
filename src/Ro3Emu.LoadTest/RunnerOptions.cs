@@ -3,6 +3,11 @@ namespace Ro3Emu.LoadTest;
 public sealed record RunnerOptions(string Scenario, int Bots, int TargetBots, int DurationSeconds,
     bool ServerLocal, string? ServerUrl, string? PemPath, string OutputPrefix, string RepositoryRoot)
 {
+    public string GameDataDir { get; init; } = Path.Combine(RepositoryRoot, "data");
+    public int? FarmSkill { get; init; }
+    public int? FarmAuctionMs { get; init; }
+    public int? KillBagSyncMs { get; init; }
+    public bool FarmDiagnostic => FarmSkill != null || FarmAuctionMs != null || KillBagSyncMs != null;
     public string WalkPhase { get; init; } = "realistic";
 
     /// <summary>--operator-token-file: the remote server's DataDir/operator.token (a copy), for its metrics and GM tool.</summary>
@@ -34,7 +39,7 @@ public sealed record RunnerOptions(string Scenario, int Bots, int TargetBots, in
     public static RunnerOptions Parse(string[] args)
     {
         if (args.Contains("--help") || args.Length == 0)
-            throw new ArgumentException("Usage: --scenario S1|S2|S3|S4|S5|S6|S7|S8|S9|S10 (--server-local | --server URL) [--pem PATH] [--operator-token-file PATH] [--bots N] [--duration-seconds N] [--walk-phase realistic|sync] [--snapshot-minutes N] [--cast-interval-ms N] [--disk-delay-ms N] [--prefix NAME] [--age-items N] [--pass] [--dense-map ID] [--all-farmers] [--party-size N] [--kits ID,ID] [--output PREFIX]");
+            throw new ArgumentException("Usage: --scenario S1|S2|S3|S4|S5|S6|S7|S8|S9|S10 (--server-local | --server URL) [--pem PATH] [--operator-token-file PATH] [--bots N] [--duration-seconds N] [--walk-phase realistic|sync] [--snapshot-minutes N] [--cast-interval-ms N] [--disk-delay-ms N] [--prefix NAME] [--age-items N] [--pass] [--dense-map ID] [--all-farmers] [--party-size N] [--kits ID,ID] [--game-data DIR] [--farm-skill ID] [--farm-auction-ms N] [--kill-bag-sync-ms N] [--output PREFIX]");
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         bool local = false, pass = false, allFarmers = false;
         for (int i = 0; i < args.Length; i++)
@@ -64,12 +69,29 @@ public sealed record RunnerOptions(string Scenario, int Bots, int TargetBots, in
         string? url = values.GetValueOrDefault("--server");
         if (local == (url != null)) throw new ArgumentException("Specify exactly one of --server-local and --server URL");
         var repo = FindRepoRoot();
+        int? skill = ReadInt("--farm-skill", 1, int.MaxValue);
+        int? auction = ReadInt("--farm-auction-ms", 0, int.MaxValue);
+        int? bagSync = ReadInt("--kill-bag-sync-ms", 0, 10000);
+        if ((skill != null || auction != null || bagSync != null) && (!local || scenario != "S10"))
+            throw new ArgumentException("Farm diagnostics require --scenario S10 --server-local");
+        if (skill != null && !values.ContainsKey("--kits"))
+            throw new ArgumentException("--farm-skill requires an explicit --kits selection");
+
+        int? ReadInt(string name, int min, int max)
+        {
+            if (!values.TryGetValue(name, out var raw)) return null;
+            if (!int.TryParse(raw, out int number) || number < min || number > max)
+                throw new ArgumentException($"{name} must be between {min} and {max}");
+            return number;
+        }
         string phase = values.GetValueOrDefault("--walk-phase", "realistic").ToLowerInvariant();
         if (phase is not ("realistic" or "sync")) throw new ArgumentException("--walk-phase must be realistic or sync");
         var prefix = values.GetValueOrDefault("--output") ?? Path.Combine(repo, ".loadtest", "runs", $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{scenario}-{requested}");
         return new(scenario, requested, qualifiedTarget, duration, local, url,
             values.GetValueOrDefault("--pem"), Path.GetFullPath(prefix), repo)
         {
+            GameDataDir = Path.GetFullPath(values.GetValueOrDefault("--game-data") ?? Path.Combine(repo, "data")),
+            FarmSkill = skill, FarmAuctionMs = auction, KillBagSyncMs = bagSync,
             WalkPhase = phase, OperatorTokenPath = values.GetValueOrDefault("--operator-token-file"),
             SnapshotMinutes = values.TryGetValue("--snapshot-minutes", out var m) ? int.Parse(m, System.Globalization.CultureInfo.InvariantCulture) : scenario == "S10" ? 10 : 0,
             CastIntervalMs = values.TryGetValue("--cast-interval-ms", out var c) ? int.Parse(c, System.Globalization.CultureInfo.InvariantCulture) : 0,

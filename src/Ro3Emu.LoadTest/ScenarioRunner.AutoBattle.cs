@@ -26,16 +26,16 @@ public sealed partial class ScenarioRunner
     /// <summary>GMCombinationConfig rows that set level 99 and a skill bar (GmsetSkillWheel), in id order.</summary>
     private AutoBattleKit[] AutoBattleKits()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.RepositoryRoot, "data", "config", "GMCombinationConfig.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.GameDataDir, "config", "GMCombinationConfig.json")));
         var kits = new List<AutoBattleKit>();
-        using var attackDoc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.RepositoryRoot, "data", "config", "JobAttackConfig.json")));
+        using var attackDoc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.GameDataDir, "config", "JobAttackConfig.json")));
         var attacks = (attackDoc.RootElement.ValueKind == JsonValueKind.Array ? attackDoc.RootElement.EnumerateArray().ToArray() : [.. attackDoc.RootElement.EnumerateObject().Select(p => p.Value)])
             .GroupBy(r => r.GetProperty("_iJobID").GetInt64()).ToDictionary(g => g.Key, g => g.Select(r => r.GetProperty("_iSkillID").GetInt32()).Distinct().ToArray());
         foreach (var row in doc.RootElement.EnumerateObject().OrderBy(p => int.Parse(p.Name, System.Globalization.CultureInfo.InvariantCulture)))
         {
             if (!row.Value.TryGetProperty("_kCombinationScript", out var script)) continue;
             var steps = script.EnumerateArray().Select(s => s.EnumerateArray().Select(x => x.GetString() ?? "").ToArray()).ToArray();
-            if (!steps.Any(s => s is ["GmSetLevel", "99", ..])) continue;
+            if (!steps.Any(s => s is ["GmSetLevel", "99", ..]) && options.FarmSkill == null) continue;
             var wheel = steps.FirstOrDefault(s => s.Length > 1 && s[0] == "GmsetSkillWheel");
             int[] bar = wheel?.Skip(1).Select(x => int.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).Where(id => id > 0).ToArray() ?? [];
             var job = steps.LastOrDefault(s => s is ["GmSetJob", _, ..]);
@@ -45,7 +45,7 @@ public sealed partial class ScenarioRunner
         if (options.Kits is { Length: > 0 } only)
         {
             if (only.Except(kits.Select(k => k.Preset)).FirstOrDefault() is int unknown and not 0)
-                throw new ArgumentException($"--kits: {unknown} is not a level 99 GM preset with a skill bar");
+                throw new ArgumentException($"--kits: {unknown} is not an eligible GM preset with a skill bar");
             kits.RemoveAll(k => !only.Contains(k.Preset));
         }
         return kits.Count > 0 ? [.. kits] : throw new InvalidOperationException("No level 99 GM preset with a skill bar");
@@ -54,7 +54,7 @@ public sealed partial class ScenarioRunner
     /// <summary>Open field maps (MapConfig _iSceneType 1) with monster spawns, each kept to a handful of farmers.</summary>
     private long[] AutoBattleMaps()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.RepositoryRoot, "data", "config", "MapConfig.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.GameDataDir, "config", "MapConfig.json")));
         return [.. doc.RootElement.EnumerateObject()
             .Where(p => p.Value.TryGetProperty("_iSceneType", out var t) && t.GetInt32() == 1 && long.TryParse(p.Name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _))
             .Select(p => long.Parse(p.Name, System.Globalization.CultureInfo.InvariantCulture))
@@ -104,7 +104,8 @@ public sealed partial class ScenarioRunner
     {
         var clock = Stopwatch.StartNew();
         double phase = (index * 37 % 1000) / 1000.0;
-        double nextCast = phase * castIntervalMs, nextAuction = phase * auctionReadIntervalMs, nextPing = phase * PingIntervalMs;
+        double nextCast = phase * castIntervalMs, nextPing = phase * PingIntervalMs;
+        double nextAuction = auctionReadIntervalMs > 0 ? phase * auctionReadIntervalMs : double.PositiveInfinity;
         int barSlot = 0;
         ulong locked = 0;
         FollowCooldowns(actor);
@@ -131,6 +132,7 @@ public sealed partial class ScenarioRunner
                     await actor.Sender!.SendAsync(() => actor.Bot.SendGameAsync(AuctionService.Self, new QuerySelfAuctionReq()), ct);
                 }
                 if (now < nextCast) continue;
+                if (options.Scenario == "S10") _scheduleLag.Add(now - nextCast);
                 nextCast += castIntervalMs;
                 if (actor.MaybeDead) { await ReviveAsync(actor, ct); continue; }
                 // The skill first, then its target and range: the client's auto battle walks into the chosen skill's reach.

@@ -57,6 +57,9 @@ ownership, logins) run on a small invented data set in `tests/Ro3Emu.Tests/Fixtu
 
 ## Load tests
 
+CRF desktop execution budgets, evidence rules and Wizard diagnostics are defined in the
+[Runtime Execution Budget framework](systems/runtime-execution-budget.md).
+
 ```powershell
 dotnet run -c Release --project src/Ro3Emu.LoadTest -- --scenario S2 --server-local --bots 300 --duration-seconds 600 --output .loadtest/s2
 ```

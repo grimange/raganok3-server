@@ -223,6 +223,7 @@ public sealed class ServerMetrics : IDisposable
                 count = Volatile.Read(ref x.Value.Count), completed = Volatile.Read(ref x.Value.Completed),
                 failed = Volatile.Read(ref x.Value.Failed), handlingMs = x.Value.HandlingMs.Snapshot(),
                 wireReplies = x.Value.WireReplyMs.Snapshot().Count, wireReplyMs = x.Value.WireReplyMs.Snapshot(),
+                dispatchDelayMs = x.Value.DispatchDelayMs.Snapshot(), replyEgressMs = x.Value.ReplyEgressMs.Snapshot(),
             }),
             outbound = e.Outbound.ToDictionary(x => x.Key, x => new
             {
@@ -333,6 +334,7 @@ public sealed class ServerMetrics : IDisposable
     {
         public long Count, Completed, Failed;
         public readonly FixedHistogram HandlingMs = new(), WireReplyMs = new();
+        public readonly FixedHistogram DispatchDelayMs = new(), ReplyEgressMs = new();
     }
     internal sealed class OutboundMetrics { public long Count, Bytes; }
     internal sealed class DatabaseMetrics
@@ -395,7 +397,7 @@ public readonly struct DatabaseOpenMeasurement(ServerMetrics metrics) : IDisposa
 public sealed class RequestMeasurement : IDisposable
 {
     private readonly RequestMeasurement? _previous;
-    private readonly ServerMetrics.InboundMetrics _counter;
+    internal readonly ServerMetrics.InboundMetrics Counter;
     private readonly long _handlingAt = Stopwatch.GetTimestamp();
     internal readonly ConnectionMetrics? Connection;
     internal readonly uint Id;
@@ -406,8 +408,9 @@ public sealed class RequestMeasurement : IDisposable
     internal RequestMeasurement(ServerMetrics owner, ConnectionMetrics? connection, uint id, long receivedAt)
     {
         Connection = connection; Id = id; ReceivedAt = receivedAt;
-        _counter = owner.Current.Message(id);
-        Interlocked.Increment(ref _counter.Count);
+        Counter = owner.Current.Message(id);
+        Interlocked.Increment(ref Counter.Count);
+        if (receivedAt > 0) Counter.DispatchDelayMs.Record(Stopwatch.GetElapsedTime(receivedAt, _handlingAt).TotalMilliseconds);
         _previous = ServerMetrics.Request.Value;
         ServerMetrics.Request.Value = this;
     }
@@ -415,8 +418,8 @@ public sealed class RequestMeasurement : IDisposable
     public void Dispose()
     {
         Active = false;
-        _counter.HandlingMs.RecordSince(_handlingAt);
-        if (_completed) Interlocked.Increment(ref _counter.Completed); else Interlocked.Increment(ref _counter.Failed);
+        Counter.HandlingMs.RecordSince(_handlingAt);
+        if (_completed) Interlocked.Increment(ref Counter.Completed); else Interlocked.Increment(ref Counter.Failed);
         ServerMetrics.Request.Value = _previous;
     }
 }

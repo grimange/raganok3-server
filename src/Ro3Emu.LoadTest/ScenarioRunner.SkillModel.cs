@@ -18,7 +18,7 @@ public sealed partial class ScenarioRunner
     private Dictionary<int, SkillModel> Skills()
     {
         if (_skills != null) return _skills;
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.RepositoryRoot, "data", "config", "SkillConfig.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(options.GameDataDir, "config", "SkillConfig.json")));
         var table = new Dictionary<int, SkillModel>();
         foreach (var row in doc.RootElement.EnumerateObject())
             if (int.TryParse(row.Name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int id))

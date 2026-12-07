@@ -21,7 +21,16 @@ public sealed class ConnectionMetrics(ServerMetrics owner, long id)
     public long PeakBytes => Volatile.Read(ref _peakBytes);
     public long BytesReceived => Volatile.Read(ref _receivedBytes);
     public long BytesSent => Volatile.Read(ref _sentBytes);
-    private readonly record struct FrameStamp(int Bytes, uint ReplyId, long ReceivedAt);
+    private readonly record struct FrameStamp(int Bytes, ServerMetrics.InboundMetrics? Reply, long ReceivedAt, long EnqueuedAt)
+    {
+        public void RecordReply()
+        {
+            if (Reply == null) return;
+            long sentAt = Stopwatch.GetTimestamp();
+            Reply.WireReplyMs.Record(Stopwatch.GetElapsedTime(ReceivedAt, sentAt).TotalMilliseconds);
+            Reply.ReplyEgressMs.Record(Stopwatch.GetElapsedTime(EnqueuedAt, sentAt).TotalMilliseconds);
+        }
+    }
 
     public void ReceivedBytes(int bytes)
     {
@@ -65,13 +74,11 @@ public sealed class ConnectionMetrics(ServerMetrics owner, long id)
         owner.ConnectionPeak(old + bytes);
         var request = _replyCandidate;
         _replyCandidate = null;
-        long received = 0;
-        uint replyId = 0;
-        if (request is { Active: true } && ReferenceEquals(request.Connection, this) && Interlocked.CompareExchange(ref request.ReplyStamped, 1, 0) == 0)
-        {
-            received = request.ReceivedAt; replyId = request.Id;
-        }
-        _frames.Enqueue(new(bytes, replyId, received));
+        bool tagged = request is { Active: true, ReceivedAt: > 0 } &&
+            ReferenceEquals(request.Connection, this) && Interlocked.CompareExchange(ref request.ReplyStamped, 1, 0) == 0;
+        _frames.Enqueue(tagged && request != null
+            ? new(bytes, request.Counter, request.ReceivedAt, Stopwatch.GetTimestamp())
+            : new(bytes, null, 0, 0));
         Interlocked.Increment(ref _enqueuedFrames);
     }
     public void Sending() => _frames.TryDequeue(out _sending);
@@ -84,7 +91,7 @@ public sealed class ConnectionMetrics(ServerMetrics owner, long id)
         if (bytes == expected)
         {
             Interlocked.Increment(ref e.FramesOut);
-            if (_sending.ReceivedAt != 0) e.Message(_sending.ReplyId).WireReplyMs.RecordSince(_sending.ReceivedAt);
+            _sending.RecordReply();
         }
         else
         {
@@ -111,7 +118,7 @@ public sealed class ConnectionMetrics(ServerMetrics owner, long id)
         {
             if (!_frames.TryDequeue(out var frame)) break;
             Interlocked.Increment(ref e.FramesOut);
-            if (frame.ReceivedAt != 0) e.Message(frame.ReplyId).WireReplyMs.RecordSince(frame.ReceivedAt);
+            frame.RecordReply();
             Release(frame.Bytes);
             Interlocked.Increment(ref _completedFrames);
         }

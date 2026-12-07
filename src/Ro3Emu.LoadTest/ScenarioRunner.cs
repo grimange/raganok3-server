@@ -42,7 +42,9 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         {
             Scenario = options.Scenario, TargetBots = options.TargetBots,
             RequestedBots = options.Bots, RequestedSeconds = options.DurationSeconds, StartedUtc = DateTimeOffset.UtcNow,
-            WalkPhase = options.WalkPhase
+            WalkPhase = options.WalkPhase, FarmDiagnostic = options.FarmDiagnostic, GameDataDir = options.GameDataDir,
+            FarmSkill = options.FarmSkill, FarmAuctionMs = options.FarmAuctionMs, KillBagSyncMs = options.KillBagSyncMs,
+            CastIntervalMs = options.CastIntervalMs
         };
         Directory.CreateDirectory(Path.GetDirectoryName(options.OutputPrefix)!);
         LocalServer? server = null;
@@ -50,8 +52,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         SystemTimes? systemCpuBefore = null;
         try
         {
-            if (options.ServerLocal) server = await LocalServer.StartAsync(options.RepositoryRoot,
-                Path.GetDirectoryName(options.OutputPrefix)!, options.DiskDelayMs, options.Pass, ct);
+            if (options.ServerLocal) server = await LocalServer.StartAsync(options, Path.GetDirectoryName(options.OutputPrefix)!, ct);
             report.DiskDelayMs = options.DiskDelayMs;
             (report.Pass, report.AgeItems, report.Prefix, report.DenseMap) = (options.Pass, options.AgeItems, options.Prefix, options.DenseMap);
             (report.AllFarmers, report.PartySize, report.Kits) = (options.AllFarmers, options.PartySize, options.Kits);
@@ -67,7 +68,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             _pem = options.PemPath != null ? await File.ReadAllTextAsync(options.PemPath, ct) :
                 await _http.GetStringAsync("/ro3emu/metrics/public-key", ct);
             _prefix = options.Prefix ?? "lt" + Guid.NewGuid().ToString("N")[..9];
-            var gameOptions = Options.Create(new ServerOptions { GameDataDir = Path.Combine(options.RepositoryRoot, "data") });
+            var gameOptions = Options.Create(new ServerOptions { GameDataDir = options.GameDataDir });
             var data = new GameData(gameOptions, NullLogger<GameData>.Instance);
             _world = new WorldData(gameOptions, data, NullLogger<WorldData>.Instance);
             _lines = new LineMeasurements();
@@ -86,6 +87,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             // A remote server with the operator token is reset too, so max/peak values do not carry over from setup or an
             // earlier run on the same instance.
             if (server != null || options.OperatorTokenPath != null) { await ResetLocalMetricsAsync(ct); report.MetricsResetBeforeScenario = true; }
+            if (options.FarmDiagnostic) report.RoutesBefore = await _http.GetFromJsonAsync<JsonNode>("/ro3emu/metrics/routes", ct);
             report.ServerBefore = await SnapshotAsync(ct);
             foreach (var actor in _actors) actor.BeginMeasurement();
             _measureOffers = true;
@@ -107,6 +109,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             }
             if (options.Scenario == "S3") await CloseS3Async(report, ct);
             report.ServerAfter = await SnapshotAsync(ct);
+            if (options.FarmDiagnostic) report.RoutesAfter = await _http.GetFromJsonAsync<JsonNode>("/ro3emu/metrics/routes", ct);
             // Persistence evidence is read now: the client and the local server are disposed before the files are
             // written.
             if (options.ServerLocal)
@@ -131,6 +134,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             }
             // Freeze before client teardown changes the incoming byte count or disconnect state.
             foreach (var actor in _actors) actor.Freeze();
+            report.Wizard = _actors.Where(a => a.Wizard != null).ToDictionary(a => a.Account, a => a.Wizard!.Snapshot());
             report.Inbound = _actors.GroupBy(x => x.Account).ToDictionary(x => x.Key,
                 x => x.OrderByDescending(a => a.CreatedAt).First().FrozenReducer!);
             var wireBytes = _actors.GroupBy(x => x.Account).ToDictionary(x => x.Key,
@@ -331,7 +335,16 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         string account = AccountName(index);
         var reducer = new WorldReducer();
         var bot = new BotClient(_http.BaseAddress!.ToString(), _pem) { Timeout = TimeSpan.FromSeconds(45) };
-        bot.EnableLoadMode(512, reducer.Observe, SharedBotMetrics.Value);
+        var actor = new BotActor(account, bot, reducer);
+        var observer = options.FarmSkill.HasValue ? new WizardObservations() : null;
+        actor.Wizard = observer;
+        void Observe(BotEvent message)
+        {
+            reducer.Observe(message);
+            if (observer != null && _measureOffers && options.FarmSkill is int selected)
+                observer.Observe(message, actor.RoleId, selected);
+        }
+        bot.EnableLoadMode(512, Observe, SharedBotMetrics.Value);
         bot.OnGameMessageOffered = id => (_measureOffers ? _counts : _setupCounts).Message(id).Offer();
         var activeStages = new ConcurrentDictionary<string, ActionTally>();
         bot.OnStageStarted = name =>
@@ -360,7 +373,6 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             if (reply.Kind == BotEventKind.Game && (_measureOffers ? _counts : _setupCounts).TryMessage(id, out var message))
                 message!.RecordLatency(ms);
         };
-        var actor = new BotActor(account, bot, reducer);
         var tally = _counts.Action(countAction);
         tally.Plan(); tally.Offer();
         var category = _measureOffers ? _counts.Action(expectExisting ? "returning-role-login" : "new-account-login") : null;
@@ -913,6 +925,7 @@ public sealed class BotActor(string account, BotClient bot, WorldReducer reducer
     public WorldReducer Reducer { get; } = reducer;
     public BotSendQueue? Sender { get; set; }
     public long RoleId { get; set; }
+    internal WizardObservations? Wizard { get; set; }
     /// <summary>S9: the skill bar of the bot's GM preset, cast in order.</summary>
     public int[] Bar { get; set; } = [];
     /// <summary>S9/S10: a cast came back SkillBadState, the usual sign of a dead caster; the next turn asks to revive.</summary>

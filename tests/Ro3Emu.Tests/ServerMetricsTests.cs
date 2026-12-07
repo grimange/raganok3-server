@@ -177,8 +177,29 @@ public sealed class ServerMetricsTests
         var inbound = Snapshot(metrics).GetProperty("inbound").GetProperty("42");
         Assert.Equal(1, inbound.GetProperty("wireReplies").GetInt64());
         Assert.True(inbound.GetProperty("wireReplyMs").GetProperty("max").GetDouble() >= 20);
+        Assert.True(inbound.GetProperty("dispatchDelayMs").GetProperty("max").GetDouble() >= 10);
+        Assert.Equal(1, inbound.GetProperty("replyEgressMs").GetProperty("count").GetInt64());
+        Assert.True(inbound.GetProperty("replyEgressMs").GetProperty("max").GetDouble() >= 10);
         Assert.Equal(1, inbound.GetProperty("completed").GetInt64());
         requester.Closed(); viewer.Closed();
+    }
+
+    [Fact]
+    public void AReplySentAfterResetKeepsItsOriginalEpoch()
+    {
+        using var metrics = new ServerMetrics(observeRuntime: false);
+        var connection = metrics.Connect();
+        using (var request = metrics.BeginRequest(connection, 42, Stopwatch.GetTimestamp()))
+        {
+            connection.Outgoing(42, 20); connection.Enqueued(26); request.Complete();
+        }
+
+        metrics.Reset();
+        connection.SentBatch(1, 26, 1, 0);
+        var snapshot = Snapshot(metrics);
+        Assert.Empty(snapshot.GetProperty("inbound").EnumerateObject());
+        Assert.Equal(1, snapshot.GetProperty("wire").GetProperty("framesOut").GetInt64());
+        connection.Closed();
     }
 
     [Fact]

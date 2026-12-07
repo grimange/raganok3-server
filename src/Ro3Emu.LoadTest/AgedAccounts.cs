@@ -17,9 +17,9 @@ internal static class AgedAccounts
     private const int Currency = 1;
 
     /// <summary>Half unstackable equipment (one row each), half stackable goods, by item id, from ItemConfig.</summary>
-    public static int[] ItemIds(string repositoryRoot, int count)
+    public static int[] ItemIds(string gameDataDir, int count)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repositoryRoot, "data", "config", "ItemConfig.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(gameDataDir, "config", "ItemConfig.json")));
         var rows = doc.RootElement.EnumerateObject().Select(p => p.Value).ToArray();
         static int I(JsonElement row, string name) => row.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
         var equipment = rows.Where(r => I(r, "_iStackLimit") == 1 && I(r, "_iEquipPart") > 0 && I(r, "_iLevelNeed") <= 99)

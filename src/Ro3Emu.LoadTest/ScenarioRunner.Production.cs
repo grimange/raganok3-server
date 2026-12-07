@@ -26,8 +26,10 @@ public sealed partial class ScenarioRunner
     private async Task PrepareProductionAsync(CancellationToken ct)
     {
         var kits = AutoBattleKits();
+        if (options.FarmSkill is int skill && !kits.All(k => k.Bar.Contains(skill)))
+            throw new ArgumentException($"Skill {skill} is absent from at least one selected preset");
         var fieldMaps = AutoBattleMaps();
-        int[] agedItems = options.AgeItems > 0 ? AgedAccounts.ItemIds(options.RepositoryRoot, options.AgeItems) : [];
+        int[] agedItems = options.AgeItems > 0 ? AgedAccounts.ItemIds(options.GameDataDir, options.AgeItems) : [];
         using var gate = new SemaphoreSlim(12);
         await Task.WhenAll(ProductionOrder().Select(async (actor, i) =>
         {
@@ -40,9 +42,9 @@ public sealed partial class ScenarioRunner
                     return;
                 }
                 var kit = kits[i % kits.Length];
-                actor.Bar = kit.Bar;
+                actor.Bar = options.FarmSkill is int selected ? [selected] : kit.Bar;
                 actor.RestUntil = new();
-                actor.Attacks = kit.Attacks;
+                actor.Attacks = options.FarmSkill == null ? kit.Attacks : [];
                 using (var applied = actor.Bot.Inbox.Expect(e => e.IsGame(GmCommands.GeneralProcGm)))
                 {
                     await actor.Bot.SendGameAsync(GmCommands.GeneralProcGm, new GeneralGMProcReq { GmListId = kit.Preset });
@@ -59,7 +61,7 @@ public sealed partial class ScenarioRunner
                 // a few farmers on each, so a scaled run is not capped by one map's monster supply.
                 long map = options.DenseMap is { } dense ? dense : i < 11 ? ProductionFarmMaps[i % 11 % ProductionFarmMaps.Length] : fieldMaps[(i / 11 * 6 + i % 11) % fieldMaps.Length];
                 try { await TravelAsync(actor, map, "setup-farm-map", ct); }
-                catch (InvalidOperationException) when (i >= 11) { } // a map the role cannot reach: it farms where it stands
+                catch (InvalidOperationException) when (i >= 11 && options.DenseMap == null && !options.FarmDiagnostic) { } // a map the role cannot reach: it farms where it stands
                 await actor.Bot.SendGameAsync(SetAutoBattle, new SetAutoBattleReq { IsAutoBattle = true });
                 using var started = actor.Bot.Inbox.Expect(e => e.IsGame(WildAfkService.Start));
                 await actor.Bot.SendGameAsync(WildAfkService.Start, new StartHighMultiplierTimeReq());
@@ -78,9 +80,9 @@ public sealed partial class ScenarioRunner
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         stop.CancelAfter(TimeSpan.FromSeconds(seconds));
         var bots = ProductionOrder().Select((actor, i) => ProductionFarmer(i)
-            ? FarmAsync(actor, i, stop.Token, options.CastIntervalMs > 0 ? options.CastIntervalMs : ProductionCastIntervalMs, ProductionAuctionReadIntervalMs)
+            ? FarmAsync(actor, i, stop.Token, options.CastIntervalMs > 0 ? options.CastIntervalMs : ProductionCastIntervalMs, options.FarmAuctionMs ?? ProductionAuctionReadIntervalMs)
             : TownIdleAsync(actor, i, stop.Token));
-        await Task.WhenAll(bots.Append(SnapshotLoopAsync(stop.Token)));
+        await Task.WhenAll(bots.Append(SnapshotLoopAsync(stop.Token)).Append(SampleFarmQueueAsync(stop.Token)));
     }
 
     /// <summary>A player standing in town: a short step every few seconds and a ping every 6.4 s.</summary>
@@ -103,6 +105,20 @@ public sealed partial class ScenarioRunner
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception e) { _failures[500000 + index] = $"town: {e.GetType().Name}: {e.Message}"; }
+    }
+
+    private async Task SampleFarmQueueAsync(CancellationToken ct)
+    {
+        using var interval = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await interval.WaitForNextTickAsync(ct))
+            {
+                var snapshot = await SnapshotAsync(ct);
+                if (MetricsPair.TryNumber(snapshot, "loop.queueLengthCurrent", out double queue)) _queueSamples.Enqueue(queue);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     /// <summary>--snapshot-minutes: the server's cumulative metrics every N minutes, as {prefix}-tNNNm.json.</summary>

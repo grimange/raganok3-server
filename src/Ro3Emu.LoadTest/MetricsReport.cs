@@ -11,10 +11,14 @@ public sealed record MetricHistogram(long Count, double Sum, double Min, double 
 {
     public static MetricHistogram? Delta(JsonNode? before, JsonNode? after)
     {
-        if (after is null) return null;
+        if (after is not JsonObject last || !HasValues(last) ||
+            (before != null && (before is not JsonObject first || !HasValues(first)))) return null;
         var b = Values(after);
         var a = before is null ? new MetricHistogram(0, 0, 0, 0, 0, 0, b.Bounds, new long[b.Buckets.Length]) : Values(before);
-        if (!a.Bounds.SequenceEqual(b.Bounds) || a.Buckets.Length != b.Buckets.Length) return null;
+        if (!a.Bounds.SequenceEqual(b.Bounds) || a.Buckets.Length != b.Buckets.Length ||
+            (b.Buckets.Length != b.Bounds.Length && b.Buckets.Length != b.Bounds.Length + 1) ||
+            a.Buckets.Sum() != a.Count || b.Buckets.Sum() != b.Count)
+            return null;
         var buckets = b.Buckets.Zip(a.Buckets, (y, x) => y - x).ToArray();
         if (buckets.Any(x => x < 0) || b.Count < a.Count) return null;
         long count = b.Count - a.Count;
@@ -34,6 +38,9 @@ public sealed record MetricHistogram(long Count, double Sum, double Min, double 
             Quantile(.5), Quantile(.99), b.Bounds, buckets);
     }
 
+    private static bool HasValues(JsonObject node) => node["count"] != null && node["sum"] != null &&
+        node["min"] != null && node["max"] != null && node["bounds"] is JsonArray && node["buckets"] is JsonArray;
+
     private static MetricHistogram Values(JsonNode node) => new(
         node["count"]?.GetValue<long>() ?? 0, node["sum"]?.GetValue<double>() ?? 0,
         node["min"]?.GetValue<double>() ?? 0, node["max"]?.GetValue<double>() ?? 0,
@@ -44,9 +51,26 @@ public sealed record MetricHistogram(long Count, double Sum, double Min, double 
 
 public sealed class MetricsPair(JsonNode before, JsonNode after)
 {
-    public JsonNode Before { get; } = before; public JsonNode After { get; } = after; public bool SameEpoch => Before["epoch"]?.ToString() == After["epoch"]?.ToString();
-    public double Seconds => (After["elapsedSeconds"]?.GetValue<double>() ?? 0) -
-                             (Before["elapsedSeconds"]?.GetValue<double>() ?? 0);
+    public JsonNode Before { get; } = before;
+    public JsonNode After { get; } = after;
+    public bool SameEpoch => Before["epoch"]?.ToString() is { Length: > 0 } epoch && epoch == After["epoch"]?.ToString();
+    public double Seconds => TryCounterDelta("elapsedSeconds", out double seconds) ? seconds : 0;
+
+    public bool TryCounterDelta(string path, out double delta)
+    {
+        delta = 0;
+        if (!TryNumber(Before, path, out double first) || !TryNumber(After, path, out double last) || last < first) return false;
+        delta = last - first;
+        return true;
+    }
+
+    public static bool TryNumber(JsonNode root, string path, out double value)
+    {
+        value = 0;
+        return At(root, path) is JsonValue number && number.GetValueKind() == JsonValueKind.Number &&
+            double.TryParse(number.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+            double.IsFinite(value) && value >= 0;
+    }
     public double Delta(string path) => Number(After, path) - Number(Before, path);
     public MetricHistogram? Histogram(string path) => MetricHistogram.Delta(At(Before, path), At(After, path));
     public static JsonNode? At(JsonNode? root, string path)
@@ -192,6 +216,13 @@ public sealed record TargetRow(string Area, string Metric, string Target, string
 
 public sealed partial class RunReport
 {
+    public bool FarmDiagnostic { get; init; }
+    public string? GameDataDir { get; init; }
+    public int? FarmSkill { get; init; }
+    public int? FarmAuctionMs { get; init; }
+    public int? KillBagSyncMs { get; init; }
+    public int CastIntervalMs { get; init; }
+    public Dictionary<string, WizardSample> Wizard { get; set; } = [];
     public required string Scenario { get; init; }
     public required int TargetBots { get; init; }
     public required int RequestedBots { get; init; }
@@ -219,6 +250,8 @@ public sealed partial class RunReport
     public JsonNode? ServerBefore { get; set; }
     public JsonNode? ServerAfter { get; set; }
     public JsonNode? ServerDelta { get; set; }
+    public JsonNode? RoutesBefore { get; set; }
+    public JsonNode? RoutesAfter { get; set; }
     public Dictionary<string, ActionResult> Actions { get; set; } = [];
     public Dictionary<int, string> BotFailures { get; set; } = [];
     public Dictionary<uint, ActionResult> Messages { get; set; } = [];
@@ -249,6 +282,10 @@ public sealed partial class RunReport
         foreach (var failure in BotFailures.OrderBy(x => x.Key)) lines.Add($"Bot {failure.Key}: {failure.Value}");
         lines.Add($"Build: {ServerVersion ?? "UNKNOWN"}; data: {ServerDataDir ?? "UNKNOWN"}.");
         if (DiskDelayMs > 0) lines.Add($"Slow disk: every database commit waited {DiskDelayMs} ms.");
+        if (FarmDiagnostic)
+            lines.Add($"Wizard diagnostic: skill {FarmSkill}; auction interval {FarmAuctionMs?.ToString() ?? "scenario default"} ms (0 = off); " +
+                $"kill bag quiet window {KillBagSyncMs?.ToString() ?? "server default"} ms; cast interval {CastIntervalMs} ms (0 = scenario default); " +
+                $"injected writer delay {DiskDelayMs} ms; input {GameDataDir}.");
         if (DenseMap is { } dense) lines.Add($"Dense: every farmer on map {dense}{(PartySize > 1 ? $", parties of {PartySize}" : "")}.");
         if (AllFarmers) lines.Add("Every bot farms (no town walkers).");
         if (Kits is { Length: > 0 }) lines.Add($"GM presets: {string.Join(", ", Kits)}.");
@@ -310,24 +347,39 @@ public static class TargetEvaluation
         var m = new MetricsPair(report.ServerBefore, report.ServerAfter);
         if (!m.SameEpoch || m.Seconds <= 0) return [.. rows];
         int minimumSeconds = report.Scenario switch { "S1" or "S4" => 60, "S2" => 600, "S3" => 1800, "S10" => 1200, _ => int.MaxValue };
-        // S10 scales by groups of 11 (the capture's realm), so any multiple at or above it qualifies.
-        bool enoughBots = report.Scenario == "S10" ? report.RequestedBots >= report.TargetBots : report.RequestedBots == report.TargetBots;
-        bool full = report.MeasurementPhase == "scenario" && enoughBots && report.RequestedSeconds >= minimumSeconds && m.Seconds >= minimumSeconds * .98 &&
+        // S10 scales by complete copies of the 11-player capture. Modified cohorts are diagnostic only.
+        bool enoughBots = report.TargetBots > 0 && (report.Scenario == "S10"
+            ? report.RequestedBots >= report.TargetBots && report.RequestedBots % report.TargetBots == 0
+            : report.RequestedBots == report.TargetBots);
+        bool captureMix = report.Scenario != "S10" || (report.DenseMap == null && !report.AllFarmers &&
+            report.Kits == null && report.PartySize == 0 && report.CastIntervalMs == 0);
+        bool full = !report.FarmDiagnostic && captureMix && report.DiskDelayMs == 0 && report.MeasurementPhase == "scenario" &&
+            enoughBots && report.RequestedSeconds >= minimumSeconds && m.Seconds >= minimumSeconds * .98 &&
             report.AbortReason == null && report.SchedulingLagP99Ms <= 100 && report.UnsupportedBehaviours.Length == 0 &&
+            report.Actions.Values.Any(x => x.Offered > 0) &&
             report.Actions.Values.All(x => x.Planned <= x.Offered && x.Refused == 0 && x.TimedOut == 0 && x.Failed == 0) &&
-            report.Messages.Values.All(x => x.Admitted >= x.Offered && x.Completed >= x.Offered);
+            report.Messages.Count > 0 && report.Messages.Values.All(x => x.Admitted >= x.Offered && x.Completed >= x.Offered);
         void Set(int i, bool ok, string detail) => rows[i] = rows[i] with { Status = ok ? full ? "PASS" : "NOT MEASURED" : "FAIL", Detail = detail };
         var tick = m.Histogram("loop.tickDurationMs");
+        bool hasTicks = m.TryCounterDelta("loop.ticks", out double ticks) && ticks > 0;
         if (tick is { Count: > 0 })
         {
-            double hz = m.Delta("loop.ticks") / m.Seconds;
-            bool quantilesOk = tick.P50 <= 5 && tick.P99 <= 20 && hz >= 19 && hz <= 21;
-            if (!quantilesOk || !double.IsNaN(tick.Max))
-                Set(0, quantilesOk && tick.Max <= 50, $"n={tick.Count}, p50≤{tick.P50:F1}, p99≤{tick.P99:F1}, max={(double.IsNaN(tick.Max) ? "UNKNOWN" : tick.Max.ToString("F1"))} ms; cadence={hz:F2} ticks/s (required 19–21)");
+            double hz = ticks / m.Seconds;
+            bool quantilesOk = tick.P50 <= 5 && tick.P99 <= 20;
+            bool cadenceOk = hz >= 19 && hz <= 21;
+            bool maxKnown = !double.IsNaN(tick.Max);
+            if (!quantilesOk || (hasTicks && !cadenceOk) || (maxKnown && tick.Max > 50))
+                Set(0, false, TickEvidence());
+            else if (hasTicks && maxKnown && ticks == tick.Count)
+                Set(0, true, TickEvidence());
+            string TickEvidence() => $"n={tick.Count}, p50≤{tick.P50:F1}, p99≤{tick.P99:F1}, " +
+                $"max={(maxKnown ? tick.Max.ToString("F1") : "UNKNOWN")} ms; " +
+                $"cadence={(hasTicks ? hz.ToString("F2") : "UNKNOWN")} ticks/s (required 19–21)";
         }
-        double ticks = m.Delta("loop.ticks");
-        if (ticks > 0) Set(1, m.Delta("loop.overruns") / ticks < .005, $"{m.Delta("loop.overruns")}/{ticks}");
-        if (m.Seconds > 0) Set(2, m.Delta("loop.busyMs") / (m.Seconds * 1000) <= .6, $"{m.Delta("loop.busyMs") / (m.Seconds * 1000):P1}");
+        if (hasTicks && m.TryCounterDelta("loop.overruns", out double overruns))
+            Set(1, overruns / ticks < .005, $"{overruns}/{ticks}");
+        if (m.TryCounterDelta("loop.busyMs", out double busy))
+            Set(2, busy / (m.Seconds * 1000) <= .6, $"{busy / (m.Seconds * 1000):P1}");
         var queue = m.Histogram("loop.queueLength");
         if (queue is { Count: > 0 })
         {
@@ -361,7 +413,8 @@ public static class TargetEvaluation
         if (report.Scenario == "S4" && report.Actions.TryGetValue("map-hop", out var hop) && hop.Latency.Count > 0)
             Set(7, hop.Completed == Math.Min(100, report.RequestedBots / 2) && hop.Latency.P99 <= 2000,
                 $"{hop.Completed}/{Math.Min(100, report.RequestedBots / 2)}; p99≤{hop.Latency.P99:F1} ms");
-        bool visibilityCoverage = report.MeasurementPhase == "scenario" && enoughBots &&
+        bool visibilityCoverage = !report.FarmDiagnostic && captureMix && report.MeasurementPhase == "scenario" &&
+            report.AbortReason == null && enoughBots &&
             report.Inbound.Count == report.RequestedBots && report.Inbound.Values.All(x => x.Location.Ready);
         if (report.Inbound.Count > 0)
         {
@@ -385,46 +438,55 @@ public static class TargetEvaluation
                     "; sampled bounds only (see Runtime lines)"
             };
         }
-        if (report.Scenario == "S2" && report.RequestedSeconds > 0 && report.RequestedBots > 0)
-            Set(9, m.Delta("wire.bytesOut") / m.Seconds / report.RequestedBots <= 20 * 1024,
-                $"{m.Delta("wire.bytesOut") / m.Seconds / report.RequestedBots:F0} bytes/player/s");
-        if (report.Scenario == "S3") Set(10, m.Delta("runtime.processCpuSeconds") / m.Seconds <= 2,
-            $"{m.Delta("runtime.processCpuSeconds") / m.Seconds:F2} cores");
-        if (report.Scenario == "S3" && m.Seconds >= 1800)
-        {
-            double first = MetricsPair.At(report.ServerBefore, "runtime.workingSetBytes")?.GetValue<double>() ?? 0;
-            double last = MetricsPair.At(report.ServerAfter, "runtime.workingSetBytes")?.GetValue<double>() ?? 0;
-            if (first > 0) Set(11, last <= 2L * 1024 * 1024 * 1024 && (last - first) / first < .05, $"start={first:F0}, end={last:F0} bytes");
-        }
+        if (report.Scenario == "S2" && report.RequestedBots > 0 && m.TryCounterDelta("wire.bytesOut", out double bytes))
+            Set(9, bytes / m.Seconds / report.RequestedBots <= 20 * 1024, $"{bytes / m.Seconds / report.RequestedBots:F0} bytes/player/s");
+        if (report.Scenario == "S3" && m.TryCounterDelta("runtime.processCpuSeconds", out double cpu))
+            Set(10, cpu / m.Seconds <= 2, $"{cpu / m.Seconds:F2} cores");
+        if (report.Scenario == "S3" && m.Seconds >= 1800 &&
+            MetricsPair.TryNumber(m.Before, "runtime.workingSetBytes", out double first) && first > 0 &&
+            MetricsPair.TryNumber(m.After, "runtime.workingSetBytes", out double last) && last > 0)
+            Set(11, last <= 2L * 1024 * 1024 * 1024 && (last - first) / first < .05, $"start={first:F0}, end={last:F0} bytes");
         var pause = m.Histogram("runtime.pauseDurationMs");
-        if (pause is { Count: > 0 }) Set(12, m.Delta("runtime.gen2") / m.Seconds * 60 <= 1 && pause.P99 <= 10,
-            $"gen2/min={m.Delta("runtime.gen2") / m.Seconds * 60:F2}; pause p99≤{pause.P99:F1} ms");
-        if (m.Delta("database.profileErrors") == 0) Set(13, m.Delta("database.loopStatements") == 0 && m.Delta("database.loopOpens") == 0,
-            $"{m.Delta("database.loopStatements")} loop statements; {m.Delta("database.loopOpens")} loop opens");
+        bool hasGen2 = m.TryCounterDelta("runtime.gen2", out double gen2);
+        double gen2PerMinute = gen2 / m.Seconds * 60;
+        if ((hasGen2 && gen2PerMinute > 1) || pause is { Count: > 0, P99: > 10 } || (hasGen2 && pause is { Count: > 0 }))
+            Set(12, gen2PerMinute <= 1 && pause?.P99 <= 10,
+                $"gen2/min={(hasGen2 ? gen2PerMinute.ToString("F2") : "UNKNOWN")}; pause p99≤{(pause is { Count: > 0 } ? pause.P99.ToString("F1") : "UNKNOWN")} ms");
+        bool hasStatements = m.TryCounterDelta("database.loopStatements", out double statements);
+        bool hasOpens = m.TryCounterDelta("database.loopOpens", out double opens);
+        if (statements > 0 || opens > 0 || (hasStatements && hasOpens &&
+            m.TryCounterDelta("database.profileErrors", out double profileErrors) && profileErrors == 0))
+            Set(13, statements == 0 && opens == 0,
+                $"loop statements={(hasStatements ? statements.ToString("F0") : "UNKNOWN")}; loop opens={(hasOpens ? opens.ToString("F0") : "UNKNOWN")}");
         LoopWaitRows(report, m, Set);
         // The ledger can be evaluated independently of 30-minute performance qualification.
         if (report.Scenario == "S3") rows[17] = report.EvaluateLedgerRow();
         var faults = report.Inbound.Values.Sum(x => x.Faults.Length);
-        Set(16, m.Delta("errors.exceptions") == 0 && faults == 0 && report.Actions.Values.All(x => x.Failed == 0),
-            $"exceptions={m.Delta("errors.exceptions")}; reducer faults={faults}; action failures={report.Actions.Values.Sum(x => x.Failed)}; disconnect proof unavailable");
-        // Claims requiring unavailable proof cannot pass even if the observable subset is green.
-        if (rows[16].Status == "PASS") rows[16] = rows[16] with { Status = "NOT MEASURED" };
+        bool hasExceptions = m.TryCounterDelta("errors.exceptions", out double exceptions);
+        long failures = report.Actions.Values.Sum(x => x.Failed);
+        rows[16] = rows[16] with
+        {
+            Status = exceptions > 0 || faults > 0 || failures > 0 ? "FAIL" : "NOT MEASURED",
+            Detail = $"exceptions={(hasExceptions ? exceptions.ToString("F0") : "UNKNOWN")}; reducer faults={faults}; " +
+                $"action failures={failures}; disconnect proof unavailable"
+        };
         return [.. rows];
     }
     // A loop that waits on the database writer or a reader runs no statement itself, so loopStatements stays 0 while
     // the tick is blocked: these rows count the waits (database.routedAccess) and the longest Realm hold.
     private static void LoopWaitRows(RunReport report, MetricsPair m, Action<int, bool, string> set)
     {
-        if (MetricsPair.At(report.ServerAfter, "database.routedAccess.legacyLoopSync") != null)
+        if (m.TryCounterDelta("database.routedAccess.legacyLoopSync", out double waits))
         {
-            double waits = m.Delta("database.routedAccess.legacyLoopSync");
-            double blocked = m.Delta("database.routedAccess.legacyLoopBlockedMs");
+            bool hasBlocked = m.TryCounterDelta("database.routedAccess.legacyLoopBlockedMs", out double blocked);
             var top = (MetricsPair.At(report.ServerAfter, "database.routedAccess.loopWaits") as JsonArray)?.Take(3)
                 .Select(x => $"{x?["label"]} {x?["count"]}x max {x?["maxMs"]?.GetValue<double>():F0} ms") ?? [];
-            set(19, waits == 0, $"{waits} waits, {blocked:F0} ms blocked" +
+            set(19, waits == 0, $"{waits} waits, {(hasBlocked ? blocked.ToString("F0") : "UNKNOWN")} ms blocked" +
                 (report.MetricsResetBeforeScenario && waits > 0 ? "; top: " + string.Join("; ", top) : ""));
         }
-        if (report.MetricsResetBeforeScenario && MetricsPair.At(report.ServerAfter, "ownership.realmByOrigin") is JsonObject realm)
+        if (report.MetricsResetBeforeScenario && MetricsPair.At(report.ServerBefore, "ownership.realmByOrigin") is JsonObject &&
+            MetricsPair.At(report.ServerAfter, "ownership.realmByOrigin") is JsonObject realm &&
+            realm.All(x => x.Value is { } entry && MetricsPair.TryNumber(entry, "maxHeldMs", out _)))
         {
             var worst = realm.Select(x => (Origin: x.Key, Max: x.Value?["maxHeldMs"]?.GetValue<double>() ?? 0))
                 .OrderByDescending(x => x.Max).Take(3).ToArray();
