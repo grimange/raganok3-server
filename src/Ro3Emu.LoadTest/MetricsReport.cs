@@ -355,7 +355,8 @@ public static class TargetEvaluation
             report.Kits == null && report.PartySize == 0 && report.CastIntervalMs == 0);
         bool full = !report.FarmDiagnostic && captureMix && report.DiskDelayMs == 0 && report.MeasurementPhase == "scenario" &&
             enoughBots && report.RequestedSeconds >= minimumSeconds && m.Seconds >= minimumSeconds * .98 &&
-            report.AbortReason == null && report.SchedulingLagP99Ms <= 100 && report.UnsupportedBehaviours.Length == 0 &&
+            report.AbortReason == null && report.BotFailures.Count == 0 && report.SchedulingLagP99Ms <= 100 &&
+            report.UnsupportedBehaviours.Length == 0 &&
             report.Actions.Values.Any(x => x.Offered > 0) &&
             report.Actions.Values.All(x => x.Planned <= x.Offered && x.Refused == 0 && x.TimedOut == 0 && x.Failed == 0) &&
             report.Messages.Count > 0 && report.Messages.Values.All(x => x.Admitted >= x.Offered && x.Completed >= x.Offered);
@@ -383,13 +384,22 @@ public static class TargetEvaluation
         var queue = m.Histogram("loop.queueLength");
         if (queue is { Count: > 0 })
         {
-            if (queue.P99 >= 200) Set(3, false, $"p99≤{queue.P99:F0}");
+            const int queueLimit = 200;
+            long rank = (long)Math.Ceiling(queue.Count * .99);
+            // The bucket ending at a strict limit contains depths on both sides of the pass condition.
+            int crossing = Array.FindIndex(queue.Bounds, x => x >= queueLimit - 1);
+            long possiblyBelow = crossing < 0 ? queue.Count : queue.Buckets.Take(crossing + 1).Sum();
+            if (possiblyBelow < rank || queue.Min >= queueLimit)
+                Set(3, false, $"p99≥{queueLimit}");
             else if (report.QueueLengthSamples.Length >= 6)
             {
                 int n = report.QueueLengthSamples.Length / 3;
                 double early = report.QueueLengthSamples.Take(n).Average();
                 double late = report.QueueLengthSamples.TakeLast(n).Average();
-                Set(3, late <= early + 20, $"p99≤{queue.P99:F0}, early mean={early:F0}, late mean={late:F0}");
+                string detail = $"p99≤{queue.P99:F0}, early mean={early:F0}, late mean={late:F0}";
+                if (late > early + 20) Set(3, false, detail);
+                else if (queue.P99 < queueLimit) Set(3, true, detail);
+                else rows[3] = rows[3] with { Detail = detail + "; p99 bucket straddles the strict limit" };
             }
         }
         // Server wire reply histograms are per-id. A complete aggregate would require bucket merge; show every supported id.
@@ -413,8 +423,7 @@ public static class TargetEvaluation
         if (report.Scenario == "S4" && report.Actions.TryGetValue("map-hop", out var hop) && hop.Latency.Count > 0)
             Set(7, hop.Completed == Math.Min(100, report.RequestedBots / 2) && hop.Latency.P99 <= 2000,
                 $"{hop.Completed}/{Math.Min(100, report.RequestedBots / 2)}; p99≤{hop.Latency.P99:F1} ms");
-        bool visibilityCoverage = !report.FarmDiagnostic && captureMix && report.MeasurementPhase == "scenario" &&
-            report.AbortReason == null && enoughBots &&
+        bool visibilityCoverage = full &&
             report.Inbound.Count == report.RequestedBots && report.Inbound.Values.All(x => x.Location.Ready);
         if (report.Inbound.Count > 0)
         {

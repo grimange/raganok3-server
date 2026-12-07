@@ -202,6 +202,30 @@ public sealed class LoadTestRunnerTests
         Assert.Equal("NOT MEASURED", rows[13].Status);
     }
 
+    [Theory]
+    [InlineData(50, 0, 199, false, "PASS")]
+    [InlineData(50, 0, 199, true, "NOT MEASURED")]
+    [InlineData(50, 50, 201, false, "FAIL")]
+    [InlineData(99, 1, 201, false, "NOT MEASURED")]
+    public void Queue_depth_and_cohort_require_evidence_for_the_reported_verdict(
+        int crossingBucket, int aboveLimit, int max, bool botFailed, string expected)
+    {
+        ActionResult completed = new(1, 1, 1, 0, 0, 0, new(1, 1, 1, 1), Admitted: 1);
+        var report = new RunReport
+        {
+            Scenario = "S2", RequestedBots = 300, TargetBots = 300, RequestedSeconds = 600,
+            StartedUtc = DateTimeOffset.UtcNow, MeasurementPhase = "scenario", QueueLengthSamples = [1, 1, 1, 1, 1, 1],
+            Actions = new() { ["walk"] = completed }, Messages = new() { [1] = completed },
+            ServerBefore = JsonNode.Parse("""{"epoch":"one","elapsedSeconds":0}"""),
+            ServerAfter = JsonNode.Parse($$"""
+                {"epoch":"one","elapsedSeconds":600,"loop":{"queueLength":{"count":100,"sum":10000,"min":10,"max":{{max}},
+                "bounds":[150,200,300],"buckets":[{{100 - crossingBucket - aboveLimit}},{{crossingBucket}},{{aboveLimit}}] } } }
+                """)
+        };
+        if (botFailed) report.BotFailures[299] = "lost client";
+        Assert.Equal(expected, TargetEvaluation.Evaluate(report)[3].Status);
+    }
+
     [Fact]
     public void Reduced_offer_never_passes_targets_and_every_target_row_is_reported()
     {
