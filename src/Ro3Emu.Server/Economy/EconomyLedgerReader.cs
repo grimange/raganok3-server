@@ -270,6 +270,7 @@ public static partial class EconomyLedgerReader
                 ActorRoleId = row.GetInt64(6), CommandKind = commandKind, PayloadCompacted = compacted, RewardEvidence = rewardEvidence,
                 BeforeProgressRevision = compacted ? null : integrity.Progress?.BeforeRevision,
                 AfterProgressRevision = compacted ? null : integrity.Progress?.AfterRevision,
+                ProgressEpoch = compacted ? null : integrity.Progress?.Epoch,
                 OtherProgressRevisions = compacted ? null : integrity.Progress?.OtherRoles,
                 LedgerLegEvidence = evidence, RetainedProgress = compacted ? integrity.Progress : null
             });

@@ -114,6 +114,7 @@ public sealed record EconomyReceipt(long CommitSequence, string OperationId, int
     public EconomyRewardEvidence? RewardEvidence { get; init; }
     public long? BeforeProgressRevision { get; init; }
     public long? AfterProgressRevision { get; init; }
+    internal long? ProgressEpoch { get; init; }
     internal IReadOnlyList<ProgressRevision>? OtherProgressRevisions { get; init; }
     internal RetentionProgress? RetainedProgress { get; init; }
 }

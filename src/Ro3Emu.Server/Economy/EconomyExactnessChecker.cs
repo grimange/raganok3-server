@@ -120,6 +120,7 @@ public static class EconomyExactnessChecker
             .SelectMany(RoleProgressReceipts).GroupBy(x => x.Role);
         foreach (var receipts in roles)
         {
+            ValidateEpochFloor(receipts, issues);
             if (receipts.Any(r => r.IsReward))
                 ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ProgressGapEnds ?? ledger.ReceiptGapEnds, issues);
             else
@@ -132,7 +133,7 @@ public static class EconomyExactnessChecker
         }
     }
 
-    private readonly record struct RoleProgressReceipt(EconomyReceipt Receipt, long Role, long? Before, long? After)
+    private readonly record struct RoleProgressReceipt(EconomyReceipt Receipt, long Role, long? Before, long? After, long? Epoch)
     {
         internal bool IsReward => Role == Receipt.ActorRoleId && EconomyMutation.IsRewardCommand(Receipt.CommandKind);
     }
@@ -142,9 +143,22 @@ public static class EconomyExactnessChecker
         var retained = receipt.RetainedProgress;
         if (receipt.ActorRoleId > 0)
             yield return new(receipt, receipt.ActorRoleId, retained?.BeforeRevision ?? receipt.BeforeProgressRevision,
-                retained?.AfterRevision ?? receipt.AfterProgressRevision);
+                retained?.AfterRevision ?? receipt.AfterProgressRevision, retained?.Epoch ?? receipt.ProgressEpoch);
         foreach (var revision in retained?.OtherRoles ?? receipt.OtherProgressRevisions ?? [])
-            yield return new(receipt, revision.Role, revision.Before, revision.After);
+            yield return new(receipt, revision.Role, revision.Before, revision.After, revision.Epoch);
+    }
+
+    private static void ValidateEpochFloor(IEnumerable<RoleProgressReceipt> receipts, List<EconomyIssue> issues)
+    {
+        long floor = 0;
+        foreach (var observation in receipts)
+        {
+            if (observation.Epoch is not long epoch) continue;
+            if (epoch < floor)
+                issues.Add(new(EconomyIssueKind.Corruption, "progress/" + observation.Receipt.OperationId,
+                    "Role progress lifecycle epoch moved backwards."));
+            floor = Math.Max(floor, epoch);
+        }
     }
 
     private static long ValidateRevisionFloor(IEnumerable<RoleProgressReceipt> receipts, long floor, List<EconomyIssue> issues)

@@ -143,20 +143,25 @@ when their earlier semantics cannot be verified. Historical keyed mail projectio
 keep their source claims and fail closed on retries. Migration v13 preserves existing seals and records no new evidence
 for previously compacted or expired receipts. Audit uses escrow vectors that survived earlier compaction. Where an
 earlier compaction discarded a revision pair, reconciliation can only use the other surviving evidence.
-New global daily buckets require owner totals to match count, net and
-absolute delta exactly. Historical buckets can carry a feasible unattributed residual, which audit reports as coverage.
-An impossible residual or owner totals without a global bucket produces `Fail`. Pruning and reconciliation share this
-check. A pruning batch checks each touched bucket once, using its indexed owner rows, and leaves contradictory buckets
-and the operations that would add to them intact. The realm-wide verdict stays `NotMeasured` while evidence or family
-coverage remains incomplete. Concrete contradictions take precedence and produce `Fail`.
+New global daily buckets require owner totals to match count, net and absolute delta exactly. The bucket key uses
+an ISO UTC day stored as SQLite text and integer asset, reason and leg identifiers. Owner IDs also use text.
+Historical buckets can carry a feasible unattributed residual, which audit reports as coverage. An impossible
+residual, a malformed bucket row or owner totals without a global bucket produces `Fail`. Pruning and
+reconciliation share the projection check. A
+pruning batch checks each touched bucket once, using its indexed owner rows, and leaves contradictory buckets and the
+operations that would add to them intact. The realm-wide verdict stays `NotMeasured` while evidence or family coverage
+remains incomplete. Concrete contradictions take precedence and produce `Fail`.
 
 ### Writer-to-evidence contract
 
 The writer's transaction defines which fields the reader can check together. Every receipt binds its operation,
 realm and natural source claim. A role-scoped actor's account must own that role. Active epochs must agree wherever
 the writer copies the same lifecycle vector, and an active epoch cannot be later than the durable role epoch or equal
-to a currently deleted epoch. An earlier epoch remains admissible after deletion or restoration. For new compactions,
-the receipt seal protects the validated result and the progression witness carries the epoch alongside its revision pair.
+to a currently deleted epoch. An earlier epoch remains admissible after deletion or restoration when consistent with
+commit order. Reconciliation checks that the known epochs of each role never go backwards across whole receipts,
+compacted witnesses and expiry ranges. A lifecycle transition can skip epoch numbers. Missing historical epochs
+leave the last observed lower bound in place. The receipt seal protects the validated result and the progression
+witness carries the epoch alongside its revision pair. Maintenance preserves those witnesses in bounded transactions.
 
 | Authoritative writer | Evidence checked together | Reproducible cases |
 | --- | --- | --- |
@@ -189,16 +194,29 @@ The desktop regression matrix uses synthetic data and checks the same opening an
 | --- | --- |
 | RIL-I01 Preserve committed outcomes | Healthy and damaged mixed-family chains retain committed sequence, role progress and revision through maintenance. Keyed mail keeps the original healthy acknowledgement. |
 | RIL-I02 Validate surviving evidence | Whole, compacted and pruned receipts still check present legs, typed results, seals and mail projections. Expiry validates the whole witness digest even when a cut splits the range. |
-| RIL-I03 Keep contradictions detectable | Backward revisions across reward, event, envelope and escrow receipts fail before and after compaction, pruning and eligible expiry. Invalid EXP endpoints, altered postings and impossible global or owner totals still fail. |
+| RIL-I03 Keep contradictions detectable | Backward revisions and epochs across reward, event, envelope and escrow receipts fail before and after compaction, pruning and eligible expiry. Invalid EXP endpoints, altered postings and impossible global or owner totals still fail. |
 | RIL-I04 Preserve available progression evidence | Economic and reward, event, escrow and envelope receipts feed the role revision chain. The envelope participant probe tracks the beneficiary independently of the actor. The mixed-family cases exercise both compaction and pruning orders and preserve the eligible reward witness at expiry. |
 | RIL-I05 Apply equivalent operation checks | Audit flags a witness placed at a whole receipt's sequence. Maintenance leaves the same receipt and postings intact. The separate-account control verifies normal compaction, pruning and expiry. |
 | RIL-I06 Isolate invalid operations | The misplaced-witness fixture checks that the separate account compacts and prunes and remains readable after reopening the store. The invalid bucket fixture preserves the affected entries while a healthy bucket advances. |
 | RIL-I07 Preserve atomicity, uncertainty and exactly-once settlement | Failure injection covers witness, rollup, deletion, expiry and cursor writes with rollback and retry. Historical absence remains coverage loss. Keyed mail replay, eligible expiry and pending partner delivery across restart exercise the settlement guarantees. |
 
-Run the retention fixtures and expiry controls from the repository root.
+The cumulative regression matrix exercises the writer contracts and the lifecycle invariants together.
+
+| Area | Fixtures and required behavior |
+| --- | --- |
+| Structural integrity | `RetainedEconomyEvidenceTests` deletes and alters required witnesses, misplaces one on a whole receipt, and stores a daily key or owner ID as a BLOB. Audit reports corruption with the affected operation or projection key. |
+| Individual operation integrity | The writer cases in `RetainedEconomyEvidenceTests` change both copies of an event epoch, remove captured holdings, substitute an existing beneficiary and contradict a successful child's revision advance. Controls include writer-produced unchanged and historical pairs. |
+| Cross-operation and progression integrity | `ProgressionChainSurvivesBothMaintenanceOrdersAndExpiry` repeats a locally valid reward revision pair or changes a resolved EXP endpoint. The cut returns `Fail` before maintenance, in both maintenance orders and after expiry. `MixedProgressionWitnessesSurviveCompactionPruningAndExpiry` covers other transaction families. `ObservedProgressEpochsCannotGoBackwardsAcrossCommits` changes both copies of an epoch after a real restore and compares the damaged and healthy histories at each transition. |
+| Aggregate and projection integrity | `PruningUsesTheSameProjectionContractAsReconciliation` checks the global sink totals `(1, -10, 10)` against owner totals `(2, -11, 11)`, missing or excess projections, and historical residuals. Affected legs remain available, a healthy bucket advances, and a feasible historical residual reports `NotMeasured`. |
+| Replay and acknowledgement consistency | `MailRetentionIntegrityTests` checks the same acknowledgement in both maintenance orders. A changed acknowledgement, missing source or proof, or missing legs refuses replay. `ReceiptRetentionTests` checks a compacted reward replay. `ReceiptExpiryTests` covers eligible expiry and source-key boundaries. |
+| Retention and historical evidence | `RetainedEconomyEvidenceTests` preserves uncertainty on migration, tests absent or altered evidence, and verifies a cut through an expiry range against the whole range digest. `ReceiptExpiryTests` checks that omitted older evidence produces coverage where the cut genuinely lacks history. |
+| Transactional atomicity | `WitnessAndExpirySealAreAtomicAndMissingWitnessesAreCorruption` injects failures at witness and expiry insertion and retries. `LedgerRollupRollsBackWithItsAttestationAndCursor` checks that rollup, attestation, deletion and cursor writes roll back together. |
+| Bounded operational continuity | `ReceiptRetentionTests` checks adaptive batch sizing, indexed owner reads and watermark resumption. `MisplacedWitnessLeavesEvidenceIntactAndUnrelatedMaintenanceAdvancesAcrossRestart` checks that another account's maintenance and committed state survive a restart. The checks exercise desktop workloads. |
+
+Run the writer, retention and expiry fixtures from the repository root.
 
 ```bash
-RO3EMU_NO_CLIENT_DATA=1 dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~EconomyTransactionTests|FullyQualifiedName~EconomyEnvelopeTests|FullyQualifiedName~EconomyMixedFamilyTests|FullyQualifiedName~EconomyShopTests|FullyQualifiedName~EconomyRewardTests|FullyQualifiedName~KillEconomyTests|FullyQualifiedName~DungeonTests|FullyQualifiedName~StoryOptionalSandboxTests|FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptExpiryTests'
+RO3EMU_NO_CLIENT_DATA=1 dotnet test tests/Ro3Emu.Tests -c Release --filter 'FullyQualifiedName~EconomyTransactionTests|FullyQualifiedName~EconomyEnvelopeTests|FullyQualifiedName~EconomyMixedFamilyTests|FullyQualifiedName~EconomyShopTests|FullyQualifiedName~EconomyRewardTests|FullyQualifiedName~KillEconomyTests|FullyQualifiedName~DungeonTests|FullyQualifiedName~StoryOptionalSandboxTests|FullyQualifiedName~MailRetentionIntegrityTests|FullyQualifiedName~RetainedEconomyEvidenceTests|FullyQualifiedName~ReceiptRetentionTests|FullyQualifiedName~ReceiptExpiryTests'
 ```
 
 ## Daily reset and equipment appraisal evidence

@@ -125,8 +125,13 @@ internal static class EconomyRetentionRollup
         return cmd;
     }
 
+    // Typed SQLite getters can coerce stored values. Read keys without coercion before grouping or validating.
     private static Bucket ReadBucket(SqliteDataReader row) =>
-        new(row.GetString(0), row.GetInt64(1), row.GetInt64(2), row.GetInt64(3), row.GetInt64(4));
+        new(row.GetValue(0) as string ?? "<invalid UTC day>", ReadBucketInteger(row, 1),
+            ReadBucketInteger(row, 2), ReadBucketInteger(row, 3), ReadBucketInteger(row, 4));
+
+    private static long ReadBucketInteger(SqliteDataReader row, int column) =>
+        row.GetValue(column) is long value ? value : 0;
 
     private static Projection ReadProjection(SqliteDataReader row, Bucket bucket, List<EconomyIssue>? issues, out bool hasRow)
     {
@@ -139,7 +144,7 @@ internal static class EconomyRetentionRollup
             if (!ValidRow(row, bucket, owned, out var totals))
             {
                 issues?.Add(new(EconomyIssueKind.Corruption, bucket.Key(table),
-                    "Daily rollup contains an impossible denomination, reason, owner or total."));
+                    "Daily rollup contains an invalid day, denomination, reason, owner or total."));
                 valid = false;
             }
             if (owned) owners += totals;
@@ -158,14 +163,13 @@ internal static class EconomyRetentionRollup
         if (row.GetValue(5) is not long count || row.GetValue(6) is not long net || row.GetValue(7) is not long absolute)
             return false;
         totals = new(count, net, absolute);
-        return row.GetValue(1) is long && row.GetValue(2) is long && row.GetValue(3) is long && row.GetValue(4) is long &&
-            DateOnly.TryParseExact(bucket.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) &&
+        return DateOnly.TryParseExact(bucket.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) &&
             FitsEnum(bucket.AssetKind) && Enum.IsDefined((EconomyAssetKind)bucket.AssetKind) && bucket.Asset > 0 &&
             FitsEnum(bucket.Reason) && EconomyReasonCatalog.Allows((EconomyReason)bucket.Reason, bucket.Kind) &&
             ValidTotals(bucket.Kind, totals) &&
             (owned
                 ? row.GetValue(9) is long owner && FitsEnum(owner) && Enum.IsDefined((EconomyOwnerKind)owner) &&
-                    !string.IsNullOrWhiteSpace(row.GetString(10))
+                    row.GetValue(10) is string id && !string.IsNullOrWhiteSpace(id)
                 : row.GetValue(8) is 0L or 1L);
     }
 

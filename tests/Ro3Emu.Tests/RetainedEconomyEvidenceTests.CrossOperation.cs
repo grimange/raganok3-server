@@ -12,6 +12,66 @@ namespace Ro3Emu.Tests;
 public sealed partial class RetainedEconomyEvidenceTests
 {
     [Theory]
+    [InlineData("reward", false)]
+    [InlineData("reward", true)]
+    [InlineData("event", true)]
+    [InlineData("envelope", true)]
+    [InlineData("escrow", true)]
+    public async Task ObservedProgressEpochsCannotGoBackwardsAcrossCommits(string family, bool damaged)
+    {
+        var opening = Cut();
+        await Commit("reward", _now.AddDays(-4), expirable: true);
+        Assert.True(_roles.Delete(Account, _role));
+        Assert.Equal(PanelRoleResult.Done, await _accounts.WriteAsync<PanelRoleResult>(
+            new PanelRoleRestorePlan(_role, Account, _now.ToUnixTimeMilliseconds())));
+        string restored = await Commit("reward", _now.AddDays(-4), expirable: true);
+        string later = await Commit(family, _now.AddDays(-4), expirable: family == "reward");
+        var closing = Cut();
+        if (damaged) BackdateEpoch(later, family);
+
+        CheckEpochOrder();
+        var retention = Retention();
+        Assert.Equal(3, await retention.CompactAsync());
+        var window = Window(opening, closing);
+        Assert.Empty(window.Legs);
+        Assert.Equal(damaged ? 1 : 3, Assert.Single(window.Receipts, receipt => receipt.OperationId == later).RetainedProgress?.Epoch);
+        CheckEpochOrder();
+        Assert.Equal(family == "reward" ? 3 : 2, await retention.ExpireAsync());
+        Assert.Contains(Window(opening, closing).ExpiredProgress, receipt => receipt.Operation == restored && receipt.Epoch == 3);
+        CheckEpochOrder();
+
+        void CheckEpochOrder()
+        {
+            var result = Check(opening, closing);
+            if (damaged)
+            {
+                Assert.Equal(EconomyVerdict.Fail, result.Verdict);
+                Assert.Contains(result.Issues, issue => issue.Key == "progress/" + later &&
+                    issue.Detail.Contains("epoch moved backwards", StringComparison.Ordinal));
+                Assert.DoesNotContain(result.Issues, issue => issue.Kind == EconomyIssueKind.Corruption &&
+                    issue.Key.StartsWith("receipt/", StringComparison.Ordinal));
+            }
+            else ValidateClean(result);
+        }
+    }
+
+    private void BackdateEpoch(string operation, string family) => Sql(family switch
+    {
+        "event" or "envelope" => """
+            UPDATE operation_receipt
+            SET before_revisions=REPLACE(before_revisions,'"Epoch":3','"Epoch":1'),
+                after_revisions=REPLACE(after_revisions,'"Epoch":3','"Epoch":1')
+            WHERE operation_id=$op
+            """,
+        _ => """
+            UPDATE operation_receipt
+            SET before_revisions=REPLACE(before_revisions,'"epoch":3','"epoch":1'),
+                after_revisions=REPLACE(after_revisions,'"epoch":3','"epoch":1')
+            WHERE operation_id=$op
+            """
+    }, operation);
+
+    [Theory]
     [InlineData("healthy", false)]
     [InlineData("revision", false)]
     [InlineData("endpoint", false)]
@@ -84,6 +144,7 @@ public sealed partial class RetainedEconomyEvidenceTests
     [InlineData("missing-owner")]
     [InlineData("missing-global")]
     [InlineData("historical")]
+    [InlineData("historical-impossible")]
     public async Task PruningUsesTheSameProjectionContractAsReconciliation(string scenario)
     {
         var opening = Cut();
@@ -104,6 +165,7 @@ public sealed partial class RetainedEconomyEvidenceTests
             "missing-owner" => "DELETE FROM economy_owner_daily_aggregate",
             "missing-global" => "DELETE FROM economy_daily_aggregate",
             "historical" => "UPDATE economy_daily_aggregate SET owner_projection_complete=0,entry_count=2,net_delta=-11,abs_delta=11",
+            "historical-impossible" => "UPDATE economy_daily_aggregate SET owner_projection_complete=0,entry_count=3,net_delta=-11,abs_delta=11",
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
         };
         Sql(change);
@@ -130,6 +192,33 @@ public sealed partial class RetainedEconomyEvidenceTests
             AssertFailure(Check(opening, closing), "economy_daily_aggregate/");
             Assert.Equal(sameBucket, Assert.Single(Window(opening, closing).Legs).OperationId);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AProjectionKeyWithMalformedStorageFailsAndAValidBucketCanAdvance(bool ownerId)
+    {
+        var opening = Cut();
+        var when = _now.AddDays(-4);
+        await Commit("envelope", when);
+        await Retention().CompactAsync();
+        Sql(ownerId
+            ? "UPDATE economy_owner_daily_aggregate SET owner_id=CAST(owner_id AS BLOB)"
+            : """
+                UPDATE economy_daily_aggregate SET day_utc=CAST(day_utc AS BLOB);
+                UPDATE economy_owner_daily_aggregate SET day_utc=CAST(day_utc AS BLOB);
+                """);
+        var earlier = Cut();
+        AssertFailure(Check(opening, earlier), "economy_daily_aggregate/");
+
+        await Commit("reward", when, expirable: true);
+        var closing = Cut();
+        var retention = Retention();
+        Assert.Equal(1, await retention.CompactAsync());
+        Assert.Equal(1, retention.LastLedgerEntriesPruned);
+        Assert.Equal(1, await retention.ExpireAsync());
+        AssertFailure(Check(opening, closing), "economy_daily_aggregate/");
     }
 
     [Fact]
