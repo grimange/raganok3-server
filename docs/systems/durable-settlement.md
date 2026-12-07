@@ -69,8 +69,13 @@ conflict.
   of a compacted operation is refused as a conflict (`EconomyTransactionPlan.DecodeChildReceipts`): it is never paid
   twice, but it is no longer answered with its old result, which only a retry within seconds of the commit needs.
   Kept forever, the child results and owner acknowledgements of monster kills grew a small realm by about 3 GB a week
-  (issue #473). The ledger reader certifies a compacted receipt's sequence, legs and sources and counts it in
-  `CompactedReceipts` instead of re-checking its intent. This step skips `mail/*` receipts: a delivery's payload is
+  (issue #473). The ledger reader exposes the stored marker on each receipt in the window as `PayloadCompacted`
+  and counts compacted receipts read in `CompactedReceipts`. It still checks sequence, available legs and source
+  claims. Intent-dependent checks require the retained payload. A compacted reward's unavailable EXP evidence is
+  a coverage limitation. Missing or invalid EXP on a receipt with its payload still present is corruption.
+  Progression checks resume from the next retained reward's validated after-state. They still check later receipts,
+  the closing progression when it has an anchor, and any backwards revisions relative to a retained witness.
+  This step skips `mail/*` receipts: a delivery's payload is
   read again when its delivery key comes back, so mail waits for its own step below. Escrow receipts (auction, market) keep their child receipts. Each
   run starts from the watermark `economy_meta.compacted_seq` and stops at the first receipt that is not due yet, so it
   walks only the receipts recorded since the last run instead of the whole history. Receipts compacted by a version
@@ -82,6 +87,9 @@ conflict.
   `economy_daily_aggregate` (day, asset, reason, leg kind) and `economy_owner_daily_aggregate` (the same per owner) in
   the transaction that deletes them. Panel totals, a character's totals and the suspicion window add these sums, so only
   row-level detail is lost; legs pruned before the per-owner table existed count in the global sums only.
+  A reconciliation cut crossing `pruned_entry_seq` has `ledger/pruned` coverage and omits exact whole-window
+  asset and location residuals. The retained suffix still has leg, fingerprint and balance checks, and intact
+  receipt payloads still supply their own evidence, including EXP.
 - **Expiry** (`Accounts/Persistence/ReceiptExpiryPlan.cs`, option `ExpireDays`, 3, never before `Days`, `LedgerDays` or
   `MailDays`). A compacted receipt still kept about 1 KB forever (issue #667). Once a single-use receipt is behind both
   the compaction and the ledger pruning watermarks and past the window, the receipt and its source claim are deleted.
@@ -93,7 +101,8 @@ conflict.
   Kills a dungeon reward obligation names (`KillSourceKey`) stay. Each batch that deletes something writes
   `economy_expiry(from_seq, to_seq, expired)`; the ledger reader accepts a sequence gap only inside those ranges, requires
   each range to miss exactly its count (a lost kept receipt is still corruption), and reports `ledger/expired` coverage
-  for a window that contains one. The walk starts from `economy_meta.expired_seq`.
+  for a window that contains one. A witnessed gap interrupts the progression chain until retained evidence anchors
+  it again. The walk starts from `economy_meta.expired_seq`.
 - New realms use incremental auto-vacuum and retention returns freed pages to the disk; an older file shrinks with
   `Ro3Emu.Server --vacuum` (`Accounts/DatabaseVacuum.cs`).
 

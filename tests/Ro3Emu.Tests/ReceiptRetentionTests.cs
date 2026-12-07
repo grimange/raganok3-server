@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -81,6 +83,15 @@ public sealed class ReceiptRetentionTests : IDisposable
     private ReceiptRetention Retention() => new(Options.Create(_options), _accounts, TimeProvider.System,
         NullLogger<ReceiptRetention>.Instance);
 
+    private ReceiptRetention DefaultRetention() => new(Options.Create(new ServerOptions { DataDir = _directory }),
+        _accounts, TimeProvider.System, NullLogger<ReceiptRetention>.Instance);
+
+    private EconomySnapshot Cut() => EconomySnapshotReader.Read(_accounts.DatabasePath, Catalog, "auto");
+
+    private EconomyLedgerWindow Window(EconomySnapshot opening, EconomySnapshot closing) =>
+        EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto",
+            opening.Cut.CommitSequence!.Value, closing.Cut.CommitSequence!.Value);
+
     [Fact]
     public void IntentV2BindsTheOutcomeByHashInsteadOfEmbeddingIt()
     {
@@ -124,6 +135,110 @@ public sealed class ReceiptRetentionTests : IDisposable
         Assert.Empty(ledger.Issues);
         Assert.Equal(1, ledger.CompactedReceipts);
         Assert.Equal(0, await Retention().CompactAsync()); // nothing left to do
+    }
+
+    [Fact]
+    public async Task DefaultCompactionLimitsExpCoverageAtTheSameCommittedCuts()
+    {
+        var opening = Cut();
+        string old = Commit(10);
+        Commit(20);
+        Run("UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op",
+            ("$time", DateTimeOffset.UtcNow.AddHours(-25).ToUnixTimeMilliseconds()), ("$op", old));
+        var closing = Cut();
+        var before = Window(opening, closing);
+        Assert.DoesNotContain(EconomyExactnessChecker.Check(opening, closing, before).Issues,
+            issue => issue.Kind == EconomyIssueKind.Corruption);
+
+        Assert.Equal(1, await DefaultRetention().CompactAsync());
+        var after = Cut();
+        Assert.Equal(closing.Cut with { CapturedUtc = after.Cut.CapturedUtc }, after.Cut);
+        Assert.Equal(closing.Progress[_role], after.Progress[_role]);
+        Assert.Equal(closing.ProgressRevisions[_role], after.ProgressRevisions[_role]);
+        var compacted = Window(opening, after);
+        var check = EconomyExactnessChecker.Check(opening, after, compacted);
+        Assert.Equal(before.Legs, compacted.Legs);
+        Assert.True(Assert.Single(compacted.Receipts, r => r.OperationId == old).PayloadCompacted);
+        Assert.DoesNotContain(check.Issues, issue => issue.Kind == EconomyIssueKind.Corruption);
+        Assert.Contains(check.Issues, issue => issue.Kind == EconomyIssueKind.Coverage && issue.Key == "progress/" + old);
+        Assert.Equal(EconomyVerdict.NotMeasured, check.Verdict);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedProgressResumesAtTheNextRetainedReward(bool legacyCuts)
+    {
+        var opening = ReadCut();
+        string first = Commit(10);
+        string old = Commit(20);
+        // The supported future-clock skip leaves the first receipt whole and still compacts the next one.
+        Run("UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op",
+            ("$time", DateTimeOffset.UtcNow.AddDays(2).ToUnixTimeMilliseconds()), ("$op", first));
+        Run("UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op",
+            ("$time", DateTimeOffset.UtcNow.AddHours(-25).ToUnixTimeMilliseconds()), ("$op", old));
+        var tail = ReadCut();
+        Commit(30);
+        string last = Commit(40);
+        var closing = ReadCut();
+        Assert.Equal(1, await DefaultRetention().CompactAsync());
+        AssertCoverageOnly(tail);
+        var ledger = AssertCoverageOnly(closing);
+        var lastReceipt = ledger.Receipts[^1];
+        Assert.Equal(last, lastReceipt.OperationId);
+        var evidence = lastReceipt.RewardEvidence!;
+        AssertProgressFailure(lastReceipt with { RewardEvidence = null }, "lacks resolved EXP");
+        AssertProgressFailure(lastReceipt with { RewardEvidence = evidence with { ResolvedBaseExp = 11 } }, "cannot explain");
+        AssertProgressFailure(lastReceipt with { RewardEvidence = evidence with { BeforeBaseExp = 31, AfterBaseExp = 41 } }, "before-state");
+        var changedProgress = new Dictionary<long, EconomyProgress>(closing.Progress)
+        { [_role] = closing.Progress[_role] with { BaseExp = 41 } };
+        var tampered = EconomyExactnessChecker.Check(opening, closing with { Progress = changedProgress }, ledger);
+        Assert.Contains(tampered.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Detail.Contains("Closing progression"));
+
+        EconomySnapshot ReadCut() => legacyCuts ? Cut() with { ProgressRevisions = new Dictionary<long, long>() } : Cut();
+
+        EconomyLedgerWindow AssertCoverageOnly(EconomySnapshot end)
+        {
+            var window = Window(opening, end);
+            var result = EconomyExactnessChecker.Check(opening, end, window);
+            Assert.DoesNotContain(result.Issues, i => i.Kind == EconomyIssueKind.Corruption);
+            Assert.Contains(result.Issues, i => i.Kind == EconomyIssueKind.Coverage && i.Key == "progress/" + old);
+            return window;
+        }
+
+        void AssertProgressFailure(EconomyReceipt damaged, string detail)
+        {
+            var result = EconomyExactnessChecker.Check(opening, closing, ledger with { Receipts = [.. ledger.Receipts.SkipLast(1), damaged] });
+            Assert.Equal(EconomyVerdict.Fail, result.Verdict);
+            Assert.Contains(result.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key == "progress/" + last && i.Detail.Contains(detail));
+        }
+    }
+
+    [Fact]
+    public async Task PruningLegsKeepsAvailableRewardEvidenceStrict()
+    {
+        var opening = Cut();
+        string old = Commit(10);
+        Commit(20);
+        Run("UPDATE operation_receipt SET recorded_utc_ms=1 WHERE operation_id=$op", ("$op", old));
+        _options.ReceiptRetention.Days = 0; // exercise pruning with the original payload still present
+        _options.ReceiptRetention.LedgerDays = 3;
+        await Retention().CompactAsync();
+        var closing = Cut();
+        var ledger = Window(opening, closing);
+        Assert.Equal(1, ledger.PrunedEntrySequence);
+        Assert.Equal(10, ledger.Receipts[0].RewardEvidence!.ResolvedBaseExp);
+        Assert.DoesNotContain(EconomyExactnessChecker.Check(opening, closing, ledger).Issues, i => i.Kind == EconomyIssueKind.Corruption);
+
+        var json = JsonNode.Parse(Blobs(old).Payload)!;
+        json["RewardEvidence"] = null;
+        byte[] payload = Encoding.UTF8.GetBytes(json.ToJsonString());
+        Run("UPDATE operation_receipt SET intent_payload=$payload,intent_hash=$hash WHERE operation_id=$op",
+            ("$payload", payload), ("$hash", Convert.ToHexString(SHA256.HashData(payload))), ("$op", old));
+        var damaged = EconomyExactnessChecker.Check(opening, closing, Window(opening, closing));
+        Assert.Equal(EconomyVerdict.Fail, damaged.Verdict);
+        Assert.Contains(damaged.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key == "receipt/" + old &&
+            i.Detail.Contains("Missing or unexpected reward evidence"));
     }
 
     [Fact]
@@ -300,6 +415,7 @@ public sealed class ReceiptRetentionTests : IDisposable
         var progress = _roles.LoadProgress(_role);
         progress.Currency[1] = 100;
         _roles.SaveProgress(_role, progress);
+        var opening = Cut();
 
         string op = Guid.NewGuid().ToString("N");
         var buy = _roles.NewTransaction();
@@ -347,6 +463,11 @@ public sealed class ReceiptRetentionTests : IDisposable
         var ledger = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, 1);
         Assert.Contains(ledger.Issues, i => i.Key == "ledger/pruned" && i.Kind == EconomyIssueKind.Coverage);
         Assert.DoesNotContain(ledger.Issues, i => i.Kind == EconomyIssueKind.Corruption);
+        var comparison = EconomyExactnessChecker.Check(opening, Cut(), ledger);
+        Assert.Equal(EconomyVerdict.NotMeasured, comparison.Verdict);
+        Assert.DoesNotContain(comparison.Issues, i => i.Kind == EconomyIssueKind.Corruption);
+        Assert.Empty(comparison.Assets);
+        Assert.Empty(comparison.Locations);
 
         // The same legs per owner: the suspicion window and a character's panel totals still count them (issue #667).
         Assert.Equal(2L, Scalar<long>("SELECT SUM(entry_count) FROM economy_owner_daily_aggregate WHERE owner_kind=1 AND owner_id=$op "
@@ -381,6 +502,11 @@ public sealed class ReceiptRetentionTests : IDisposable
         var fullWindow = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, 2);
         Assert.DoesNotContain(fullWindow.Issues, i => i.Kind == EconomyIssueKind.Corruption);
         Assert.Single(fullWindow.Issues, i => i.Key == "ledger/pruned");
+        Assert.DoesNotContain(EconomyExactnessChecker.Check(opening, Cut(), fullWindow).Issues,
+            i => i.Kind == EconomyIssueKind.Corruption);
+        var missingLeg = fullWindow with { Legs = [.. fullWindow.Legs.Skip(1)] };
+        Assert.Contains(EconomyExactnessChecker.Check(opening, Cut(), missingLeg).Issues,
+            i => i.Kind == EconomyIssueKind.Corruption && i.Key == "receipt/" + op2);
 
         var unprunedWindow = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 1, 2);
         Assert.Empty(unprunedWindow.Issues);

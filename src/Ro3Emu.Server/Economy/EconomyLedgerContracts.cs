@@ -106,6 +106,8 @@ public sealed record EconomyReceipt(long CommitSequence, string OperationId, int
 {
     public long ActorRoleId { get; init; }
     public string CommandKind { get; init; } = "";
+    /// <summary>The durable compaction marker replaced the intent that carried EXP evidence.</summary>
+    public bool PayloadCompacted { get; init; }
     public EconomyRewardEvidence? RewardEvidence { get; init; }
     public long? BeforeProgressRevision { get; init; }
     public long? AfterProgressRevision { get; init; }
@@ -129,10 +131,13 @@ public sealed record EconomyLedgerWindow(string RealmId, string CatalogVersion, 
 {
     public string ReasonVersion { get; init; } = EconomyReasonCatalog.Version;
 
-    /// <summary>Receipts read whose intent was compacted (ReceiptRetention): their sequence, legs and source claims
-    /// were certified, their intent amounts and leg reasons could not be.</summary>
+    /// <summary>Receipts read whose intent was compacted, including those at or before the opening cut.</summary>
     public int CompactedReceipts { get; init; }
 
+    /// <summary>Watermark through which row-level ledger legs can have been pruned.</summary>
+    public long PrunedEntrySequence { get; init; }
+
+    internal IReadOnlyList<long> ExpiredReceiptGapEnds { get; init; } = [];
     internal IReadOnlyList<EconomyStarterAppraisal> HistoricalStarterGrants { get; init; } = [];
 }
 

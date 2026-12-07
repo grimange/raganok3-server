@@ -109,9 +109,12 @@ public sealed class ReceiptExpiryTests : IDisposable
     [Fact]
     public async Task OldKillsAreDeletedWholeAndTheAuditCountsTheirGaps()
     {
+        var opening = EconomySnapshotReader.Read(_accounts.DatabasePath, Catalog, "auto");
         string first = KillKey(), second = KillKey();
         Kill(first, 10);
-        Kill("monster:other-shape", 20); // kept: not a server-minted key
+        long kept = Kill("monster:other-shape", 20); // neither expiry nor compaction removes this future-dated witness
+        FixtureSql.Execute(_accounts, "UPDATE operation_receipt SET recorded_utc_ms=$time WHERE commit_seq=$seq",
+            ("$time", DateTimeOffset.UtcNow.AddDays(2).ToUnixTimeMilliseconds()), ("$seq", kept));
         Kill(second, 30);
         long recent = Kill(KillKey(), 40, old: false);
 
@@ -125,6 +128,14 @@ public sealed class ReceiptExpiryTests : IDisposable
         var whole = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, recent);
         Assert.DoesNotContain(whole.Issues, i => i.Kind == EconomyIssueKind.Corruption);
         Assert.Contains(whole.Issues, i => i.Key == "ledger/expired");
+        var closing = EconomySnapshotReader.Read(_accounts.DatabasePath, Catalog, "auto");
+        var comparison = EconomyExactnessChecker.Check(opening, closing, whole);
+        Assert.Equal(EconomyVerdict.NotMeasured, comparison.Verdict);
+        Assert.DoesNotContain(comparison.Issues, i => i.Kind == EconomyIssueKind.Corruption);
+        var legacy = EconomyExactnessChecker.Check(opening with { ProgressRevisions = new Dictionary<long, long>() },
+            closing with { ProgressRevisions = new Dictionary<long, long>() }, whole);
+        Assert.Equal(EconomyVerdict.NotMeasured, legacy.Verdict);
+        Assert.Equal(2, whole.Receipts.Count(r => r.RewardEvidence != null));
         long expiredThrough = Count("SELECT MAX(to_seq) FROM economy_expiry");
         var after = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", expiredThrough, recent);
         Assert.DoesNotContain(after.Issues, i => i.Key is "ledger/expired" or "ledger/expiry-cut");
@@ -134,6 +145,7 @@ public sealed class ReceiptExpiryTests : IDisposable
         FixtureSql.Execute(_accounts, "DELETE FROM operation_receipt WHERE source_key='monster:other-shape'");
         var tampered = EconomyLedgerReader.Read(_accounts.DatabasePath, Catalog, "auto", 0, recent);
         Assert.Contains(tampered.Issues, i => i.Kind == EconomyIssueKind.Corruption && i.Key.StartsWith("ledger/expiry/", StringComparison.Ordinal));
+        Assert.Equal(EconomyVerdict.Fail, EconomyExactnessChecker.Check(opening, closing, tampered).Verdict);
     }
 
     [Fact]

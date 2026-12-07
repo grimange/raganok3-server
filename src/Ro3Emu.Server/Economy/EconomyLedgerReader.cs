@@ -39,6 +39,8 @@ public static class EconomyLedgerReader
             pass.Legs, pass.Receipts, pass.Prior, issues, EconomySnapshotReader.UncoveredFamilies)
         {
             CompactedReceipts = pass.CompactedOps.Count,
+            PrunedEntrySequence = prunedSeq,
+            ExpiredReceiptGapEnds = pass.ExpiredReceiptGapEnds,
             HistoricalStarterGrants = [.. pass.HistoricalStarterGrants.Values]
         };
     }
@@ -64,7 +66,12 @@ public static class EconomyLedgerReader
             {
                 using var prunedCmd = Command(db, tx, "SELECT pruned_entry_seq FROM economy_meta WHERE singleton=1");
                 prunedSeq = prunedCmd.ExecuteScalar() is long p ? p : 0;
-                if (prunedSeq > 0 && fromExclusive < prunedSeq)
+                if (prunedSeq < 0 || prunedSeq > watermark)
+                {
+                    issues.Add(new(EconomyIssueKind.Corruption, "ledger/pruned", "Pruning watermark is outside committed history."));
+                    prunedSeq = 0;
+                }
+                else if (fromExclusive < throughInclusive && fromExclusive < prunedSeq)
                     issues.Add(new(EconomyIssueKind.Coverage, "ledger/pruned",
                         "Requested range includes economy_entry rows already aggregated into economy_daily_aggregate."));
             }
@@ -78,6 +85,7 @@ public static class EconomyLedgerReader
         internal List<EconomySourceClaim> Prior { get; } = [];
         internal List<EconomyLeg> Legs { get; } = [];
         internal HashSet<string> CompactedOps { get; } = new(StringComparer.Ordinal);
+        internal List<long> ExpiredReceiptGapEnds { get; } = [];
 
         internal Dictionary<(EconomyAsset, EconomyLocation), EconomyStarterAppraisal> HistoricalStarterGrants { get; } = [];
         private readonly Dictionary<string, long[]> _originalStarterKits = new(StringComparer.Ordinal);
@@ -157,17 +165,24 @@ public static class EconomyLedgerReader
                 {
                     long seq = row.GetInt64(0);
                     // Receipt expiry deleted whole kills: their sequences are history only inside its ranges.
-                    if (seq != expectedSequence && !(seq > expectedSequence && _expiry.Credit(expectedSequence, seq - 1)))
+                    if (seq != expectedSequence && !(seq > expectedSequence && CreditExpiredGap(expectedSequence, seq - 1)))
                         issues.Add(new(EconomyIssueKind.Corruption, "ledger/sequence/" + expectedSequence,
                             "Committed receipt history has a gap or nonconsecutive sequence."));
                     expectedSequence = seq == long.MaxValue ? long.MaxValue : seq + 1;
                     ProcessReceiptRow(row, seq);
                 }
             }
-            if (expectedSequence <= throughInclusive && !_expiry.Credit(expectedSequence, throughInclusive))
+            if (expectedSequence <= throughInclusive && !CreditExpiredGap(expectedSequence, throughInclusive))
                 issues.Add(new(EconomyIssueKind.Corruption, "ledger/sequence/" + expectedSequence,
                     "Committed receipt history ends before the requested cut."));
             _expiry.Verify(fromExclusive, throughInclusive, issues);
+        }
+
+        private bool CreditExpiredGap(long first, long last)
+        {
+            if (!_expiry.Credit(first, last)) return false;
+            if (last > fromExclusive) ExpiredReceiptGapEnds.Add(last);
+            return true;
         }
 
         private void ProcessReceiptRow(SqliteDataReader row, long seq)
@@ -181,7 +196,7 @@ public static class EconomyLedgerReader
             // ReceiptRetention dropped this receipt's payload and outcome: its sequence, legs and source claim
             // are still certified below; the intent checks that need those bytes are not possible any more.
             bool compacted = ReceiptBlobs.IsCompacted((byte[])row.GetValue(15));
-            bool pruned = seq <= prunedSeq;
+            int outcomeLength = ((byte[])row.GetValue(10)).Length;
             if (compacted) CompactedOps.Add(op);
             if (row.GetString(4) != storedRealm || !_allReceipts.TryAdd(seq, (op, count, source, row.GetInt64(6), commandKind)))
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + seq, "Duplicate or foreign realm receipt."));
@@ -190,17 +205,17 @@ public static class EconomyLedgerReader
                 (isEvent || escrow ? row.GetInt64(6) < 0 : row.GetInt64(6) <= 0) ||
                 string.IsNullOrWhiteSpace(commandKind) || string.IsNullOrWhiteSpace(row.GetString(8)) ||
                 row.GetString(9).Length != 64 || count < (commandKind == "npc-shop-buy" || isEvent ? 1 : 0) ||
-                !compacted && (economic || isEvent || escrow) && ((byte[])row.GetValue(10)).Length == 0)
+                (compacted ? outcomeLength != 0 : (economic || isEvent || escrow) && outcomeLength == 0))
                 issues.Add(new(EconomyIssueKind.Corruption, "receipt/" + op, "Incomplete committed actor, intent, result or leg count."));
             _commands[op] = commandKind;
             EconomyRewardEvidence? rewardEvidence = null;
             long? beforeProgressRevision = null, afterProgressRevision = null;
-            if (!compacted && !pruned)
+            if (!compacted)
                 (rewardEvidence, beforeProgressRevision, afterProgressRevision) = ValidateReceiptPayload(
                     row, seq, op, source, commandKind, isEvent, family, economic, escrow);
             if (seq > fromExclusive) Receipts.Add(new EconomyReceipt(seq, op, count, [source])
             {
-                ActorRoleId = row.GetInt64(6), CommandKind = commandKind, RewardEvidence = rewardEvidence,
+                ActorRoleId = row.GetInt64(6), CommandKind = commandKind, PayloadCompacted = compacted, RewardEvidence = rewardEvidence,
                 BeforeProgressRevision = beforeProgressRevision, AfterProgressRevision = afterProgressRevision
             });
         }
@@ -235,6 +250,7 @@ public static class EconomyLedgerReader
             var intent = EventEconomyEvidence.ReadIntent(catalog, (byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), row.GetString(7), row.GetString(8), source,
                 row.GetInt64(14), (byte[])row.GetValue(10));
+            if (row.GetInt64(0) <= prunedSeq) return;
             _eventIntents.Add(op, intent);
             foreach (var quantity in intent.Costs)
                 _intentAmounts[(op, quantity.Asset, true)] = _intentAmounts.GetValueOrDefault((op, quantity.Asset, true)) + quantity.Quantity;
@@ -249,6 +265,7 @@ public static class EconomyLedgerReader
             var staged = ValidateEscrowIntentPayload((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source, row.GetInt64(14));
             ValidateEscrowRevisions(row.GetString(12), row.GetString(13), staged.ChildRoleWrites, typedChildren);
+            if (row.GetInt64(0) <= prunedSeq) return;
             _escrowTransfers.Add(op, staged.TransferReason);
             _escrowAuthorizations.Add(op, staged.Changes);
             _escrowRealizations.Add(op, staged.Realizations);
@@ -266,17 +283,20 @@ public static class EconomyLedgerReader
             var effects = ValidateEnvelopeIntent((byte[])row.GetValue(15), row.GetString(9),
                 op, row.GetString(5), row.GetInt64(6), commandKind, row.GetString(8), source,
                 row.GetInt64(14), (byte[])row.GetValue(10), typedChildren);
-            foreach (var effect in effects)
-            {
-                var key = (op, effect.Asset, effect.Owner, effect.Compartment, effect.Kind, effect.Reason);
-                _e05Intent[key] = _e05Intent.GetValueOrDefault(key) + effect.Delta;
-            }
+            bool legsRetained = row.GetInt64(0) > prunedSeq;
+            if (legsRetained)
+                foreach (var effect in effects)
+                {
+                    var key = (op, effect.Asset, effect.Owner, effect.Compartment, effect.Kind, effect.Reason);
+                    _e05Intent[key] = _e05Intent.GetValueOrDefault(key) + effect.Delta;
+                }
             foreach (var edge in effects.Where(x => x.Kind == EconomyLegKind.Transfer).GroupBy(x => x.EdgeNumber))
             {
                 var pair = edge.ToArray();
                 if (edge.Key <= 0 || pair.Length != 2 ||
                     pair.Count(x => x.Delta < 0) != 1 || pair.Count(x => x.Delta > 0) != 1)
                     throw new InvalidDataException("E05d transfer intent lacks one exact counterparty.");
+                if (!legsRetained) continue;
                 var debit = pair.Single(x => x.Delta < 0);
                 var credit = pair.Single(x => x.Delta > 0);
                 var key = (op, debit.Asset, debit.Owner, debit.Compartment, debit.Reason,
@@ -339,6 +359,7 @@ public static class EconomyLedgerReader
             if (commandKind == "dungeon-obligation-earn")
                 ValidateEarnedObligation(db, tx, source, row.GetInt64(6), seq, throughInclusive, parsed,
                     (byte[])row.GetValue(15), (byte[])row.GetValue(10));
+            if (seq <= prunedSeq) return (parsed.RewardEvidence, beforeProgress, afterProgress);
             foreach (var amount in parsed.Amounts)
             {
                 var amountKey = (op, amount.Asset, amount.Cost);
@@ -725,7 +746,8 @@ public static class EconomyLedgerReader
                 {
                     var debit = debits[0];
                     var credit = credits[0];
-                    if (_commands.TryGetValue(edge.Key.OperationId, out var kind) && !Economic(kind) && !kind.StartsWith("event/", StringComparison.Ordinal) && !EscrowEconomyIntent.IsKind(kind))
+                    if (!CompactedOps.Contains(debit.OperationId) && _commands.TryGetValue(debit.OperationId, out var kind) &&
+                        !Economic(kind) && !kind.StartsWith("event/", StringComparison.Ordinal) && !EscrowEconomyIntent.IsKind(kind))
                     {
                         var key = (debit.OperationId, debit.Asset, debit.Location.Owner, debit.Location.Compartment,
                             debit.Reason, credit.Location.Owner, credit.Location.Compartment, credit.Reason);

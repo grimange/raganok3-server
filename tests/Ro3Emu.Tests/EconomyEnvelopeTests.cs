@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using System.Text.Json;
 using Ro3Emu.Server;
@@ -210,9 +211,12 @@ public sealed class EconomyEnvelopeTests : IDisposable
         Assert.NotNull(EconomyReceiptReader.Read(_accounts.DatabasePath, operation));
     }
 
-    [Fact]
-    public async Task LaterWindowValidatesEarlierTransferWithoutReturningItsLegs()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LaterWindowValidatesEarlierTransferWithoutReturningItsLegs(bool compacted)
     {
+        var opening = Cut();
         long other = _roles.Create("e05d-other", 1, "E05" + Guid.NewGuid().ToString("N")[..8], 1, 1000, 1)!.Id;
         var transfer = _roles.NewTransaction();
         var sender = _roles.LoadProgress(_role);
@@ -230,6 +234,18 @@ public sealed class EconomyEnvelopeTests : IDisposable
                 EconomyCompartment.Currency, 10, EconomyLegKind.Transfer, EconomyReason.GuildResourceTransfer, 1)], [1]));
         await _roles.CommitAsync(transfer, "test/e05d-earlier-transfer");
         var afterTransfer = Cut();
+        if (compacted)
+        {
+            FixtureSql.Execute(_accounts, "UPDATE operation_receipt SET recorded_utc_ms=$time WHERE operation_id=$op",
+                ("$time", DateTimeOffset.UtcNow.AddHours(-25).ToUnixTimeMilliseconds()), ("$op", operation));
+            var retention = new ReceiptRetention(Options.Create(new ServerOptions { DataDir = _directory }),
+                _accounts, TimeProvider.System, NullLogger<ReceiptRetention>.Instance);
+            Assert.Equal(1, await retention.CompactAsync());
+        }
+        var transferred = Window(opening, afterTransfer);
+        Assert.Empty(transferred.Issues);
+        Assert.Equal(compacted, Assert.Single(transferred.Receipts).PayloadCompacted);
+        Assert.Equal(2, transferred.Legs.Count);
         var metadata = _roles.NewTransaction();
         metadata.RoleBlob(_role, "shop", JsonSerializer.SerializeToUtf8Bytes(new ShopService.ShopState()));
         operation = Guid.NewGuid().ToString("N");

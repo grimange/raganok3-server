@@ -50,38 +50,12 @@ public static class EconomyExactnessChecker
                 Unknown("ledger/cut", "Ledger identity or actual committed range differs from the snapshots");
 
             ValidateLedger(ledger, issues);
-            var delta = new Dictionary<BalanceKey, BigInteger>();
-            var sources = new Dictionary<EconomyAsset, BigInteger>();
-            var sinks = new Dictionary<EconomyAsset, BigInteger>();
-            foreach (var leg in ledger.Legs)
-            {
-                Add(delta, new(leg.Asset, leg.Location), leg.Delta);
-                if (leg.Kind == EconomyLegKind.Source) Add(sources, leg.Asset, leg.Delta);
-                if (leg.Kind == EconomyLegKind.Sink) Add(sinks, leg.Asset, -(BigInteger)leg.Delta);
-            }
-            var totalBefore = Totals(before);
-            var totalAfter = Totals(after);
-            var totalLegs = Totals(delta);
-            foreach (var asset in totalBefore.Keys.Concat(totalAfter.Keys).Concat(totalLegs.Keys).Distinct())
-            {
-                var b = totalBefore.GetValueOrDefault(asset);
-                var a = totalAfter.GetValueOrDefault(asset);
-                var s = sources.GetValueOrDefault(asset);
-                var k = sinks.GetValueOrDefault(asset);
-                var l = totalLegs.GetValueOrDefault(asset);
-                var residual = a - b - s + k;
-                var legResidual = a - b - l;
-                assets.Add(new(asset, N(b), N(a), N(s), N(k), N(l), N(residual), N(legResidual)));
-                if (residual != 0 || legResidual != 0) Fail($"asset/{asset}", $"Source/sink residual {residual}; real-owner leg residual {legResidual}");
-            }
-            foreach (var key in before.Keys.Concat(after.Keys).Concat(delta.Keys).Distinct())
-            {
-                var residual = after.GetValueOrDefault(key) - before.GetValueOrDefault(key) - delta.GetValueOrDefault(key);
-                locations.Add(new(key.Asset, key.Location, N(residual)));
-                if (residual != 0) Fail($"location/{key}", $"Unexplained owner/location delta {residual}");
-            }
-            ValidateFingerprints(opening, closing, ledger, appraisals, issues);
-            ValidateCommittedBalances(before, ledger, issues);
+            bool pruned = ledger.FromExclusive < ledger.ThroughInclusive && ledger.FromExclusive < ledger.PrunedEntrySequence;
+            if (!pruned) ReconcileHoldings(before, after, ledger, assets, locations, issues);
+            else if (!issues.Any(i => i.Kind == EconomyIssueKind.Coverage && i.Key == "ledger/pruned"))
+                Unknown("ledger/pruned", "Requested range lacks row-level ledger legs.");
+            ValidateFingerprints(opening, closing, ledger, pruned, appraisals, issues);
+            ValidateCommittedBalances(pruned ? after : before, ledger, pruned, issues);
             ValidateRewardProgress(opening, closing, ledger, issues);
         }
         var verdict = issues.Any(x => x.Kind == EconomyIssueKind.Corruption) ? EconomyVerdict.Fail
@@ -90,86 +64,149 @@ public static class EconomyExactnessChecker
         { HistoricalStarterAppraisals = appraisals };
     }
 
+    private static void ReconcileHoldings(Dictionary<BalanceKey, BigInteger> before, Dictionary<BalanceKey, BigInteger> after,
+        EconomyLedgerWindow ledger, List<EconomyResidual> assets, List<EconomyLocationResidual> locations, List<EconomyIssue> issues)
+    {
+        void Fail(string key, string detail) => issues.Add(new(EconomyIssueKind.Corruption, key, detail));
+        var delta = new Dictionary<BalanceKey, BigInteger>();
+        var sources = new Dictionary<EconomyAsset, BigInteger>();
+        var sinks = new Dictionary<EconomyAsset, BigInteger>();
+        foreach (var leg in ledger.Legs)
+        {
+            Add(delta, new(leg.Asset, leg.Location), leg.Delta);
+            if (leg.Kind == EconomyLegKind.Source) Add(sources, leg.Asset, leg.Delta);
+            if (leg.Kind == EconomyLegKind.Sink) Add(sinks, leg.Asset, -(BigInteger)leg.Delta);
+        }
+        var totalBefore = Totals(before);
+        var totalAfter = Totals(after);
+        var totalLegs = Totals(delta);
+        foreach (var asset in totalBefore.Keys.Concat(totalAfter.Keys).Concat(totalLegs.Keys).Distinct())
+        {
+            var b = totalBefore.GetValueOrDefault(asset);
+            var a = totalAfter.GetValueOrDefault(asset);
+            var s = sources.GetValueOrDefault(asset);
+            var k = sinks.GetValueOrDefault(asset);
+            var l = totalLegs.GetValueOrDefault(asset);
+            var residual = a - b - s + k;
+            var legResidual = a - b - l;
+            assets.Add(new(asset, N(b), N(a), N(s), N(k), N(l), N(residual), N(legResidual)));
+            if (residual != 0 || legResidual != 0) Fail($"asset/{asset}", $"Source/sink residual {residual}; real-owner leg residual {legResidual}");
+        }
+        foreach (var key in before.Keys.Concat(after.Keys).Concat(delta.Keys).Distinct())
+        {
+            var residual = after.GetValueOrDefault(key) - before.GetValueOrDefault(key) - delta.GetValueOrDefault(key);
+            locations.Add(new(key.Asset, key.Location, N(residual)));
+            if (residual != 0) Fail($"location/{key}", $"Unexplained owner/location delta {residual}");
+        }
+    }
+
     private static void ValidateRewardProgress(EconomySnapshot opening, EconomySnapshot closing,
         EconomyLedgerWindow ledger, List<EconomyIssue> issues)
     {
-        var ordered = ledger.Receipts.OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).ToArray();
-        foreach (long role in ordered.Where(x => EconomyMutation.IsRewardCommand(x.CommandKind))
-                     .Select(x => x.ActorRoleId).Distinct())
+        var roles = ledger.Receipts.OrderBy(x => x.CommitSequence).ThenBy(x => x.CommitOrder).GroupBy(x => x.ActorRoleId);
+        foreach (var receipts in roles.Where(g => g.Any(r => EconomyMutation.IsRewardCommand(r.CommandKind))))
+            ValidateRoleProgress(receipts.Key, receipts, opening, closing, ledger.ExpiredReceiptGapEnds, issues);
+    }
+
+    private static void ValidateRoleProgress(long role, IEnumerable<EconomyReceipt> receipts, EconomySnapshot opening,
+        EconomySnapshot closing, IReadOnlyList<long> expiredGapEnds, List<EconomyIssue> issues)
+    {
+        string roleKey = "progress/" + role;
+        if (!opening.Progress.TryGetValue(role, out var known))
+            issues.Add(new(EconomyIssueKind.Coverage, roleKey, "Opening cut lacks reward role progression."));
+        bool hasOpeningRevision = opening.ProgressRevisions.TryGetValue(role, out long revision);
+        bool hasClosingRevision = closing.ProgressRevisions.TryGetValue(role, out long closingRevision);
+        bool revisionAware = opening.ProgressRevisions.Count != 0 || closing.ProgressRevisions.Count != 0;
+        if (revisionAware && !(hasOpeningRevision && hasClosingRevision))
+            issues.Add(new(EconomyIssueKind.Coverage, roleKey, "A cut lacks the role progress revision."));
+        bool revisionContinuous = hasOpeningRevision;
+        int nextGap = 0;
+        foreach (var receipt in receipts)
         {
-            if (role <= 0 || !opening.Progress.TryGetValue(role, out var first))
+            while (nextGap < expiredGapEnds.Count && expiredGapEnds[nextGap] < receipt.CommitSequence)
             {
-                issues.Add(new(EconomyIssueKind.Coverage, "progress/" + role, "Opening cut lacks reward role progression."));
+                known = null;
+                revisionContinuous = false;
+                nextGap++;
+            }
+            // An earned obligation records pending goods and no role progress write.
+            if (receipt.CommandKind == "dungeon-obligation-earn") continue;
+
+            string key = "progress/" + receipt.OperationId;
+            bool reward = EconomyMutation.IsRewardCommand(receipt.CommandKind);
+            if (receipt.PayloadCompacted)
+            {
+                issues.Add(new(EconomyIssueKind.Coverage, key, reward
+                    ? "Receipt compaction removed resolved EXP evidence."
+                    : "Receipt compaction removed role progress revision evidence."));
+                known = null;
+                revisionContinuous = false;
                 continue;
             }
-            bool hasOpeningRevision = opening.ProgressRevisions.TryGetValue(role, out long revision);
-            bool hasClosingRevision = closing.ProgressRevisions.TryGetValue(role, out long closingRevision);
-            bool revisionAware = hasOpeningRevision && hasClosingRevision;
-            if (!revisionAware && (opening.ProgressRevisions.Count != 0 || closing.ProgressRevisions.Count != 0))
-                issues.Add(new(EconomyIssueKind.Coverage, "progress/" + role, "A cut lacks the role progress revision."));
-            EconomyProgress? known = first;
-            foreach (var receipt in ordered.Where(x => x.ActorRoleId == role))
-            {
-                string key = "progress/" + receipt.OperationId;
-                if (revisionAware)
-                {
-                    if (receipt.BeforeProgressRevision is not long before || receipt.AfterProgressRevision is not long after)
-                    {
-                        if (receipt.CommandKind != "dungeon-obligation-earn")
-                        {
-                            issues.Add(new(EconomyIssueKind.Coverage, key, "Receipt lacks role progress revision evidence."));
-                            known = null;
-                        }
-                    }
-                    else
-                    {
-                        if (before < revision || after < before)
-                            issues.Add(new(EconomyIssueKind.Corruption, key, "Role progress revision moved backwards."));
-                        else if (before > revision)
-                        {
-                            issues.Add(new(EconomyIssueKind.Coverage, key,
-                                "Uncovered progress write occurred before this economy receipt."));
-                            known = null;
-                        }
-                        revision = after;
-                        if (!EconomyMutation.IsRewardCommand(receipt.CommandKind) && after > before)
-                        {
-                            issues.Add(new(EconomyIssueKind.Coverage, key,
-                                "This economy receipt writes progress without resolved EXP evidence."));
-                            known = null;
-                        }
-                    }
-                }
-                if (!EconomyMutation.IsRewardCommand(receipt.CommandKind)) continue;
-                var e = receipt.RewardEvidence;
-                if (e is null)
-                {
-                    issues.Add(new(EconomyIssueKind.Corruption, key, "Reward receipt lacks resolved EXP evidence."));
-                    continue;
-                }
-                try { ValidateExpTransition(e); }
-                catch (ArgumentException error)
-                {
-                    issues.Add(new(EconomyIssueKind.Corruption, key, error.Message));
-                    continue;
-                }
-                if (known is not null && known != new EconomyProgress(e.BeforeBaseLevel, e.BeforeBaseExp, e.BeforeJobLevel, e.BeforeJobExp))
-                    issues.Add(new(EconomyIssueKind.Corruption, key,
-                        "Reward EXP before-state breaks the committed progression chain."));
-                known = new(e.AfterBaseLevel, e.AfterBaseExp, e.AfterJobLevel, e.AfterJobExp);
-            }
-            if (revisionAware && closingRevision != revision)
-            {
-                issues.Add(new(closingRevision > revision ? EconomyIssueKind.Coverage : EconomyIssueKind.Corruption,
-                    "progress/" + role, "Progress revision differs from the committed economy receipt chain."));
+            if (revisionAware && !ValidateProgressRevisions(receipt, reward, key, ref revision, ref revisionContinuous, issues))
                 known = null;
-            }
-            if (!closing.Progress.TryGetValue(role, out var final))
-                issues.Add(new(EconomyIssueKind.Coverage, "progress/" + role, "Closing cut lacks role progression."));
-            else if (known is not null && final != known)
-                issues.Add(new(EconomyIssueKind.Corruption, "progress/" + role,
-                    "Closing progression differs from committed reward receipts."));
+            if (reward) known = ReadRewardTransition(receipt.RewardEvidence, known, key, issues);
         }
+        if (nextGap < expiredGapEnds.Count)
+        {
+            known = null;
+            revisionContinuous = false;
+        }
+        if (hasClosingRevision && (closingRevision < revision || revisionContinuous && closingRevision > revision))
+        {
+            issues.Add(new(closingRevision > revision ? EconomyIssueKind.Coverage : EconomyIssueKind.Corruption,
+                roleKey, "Progress revision differs from the committed economy receipt chain."));
+            known = null;
+        }
+        if (!closing.Progress.TryGetValue(role, out var final))
+            issues.Add(new(EconomyIssueKind.Coverage, roleKey, "Closing cut lacks role progression."));
+        else if ((!revisionAware || hasClosingRevision) && known is not null && final != known)
+            issues.Add(new(EconomyIssueKind.Corruption, roleKey, "Closing progression differs from committed reward receipts."));
+    }
+
+    private static bool ValidateProgressRevisions(EconomyReceipt receipt, bool reward, string key, ref long revision,
+        ref bool continuous, List<EconomyIssue> issues)
+    {
+        if (receipt.BeforeProgressRevision is not long before || receipt.AfterProgressRevision is not long after)
+        {
+            issues.Add(new(EconomyIssueKind.Coverage, key, "Receipt lacks role progress revision evidence."));
+            continuous = false;
+            return false;
+        }
+        if (before < revision || after < before)
+        {
+            issues.Add(new(EconomyIssueKind.Corruption, key, "Role progress revision moved backwards."));
+            return false;
+        }
+
+        bool anchored = continuous && before == revision;
+        if (continuous && before > revision)
+            issues.Add(new(EconomyIssueKind.Coverage, key, "Uncovered progress write occurred before this economy receipt."));
+        revision = after;
+        continuous = true;
+        if (reward || after == before) return anchored;
+        issues.Add(new(EconomyIssueKind.Coverage, key, "This economy receipt writes progress without resolved EXP evidence."));
+        return false;
+    }
+
+    private static EconomyProgress? ReadRewardTransition(EconomyRewardEvidence? evidence, EconomyProgress? known, string key,
+        List<EconomyIssue> issues)
+    {
+        if (evidence is null)
+        {
+            issues.Add(new(EconomyIssueKind.Corruption, key, "Reward receipt lacks resolved EXP evidence."));
+            return null;
+        }
+        try { ValidateExpTransition(evidence); }
+        catch (ArgumentException error)
+        {
+            issues.Add(new(EconomyIssueKind.Corruption, key, error.Message));
+            return null;
+        }
+        if (known is not null && known != new EconomyProgress(evidence.BeforeBaseLevel, evidence.BeforeBaseExp,
+                evidence.BeforeJobLevel, evidence.BeforeJobExp))
+            issues.Add(new(EconomyIssueKind.Corruption, key, "Reward EXP before-state breaks the committed progression chain."));
+        return new(evidence.AfterBaseLevel, evidence.AfterBaseExp, evidence.AfterJobLevel, evidence.AfterJobExp);
     }
 
     private static void ValidateExpTransition(EconomyRewardEvidence e)
@@ -253,7 +290,8 @@ public static class EconomyExactnessChecker
                 Fail(key, "Metadata change lacks before/after evidence");
         }
         foreach (var receipt in ledger.Receipts)
-            if (ledger.Legs.Count(x => x.OperationId == receipt.OperationId) != receipt.LegCount)
+            if (receipt.CommitSequence > ledger.PrunedEntrySequence &&
+                ledger.Legs.Count(x => x.OperationId == receipt.OperationId) != receipt.LegCount)
                 Fail($"receipt/{receipt.OperationId}", "Receipt leg count mismatch");
         foreach (var edge in ledger.Legs.Where(x => x.Kind == EconomyLegKind.Transfer).GroupBy(x => (x.OperationId, x.EdgeNumber)))
         {
@@ -273,9 +311,9 @@ public static class EconomyExactnessChecker
     }
 
     private static void ValidateFingerprints(EconomySnapshot opening, EconomySnapshot closing, EconomyLedgerWindow ledger,
-        List<EconomyStarterAppraisal> appraisals, List<EconomyIssue> issues)
+        bool pruned, List<EconomyStarterAppraisal> appraisals, List<EconomyIssue> issues)
     {
-        var initial = opening.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
+        var initial = (pruned ? [] : opening.Holdings).Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
         var final = closing.Holdings.Where(h => !string.IsNullOrEmpty(h.Fingerprint)).GroupBy(h => new BalanceKey(h.Asset, h.Location))
             .ToDictionary(g => g.Key, g => g.First().Fingerprint);
@@ -291,13 +329,13 @@ public static class EconomyExactnessChecker
                 ((leg.Delta < 0 && string.IsNullOrEmpty(leg.BeforeFingerprint)) || (leg.Delta > 0 && string.IsNullOrEmpty(leg.AfterFingerprint))))
                 issues.Add(new(EconomyIssueKind.Coverage, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Item debit/credit lacks fingerprint evidence"));
             if (leg.BeforeFingerprint == null && leg.AfterFingerprint == null && !initial.ContainsKey(key) && !final.ContainsKey(key)) continue;
-            if (!Matches(key, leg.BeforeFingerprint))
+            if ((!pruned || states.ContainsKey(key)) && !Matches(key, leg.BeforeFingerprint))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{leg.OperationId}/{leg.LegNumber}", "Before fingerprint does not match the committed state chain"));
             if (originalGrants.TryGetValue(key, out var grant) && grant.GrantOperationId != leg.OperationId)
                 originalGrants.Remove(key);
             states[key] = leg.AfterFingerprint;
         }
-        foreach (var key in states.Keys.Concat(final.Keys).Distinct())
+        foreach (var key in pruned ? states.Keys.AsEnumerable() : states.Keys.Concat(final.Keys).Distinct())
             if (!Matches(key, final.GetValueOrDefault(key)))
                 issues.Add(new(EconomyIssueKind.Corruption, $"fingerprint/{key}", "Closing instance fingerprint differs from ledger evidence"));
 
@@ -312,12 +350,15 @@ public static class EconomyExactnessChecker
         }
     }
 
-    private static void ValidateCommittedBalances(Dictionary<BalanceKey, BigInteger> before, EconomyLedgerWindow ledger, List<EconomyIssue> issues)
+    private static void ValidateCommittedBalances(Dictionary<BalanceKey, BigInteger> endpoint, EconomyLedgerWindow ledger,
+        bool pruned, List<EconomyIssue> issues)
     {
-        var state = new Dictionary<BalanceKey, BigInteger>(before);
-        foreach (var commit in ledger.Legs.GroupBy(x => x.CommitSequence).OrderBy(x => x.Key))
+        var state = new Dictionary<BalanceKey, BigInteger>(endpoint);
+        var commits = ledger.Legs.GroupBy(x => x.CommitSequence);
+        // After pruning, the closing snapshot can anchor the retained suffix.
+        foreach (var commit in pruned ? commits.OrderByDescending(x => x.Key) : commits.OrderBy(x => x.Key))
         {
-            foreach (var leg in commit) Add(state, new(leg.Asset, leg.Location), leg.Delta);
+            foreach (var leg in commit) Add(state, new(leg.Asset, leg.Location), pruned ? -(BigInteger)leg.Delta : leg.Delta);
             foreach (var key in commit.Select(x => new BalanceKey(x.Asset, x.Location)).Distinct())
                 if (state[key] < 0 || state[key] > long.MaxValue)
                     issues.Add(new(EconomyIssueKind.Corruption, $"balance/{commit.Key}/{key}", "Committed balance underflow/overflow"));
