@@ -152,6 +152,8 @@ public sealed class LoadTestLineTests
         var report = Report();
         report.LineSamples = samples.Snapshot();
         Assert.Equal("PASS", TargetEvaluation.Evaluate(report).Single(x => x.Metric == "players per public line").Status);
+        report.Actions.Clear();
+        Assert.Equal("NOT MEASURED", TargetEvaluation.Evaluate(report).Single(x => x.Metric == "players per public line").Status);
         report.LineSamples = [row with { Players = 299, Loading = 2 }];
         Assert.Equal("FAIL", TargetEvaluation.Evaluate(report).Single(x => x.Metric == "players per public line").Status);
         var legacy = new LineMeasurements();
@@ -176,6 +178,8 @@ public sealed class LoadTestLineTests
         StartedUtc = DateTimeOffset.UtcNow, MeasurementPhase = "scenario",
         ServerBefore = JsonNode.Parse("""{"epoch":"a","elapsedSeconds":0}"""),
         ServerAfter = JsonNode.Parse("""{"epoch":"a","elapsedSeconds":600}"""),
+        Actions = new() { ["walk"] = new(1, 1, 1, 0, 0, 0, new(1, 20, 20, 20)) },
+        Messages = new() { [MsgId.Walk] = new(1, 1, 1, 0, 0, 0, new(1, 20, 20, 20), Admitted: 1) },
         Inbound = new() { ["a"] = Ready(), ["b"] = Ready() }
     };
 
