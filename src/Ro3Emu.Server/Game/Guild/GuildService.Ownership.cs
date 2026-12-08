@@ -12,7 +12,8 @@ public sealed partial class GuildService
     // Membership/name admission is serial within this family; guild resources still overlap the
     // exact guild key used by the already-converted market. Unrelated role work remains independent.
     internal async Task RunGuildAsync(GameSession? actor, IEnumerable<long> guildIds,
-        IEnumerable<long> roleIds, Func<Task> command, bool maintenance = false, bool disband = false, bool characterGate = false)
+        IEnumerable<long> roleIds, Func<Task> command, bool maintenance = false, bool disband = false,
+        bool characterGate = false, bool presenceOnly = false)
     {
         var owners = ownerRegistry;
         long[] requestedGuilds = [.. guildIds.Where(id => id > 0).Distinct()];
@@ -21,7 +22,8 @@ public sealed partial class GuildService
         var role = actor?.Role;
         while (true)
         {
-            ReservationKey[] Keys() => GuildKeys(actor, role?.Id, requestedGuilds, requestedRoles, maintenance, disband);
+            ReservationKey[] Keys() => presenceOnly && actor != null ? GuildPresenceKeys(actor) :
+                GuildKeys(actor, role?.Id, requestedGuilds, requestedRoles, maintenance, disband);
             var keys = Keys();
             // A rename waiting at the character gate must not reserve a guild that a leave or
             // disband can still change. Admit both together, then restage all participants.
@@ -85,9 +87,16 @@ public sealed partial class GuildService
         ];
     }
 
-    /// <summary>The keys of the actor's own ordinary guild operation (own guild, its members, the catalog and the
-    /// actor's role): what <see cref="OnlineChangedAsync"/> and <see cref="SceneGuildIdAsync"/> admit.</summary>
+    /// <summary>The keys of the actor's own ordinary guild operation: its guild, members, catalog and role.</summary>
     internal ReservationKey[] OwnGuildKeys(GameSession s) => GuildKeys(s, s.Role?.Id, [], [], false, false);
+
+    /// <summary>A guildless role only needs its role key to publish guild ID zero. Membership changes reserve
+    /// that same key, and callers recheck membership after admission. Roster updates keep the ordinary guild scope.</summary>
+    internal ReservationKey[] GuildPresenceKeys(GameSession s)
+    {
+        if (s.Role is not { } role) return [];
+        return store.ForRole(role.Id) == null ? [ReservationKey.Role(role.Id)] : OwnGuildKeys(s);
+    }
 
     public Task CreateAsync(GameSession s, GuildCreateReq req) => RunGuildAsync(s, [], [], () => CreateCoreAsync(s, req), characterGate: true);
     /// <summary>The operator's guild: free and Normal at once whatever the host's GuildFounding.</summary>
@@ -111,12 +120,12 @@ public sealed partial class GuildService
     // reservation covers; elsewhere it admits its own guild scope.
     public Task LoginAsync(GameSession s) => ownerRegistry.Current is { RuntimeOnly: false }
         ? LoginCoreAsync(s) : RunGuildAsync(s, [], [], () => LoginCoreAsync(s));
-    public Task OnlineChangedAsync(GameSession s, bool online) => RunGuildAsync(s, [], [], () => OnlineChangedCoreAsync(s, online));
+    public Task OnlineChangedAsync(GameSession s, bool online) => RunGuildAsync(s, [], [], () => OnlineChangedCoreAsync(s, online), presenceOnly: true);
     public Task ReconcileAsync() => RunGuildAsync(null, [], [], ReconcileCoreAsync, true);
     public Task RecommendAsync(GameSession s, GuildRecommendListReq req) => RunGuildAsync(s, [], [], () => RecommendCoreAsync(s, req));
     public Task HelperListAsync(GameSession s, GuildCreateHelperListReq req) => RunGuildAsync(s, [], [], () => HelperListCoreAsync(s, req));
     public Task DetailAsync(GameSession s, GuildDetailInfoReq req) => RunGuildAsync(s, [req.GuildId], [], () => DetailCoreAsync(s, req));
-    public Task SceneGuildIdAsync(GameSession s) => RunGuildAsync(s, [], [], () => SceneGuildIdCoreAsync(s));
+    public Task SceneGuildIdAsync(GameSession s) => RunGuildAsync(s, [], [], () => SceneGuildIdCoreAsync(s), presenceOnly: true);
     public Task SyncOnceAsync(GameSession s, SyncGuildDataOnceReq req) => RunGuildAsync(s, [], [], () => SyncOnceCoreAsync(s, req));
     public Task MemberIdsAsync(GameSession s, GuildMemberIDListReq req) => RunGuildAsync(s, [], [], () => MemberIdsCoreAsync(s, req));
     public Task LeagueMgrDataAsync(GameSession s, uint id) => RunGuildAsync(s, [], [], () => LeagueMgrDataCoreAsync(s, id));

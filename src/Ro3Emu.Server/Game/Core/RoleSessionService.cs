@@ -200,8 +200,8 @@ public sealed partial class RoleSessionService(
         while (true)
         {
             var scope = await owners.EnterAsync("scene online publication",
-                [.. guilds?.OwnGuildKeys(session) ?? [], .. session.Role is { } role ? new[] { Ownership.ReservationKey.Lifecycle(role.Id) } : []]);
-            if (owners.Reservations.Covers(scope.Context.Operation, guilds?.OwnGuildKeys(session) ?? [])) return scope;
+                [.. guilds?.GuildPresenceKeys(session) ?? [], .. session.Role is { } role ? new[] { Ownership.ReservationKey.Lifecycle(role.Id) } : []]);
+            if (owners.Reservations.Covers(scope.Context.Operation, guilds?.GuildPresenceKeys(session) ?? [])) return scope;
             scope.Dispose();
         }
     }

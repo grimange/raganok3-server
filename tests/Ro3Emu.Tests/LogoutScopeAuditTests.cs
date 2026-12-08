@@ -44,12 +44,31 @@ public sealed class LogoutScopeAuditTests(ITestOutputHelper output) : IAsyncLife
     }
 
     [Fact]
-    public async Task PlainRoleLogoutStaysInsideItsReservation()
+    public async Task PlainRoleLogoutStaysInsideItsReservationWhileTheGuildCatalogIsHeld()
     {
         var audit = Audit();
         var (bot, id) = await InWorld("OutPlain");
-        await bot.DisposeAsync();
-        await WaitDetached(id);
+        var loop = _app.Services.GetRequiredService<GameLoop>();
+        var owners = _app.Services.GetRequiredService<OwnerRegistry>();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task unrelated = loop.InvokeAsync(() => owners.RunAsync("held guild catalog", [ReservationKey.Entity("guild-catalog", "ordinary")], () =>
+        {
+            held.SetResult();
+            return release.Task;
+        }));
+        try
+        {
+            await held.Task.WaitAsync(Wait);
+            await bot.DisposeAsync();
+            await WaitDetached(id);
+            Assert.Equal(RoleOwnerState.Detached, await loop.InvokeAsync(() => Task.FromResult(owners.Get(id).State)));
+        }
+        finally
+        {
+            release.SetResult();
+            await unrelated;
+        }
         AssertEmpty(audit);
     }
 

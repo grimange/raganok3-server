@@ -187,7 +187,8 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
             var session = _sessions.All().Single(s => s.Role?.Id == id);
             var owner = Assert.IsType<RoleOwner>(session.Owner);
             var lease = Assert.IsType<AttachmentLease>(session.Attachment);
-            session.CurrentHp = 1;
+            session.CurrentHp = 0;
+            session.NoRegenUntilMs = 0;
             await session.StateLock.WaitAsync();
             Task regeneration;
             try
@@ -202,7 +203,7 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
             try
             {
                 await regeneration;
-                Assert.Equal(1L, session.CurrentHp);
+                Assert.Equal(0L, session.CurrentHp);
             }
             finally
             {
@@ -210,7 +211,7 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
                 lease.Cancelled = false;
             }
             await combat.RegenAsync(session);
-            Assert.True(session.CurrentHp > 1);
+            Assert.True(session.CurrentHp > 0);
         });
     }
 
