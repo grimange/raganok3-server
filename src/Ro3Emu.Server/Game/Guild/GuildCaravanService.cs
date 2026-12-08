@@ -89,12 +89,14 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
 
     private SemaphoreSlim Gate(long guildId) => _gates.GetOrAdd(guildId, _ => new SemaphoreSlim(1, 1));
 
-    private ReservationKey[] Keys(long guildId, params long[] additionalRoles)
+    private ReservationKey[] Keys(long guildId, params long[] additionalRoles) =>
+        Keys(guildId, [.. additionalRoles.Where(id => id > 0).Select(Read).OfType<State>()], additionalRoles);
+
+    private ReservationKey[] Keys(long guildId, State[] orders, long[] additionalRoles)
     {
         // Historical/unbooked pending awards can credit their original guild after a
         // membership switch. Reserve each such treasury and its projection recipients
         // before admitting the recipient role; recovery rows keep the same guild key.
-        var orders = additionalRoles.Where(id => id > 0).Select(Read).OfType<State>().ToArray();
         var guildIds = orders.Select(order => order.GuildId).Where(id => id > 0)
             .Concat(orders.SelectMany(order => order.PendingAwards
                 .Where(p => !p.GuildBooked && p.GuildId > 0).Select(p => p.GuildId)))
@@ -113,10 +115,17 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
 
     /// <summary>The caravan login's gate keys (the role's guild or its pending order's guild, every member,
     /// the caravan rows), reserved up front by the role select.</summary>
-    internal ReservationKey[] LoginKeys(long roleId)
+    internal async Task<ReservationKey[]> LoginKeysAsync(long roleId)
     {
-        long gateId = _guilds.ForRole(roleId)?.Id ?? Read(roleId)?.GuildId ?? 0;
-        return gateId == 0 ? [] : Keys(gateId, roleId);
+        var order = await ReadAsync(roleId);
+        long gateId = _guilds.ForRole(roleId)?.Id ?? order?.GuildId ?? 0;
+        return gateId == 0 ? [] : Keys(gateId, order == null ? [] : [order], [roleId]);
+    }
+
+    private async Task<ReservationKey[]> LoginGateKeysAsync(long guildId, long roleId)
+    {
+        var order = await ReadAsync(roleId);
+        return Keys(guildId, order == null ? [] : [order], [roleId]);
     }
 
     private static Task? Detaching(OwnerRegistry owners, IEnumerable<ReservationKey> keys) =>
@@ -142,7 +151,7 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
         EnterWithGuildGateAsync(origin, guildId, additionalRoles, characterSession);
 
     private async Task<GuildGateScope> EnterWithGuildGateAsync(string origin, long guildId,
-        long[] additionalRoles, GameSession? characterSession = null)
+        long[] additionalRoles, GameSession? characterSession = null, Func<Task<ReservationKey[]>>? readKeys = null)
     {
         var owners = _loop.Owners ?? throw new InvalidOperationException("Caravan owner registry is unavailable.");
         var gate = Gate(guildId);
@@ -160,7 +169,7 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
                 || !ReferenceEquals(characterSession.Attachment, initialAttachment)
                 || initialAttachment.Cancelled))
                 throw new OperationCanceledException("Caravan actor changed before character admission.");
-            var keys = Keys(guildId, additionalRoles);
+            var keys = readKeys == null ? Keys(guildId, additionalRoles) : await readKeys();
             // Offline recipients may still be quiescing after their socket closed. Await the
             // handover outside every guild gate and reservation, then stage the member set again.
             if (!inherited && Detaching(owners, keys) is { } handover)
@@ -199,8 +208,9 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
                 if (changed == null) admitted = owners.TryEnter(origin, keys);
                 if (changed == null && admitted == null) changed = owners.Reservations.Changed;
                 else if (changed == null && admitted != null
-                    && keys.ToHashSet().SetEquals(Keys(guildId, additionalRoles)))
+                    && keys.ToHashSet().SetEquals(readKeys == null ? Keys(guildId, additionalRoles) : await readKeys()))
                 {
+                    EnsureLoginActor(characterSession, initialRole, initialAttachment);
                     if (characterSession.Owner is { } owner) admitted.Context.Pin(owner);
                     handedOff = true;
                     return new GuildGateScope(gate, admitted, characterSession.StateLock);
@@ -229,6 +239,7 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
         && _functions.IsOpen(s, Function);
 
     private State? Read(long roleId) => _accounts.ReadSync<State?>(new CaravanMemberReadPlan<State>(roleId));
+    private Task<State?> ReadAsync(long roleId) => _accounts.ReadAsync<State?>(new CaravanMemberReadPlan<State>(roleId));
 
     private EconomyEnvelope MetadataEnvelope(long roleId, string kind)
     {
@@ -317,11 +328,17 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
             ? (long)(GameData.Number(groups[(int)state.CurRound]) ?? 0) : 0;
     }
 
-    private async Task<State> EnsureAsync(GameSession s, GuildStore.State guild)
+    private Task<State> EnsureAsync(GameSession s, GuildStore.State guild)
+    {
+        if (Guild(s)?.Id != guild.Id || !Eligible(s)) throw new CaravanMembershipChangedException();
+        return EnsureAsync(s, guild, Read(s.Role!.Id));
+    }
+
+    private async Task<State> EnsureAsync(GameSession s, GuildStore.State guild, State? stored)
     {
         if (Guild(s)?.Id != guild.Id || !Eligible(s)) throw new CaravanMembershipChangedException();
         long roleId = s.Role!.Id;
-        var state = Read(roleId) ?? new State { Day = Day, GuildId = guild.Id };
+        var state = stored ?? new State { Day = Day, GuildId = guild.Id };
         state.PendingAwards ??= []; state.Skus ??= [];
         if (state.Day != Day)
             state = await RolloverAsync(roleId, state, s.Progress!);
@@ -517,26 +534,37 @@ public sealed partial class GuildCaravanService(GameData data, GuildStore guilds
         await _tasks.RefreshAsync(s);
     }
 
+    private static void EnsureLoginActor(GameSession session, Role? role, AttachmentLease? attachment)
+    {
+        if (role == null || !ReferenceEquals(session.Role, role) ||
+            !ReferenceEquals(session.Attachment, attachment) || attachment?.Cancelled == true)
+            throw new OperationCanceledException("Caravan actor changed during database read.");
+    }
+
     public async Task LoginAsync(GameSession s)
     {
+        if (s.Role is not { } role) return;
+        var attachment = s.Attachment;
         var guild = Eligible(s) ? Guild(s) : null;
         // A helper can finish an offline member's cargo just before a kick. The earned
         // requester award remains role-owned and must be delivered even when guildless.
-        long gateId = guild?.Id ?? Read(s.Role!.Id)?.GuildId ?? 0;
+        long gateId = guild?.Id ?? (await ReadAsync(role.Id))?.GuildId ?? 0;
+        EnsureLoginActor(s, role, attachment);
         if (gateId == 0) return;
-        using var operation = await EnterWithCharacterGateAsync("guild-caravan/login", gateId, s, s.Role!.Id);
+        using var operation = await EnterWithGuildGateAsync("guild-caravan/login", gateId, [role.Id], s,
+            () => LoginGateKeysAsync(gateId, role.Id));
         try
         {
+            var stored = await ReadAsync(role.Id);
+            EnsureLoginActor(s, role, attachment);
             if (guild == null)
             {
-                var pendingState = Read(s.Role!.Id);
-                if (pendingState == null) return;
-                if (pendingState.Day != Day)
-                    pendingState = await RolloverAsync(s.Role.Id, pendingState, s.Progress!);
-                await DeliverPendingAsync(s, pendingState, pendingState.GuildId, operation.CharacterLocked);
+                if (stored == null) return;
+                if (stored.Day != Day) stored = await RolloverAsync(role.Id, stored, s.Progress!);
+                await DeliverPendingAsync(s, stored, stored.GuildId, operation.CharacterLocked);
                 return;
             }
-            var state = await EnsureAsync(s, guild);
+            var state = await EnsureAsync(s, guild, stored);
             await DeliverPendingAsync(s, state, guild.Id, operation.CharacterLocked);
             await PublishAsync(s, state);
             await ShowCoreAsync(s, state);
