@@ -405,20 +405,26 @@ public sealed partial class DungeonService
     /// <summary>Login and new entry both drain already earned grants before a later dungeon can spend allowances.</summary>
     public async Task DeliverPendingAsync(GameSession s)
     {
-        if (s.Role == null || s.Instances.Dungeons == null) return;
-        foreach (var row in _obligations.Pending(s.Role.Id).Where(StockObligation))
+        if (s.Role is not { } role || s.Instances.Dungeons == null) return;
+        var attachment = s.Attachment;
+        long generation = s.SceneGeneration;
+        var pending = await _obligations.PendingAsync(role.Id);
+        EnsureDungeonDeliveryActor(s, role, attachment, generation);
+        foreach (var row in pending.Where(StockObligation))
         {
+            EnsureDungeonDeliveryActor(s, role, attachment, generation);
             // Inside the role select only the obligations it reserved are delivered; one frozen after its admission
             // stays durable and pending for the next entry or login.
             if (_loop.Owners is { } owners && !owners.CurrentCovers(RunKey(row.RoomId))) continue;
             try
             {
                 var delivered = await DeliverAsync(s, row);
+                EnsureDungeonDeliveryActor(s, role, attachment, generation);
                 if (delivered.Committed) await _character.ItemsChangedAsync(s, stats: false);
             }
             catch (Exception e)
             {
-                _log.LogError(e, "Dungeon obligation {Source} remains pending for {Role}", row.Key, s.Role.Id);
+                _log.LogError(e, "Dungeon obligation {Source} remains pending for {Role}", row.Key, role.Id);
                 if (s.Owner?.State == Ownership.RoleOwnerState.RecoveryRequired)
                 {
                     s.CancelPendingCharacterIntents();
@@ -427,5 +433,13 @@ public sealed partial class DungeonService
                 throw;
             }
         }
+    }
+
+    private static void EnsureDungeonDeliveryActor(GameSession session, Role role,
+        Ownership.AttachmentLease? attachment, long generation)
+    {
+        if (!ReferenceEquals(session.Role, role) || !ReferenceEquals(session.Attachment, attachment)
+            || attachment?.Cancelled == true || session.SceneGeneration != generation)
+            throw new OperationCanceledException("Dungeon delivery actor changed.");
     }
 }

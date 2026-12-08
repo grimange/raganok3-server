@@ -324,7 +324,7 @@ public sealed partial class GuildCaravanService : IRoleLifecycle
     void IRoleLifecycle.RegisterLifecycle(RoleLifecycleBuilder builder)
     {
         builder.OnLogin(RoleLifecycleOrder.LoginGuildCaravan, "GuildCaravanService.Login", LoginAsync);
-        builder.OnLoginKeys(RoleLifecycleOrder.LoginKeysCaravan, "GuildCaravanService.LoginKeys", LoginKeys);
+        builder.OnLoginKeys(RoleLifecycleOrder.LoginKeysCaravan, "GuildCaravanService.LoginKeys", LoginKeysAsync);
     }
 }
 

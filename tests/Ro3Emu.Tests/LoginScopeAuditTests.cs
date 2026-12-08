@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
+using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Game.Ownership;
 using Xunit.Abstractions;
@@ -49,20 +50,37 @@ public sealed class LoginScopeAuditTests(ITestOutputHelper output) : IAsyncLifet
     public async Task ProductionSelectScopeCoversTheWholeLogin()
     {
         var audit = Audit();
-        long id;
-        await using (var fresh = Bot())
+        var accounts = _app.Services.GetRequiredService<AccountStore>();
+        var loopReads = new ConcurrentQueue<string>();
+        var asyncReads = new ConcurrentQueue<string>();
+        accounts.ReadSyncObserved = (label, onLoop) => { if (onLoop) loopReads.Enqueue(label); };
+        accounts.ReadAsyncObserved = asyncReads.Enqueue;
+        try
         {
-            await fresh.LoginAsync("auditrole", "pw");
-            await fresh.EnterGateAsync();
-            id = (await fresh.CreateRoleAsync("AuditRole")).RoleBaseInfo.Id;
-            await fresh.EnterWorldAsync(id); // the login completes: audit entries proceed under the parent
+            long id;
+            await using (var fresh = Bot())
+            {
+                await fresh.LoginAsync("auditrole", "pw");
+                await fresh.EnterGateAsync();
+                id = (await fresh.CreateRoleAsync("AuditRole")).RoleBaseInfo.Id;
+                await fresh.EnterWorldAsync(id); // the login completes: audit entries proceed under the parent
+            }
+            await using (var returning = Bot())
+            {
+                await returning.LoginAsync("auditrole", "pw");
+                await returning.EnterGateAsync();
+                await returning.EnterWorldAsync(id);
+            }
         }
-        await using (var returning = Bot())
+        finally
         {
-            await returning.LoginAsync("auditrole", "pw");
-            await returning.EnterGateAsync();
-            await returning.EnterWorldAsync(id);
+            accounts.ReadSyncObserved = null;
+            accounts.ReadAsyncObserved = null;
         }
+        Assert.DoesNotContain("guild-caravan/read-Member", loopReads);
+        Assert.DoesNotContain("dungeon-obligation/pending", loopReads);
+        Assert.Contains("guild-caravan/read-Member", asyncReads);
+        Assert.Contains("dungeon-obligation/pending", asyncReads);
         AssertEmpty(audit);
     }
 
