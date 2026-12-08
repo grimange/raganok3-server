@@ -1,8 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
+using Google.Protobuf;
 using Microsoft.AspNetCore.Builder;
+using Romsg;
 using Ro3Emu.Bot;
+using Ro3Emu.LoadTest;
 using Ro3Emu.Server;
+using Ro3Emu.Server.Game;
 
 namespace Ro3Emu.Tests;
 
@@ -23,6 +27,35 @@ public sealed class LoadTestProtocolTests
         Assert.Single(observed);
         Assert.Equal((uint)42, observed[0].Id);
         Assert.True(observed[0].Ms >= 10, $"observed {observed[0].Ms} ms");
+    }
+
+    [Fact]
+    public async Task Fighter_hit_matches_the_acknowledged_session_even_before_the_reply_wait_resumes()
+    {
+        var inbox = new BotInbox();
+        inbox.ConfigureBounded(4, _ => { });
+        var cast = ScenarioRunner.WatchFighterCast(inbox, 10, 20);
+        using var reply = cast.Reply;
+        using var hit = cast.Hit;
+
+        void Send(uint id, IMessage body) => inbox.Add(new BotEvent(BotEventKind.Game)
+        { MsgId = id, Body = body.ToByteArray() });
+        void Hit(long session, long source, long target) => Send(CombatService.SkillHit,
+            new SkillHitInfo { SrcID = source, SkillId = 1000001, SessionId = session, Dsts = { new DamageInfo { DstID = target } } });
+
+        Send(CombatService.UseSkill, new CastSkillRsp { SessionId = 40, IsAutoCast = true });
+        Hit(40, 10, 20);
+        Assert.False(reply.IsCompleted);
+        Assert.False(hit.IsCompleted);
+        Send(CombatService.UseSkill, new CastSkillRsp { SessionId = 41 });
+        Hit(40, 10, 20);
+        Hit(41, 17, 20);
+        Hit(41, 10, 23);
+        Assert.False(hit.IsCompleted);
+        Hit(41, 10, 20);
+        var timeout = TimeSpan.FromSeconds(1);
+        Assert.Equal(41, CastSkillRsp.Parser.ParseFrom((await reply.WaitAsync(timeout)).Body).SessionId);
+        Assert.Equal(41, SkillHitInfo.Parser.ParseFrom((await hit.WaitAsync(timeout)).Body).SessionId);
     }
 
     [Fact]

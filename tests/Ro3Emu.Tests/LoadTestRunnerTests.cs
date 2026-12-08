@@ -227,6 +227,33 @@ public sealed class LoadTestRunnerTests
     }
 
     [Fact]
+    public void Earlier_relog_lifetime_keeps_its_disconnect_and_visibility_breach()
+    {
+        var first = new WorldReducer();
+        first.Observe(new BotEvent(BotEventKind.Disconnect) { Name = "retired" });
+        Assert.False(first.Snapshot().UnexpectedDisconnect);
+        first.Observe(new BotEvent(BotEventKind.Disconnect) { Name = "eof" });
+        first.BeginMeasurement();
+        var earlier = first.Snapshot() with { MaxVisiblePlayers = 150 };
+        var latest = new WorldReducer().Snapshot();
+        var report = new RunReport
+        {
+            Scenario = "S4", RequestedBots = 200, TargetBots = 200, RequestedSeconds = 60,
+            StartedUtc = DateTimeOffset.UtcNow, MeasurementPhase = "scenario",
+            ServerBefore = JsonNode.Parse("""{"epoch":"one","elapsedSeconds":0,"errors":{"exceptions":0}}"""),
+            ServerAfter = JsonNode.Parse("""{"epoch":"one","elapsedSeconds":60,"errors":{"exceptions":0}}"""),
+            Inbound = new() { ["a"] = latest },
+            ConnectionLifetimes = new() { ["a"] = [ClientLifetimeEvidence.From(earlier), ClientLifetimeEvidence.From(latest)] }
+        };
+        var rows = TargetEvaluation.Evaluate(report);
+        var correctness = Assert.Single(rows, x => x.Metric == "exceptions / disconnects / desync");
+        Assert.Equal("FAIL", correctness.Status);
+        Assert.Contains("unexpected disconnect=1/2", correctness.Detail);
+        var visibility = Assert.Single(rows, x => x.Metric == "players per viewer");
+        Assert.Equal("FAIL", visibility.Status);
+    }
+
+    [Fact]
     public void Reduced_offer_never_passes_targets_and_every_target_row_is_reported()
     {
         var report = new RunReport

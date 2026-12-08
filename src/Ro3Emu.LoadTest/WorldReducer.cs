@@ -23,6 +23,7 @@ public sealed class WorldReducer(int maxEntities = 4096)
     private ulong _selfUid;
     private bool _selfSeen;
     private int _readyScenes;
+    private bool _unexpectedDisconnect;
     private SceneLocation _location = SceneLocation.Unknown;
     public SceneLocation Location => Volatile.Read(ref _location);
     public Action<MovementChangeNtf>? OnMovement { get; set; }
@@ -69,7 +70,15 @@ public sealed class WorldReducer(int maxEntities = 4096)
         {
             InboundCount++;
             InboundBytes += e.Body.Length;
-            if (e.Kind == BotEventKind.Disconnect) { _location = _location with { Ready = false }; Fault("unrequested disconnect"); return; }
+            if (e.Kind == BotEventKind.Disconnect)
+            {
+                if (e.Name != "retired")
+                {
+                    _unexpectedDisconnect = true;
+                    _location = _location with { Ready = false };
+                }
+                return;
+            }
             if (e.Kind != BotEventKind.Game) return;
             _bytes[e.MsgId] = _bytes.GetValueOrDefault(e.MsgId) + e.Body.Length;
             _counts[e.MsgId] = _counts.GetValueOrDefault(e.MsgId) + 1;
@@ -173,7 +182,7 @@ public sealed class WorldReducer(int maxEntities = 4096)
         lock (_lock) return new(InboundCount, InboundBytes, MaxVisible, _entities.Count, _readyScenes,
             new Dictionary<uint, long>(_counts), new Dictionary<uint, long>(_bytes), [.. _faults],
             _lastReplies.ToDictionary(x => x.Key, x => x.Value with { BodyPrefix = [.. x.Value.BodyPrefix] }))
-        { Location = _location };
+        { Location = _location, UnexpectedDisconnect = _unexpectedDisconnect };
     }
 
     /// <summary>Start a measured phase without discarding the causal entity bases learned in setup.</summary>
@@ -221,6 +230,13 @@ public sealed record ReducerSnapshot(long Count, long Bytes, int MaxVisiblePlaye
     Dictionary<uint, ReplySummary> LastReplies)
 {
     public SceneLocation Location { get; init; } = SceneLocation.Unknown;
+    public bool UnexpectedDisconnect { get; init; }
+}
+
+public sealed record ClientLifetimeEvidence(int ReadyScenes, int MaxVisiblePlayers, bool UnexpectedDisconnect, string[] Faults)
+{
+    internal static ClientLifetimeEvidence From(ReducerSnapshot snapshot)
+        => new(snapshot.ReadyScenes, snapshot.MaxVisiblePlayers, snapshot.UnexpectedDisconnect, snapshot.Faults);
 }
 
 /// <summary>70010 identifies the runtime, including separate private rooms with the same line number.</summary>

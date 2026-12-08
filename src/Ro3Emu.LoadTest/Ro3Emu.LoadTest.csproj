@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Ro3Emu.Bot/Ro3Emu.Bot.csproj" />
+    <InternalsVisibleTo Include="Ro3Emu.Tests" />
   </ItemGroup>
 </Project>
