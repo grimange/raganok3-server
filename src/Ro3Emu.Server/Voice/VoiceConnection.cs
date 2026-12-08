@@ -139,7 +139,7 @@ public sealed class VoiceConnection(Socket socket) : IDisposable
             if (_closed || _closeAfterDrain) return;
             _audio.Clear();
             _control.Enqueue((VoiceDown.Kicked, [code]));
-            // Under the same lock as the frame: the writer that dequeues it also sees the flag.
+            // Under the same lock as the frame: the writer can treat the dequeued kick as terminal.
             _closeAfterDrain = true;
         }
         _signal.Release();
@@ -188,19 +188,15 @@ public sealed class VoiceConnection(Socket socket) : IDisposable
             {
                 await _signal.WaitAsync(_cts.Token);
                 (byte Type, byte[] Payload)? next;
-                bool drained;
                 lock (_sync)
-                {
                     next = _control.Count > 0 ? _control.Dequeue() : _audio.Count > 0 ? _audio.Dequeue() : null;
-                    drained = _control.Count == 0 && _audio.Count == 0;
-                }
-                if (next is var (type, payload))
-                {
-                    // Sealed here, by the only writer, so the counters go out in the order the frames do.
-                    var cipher = _cipher;
-                    await _stream.WriteAsync(VoiceFrame.Write(type, cipher == null ? payload : cipher.Seal(type, payload)), _cts.Token);
-                }
-                if (drained && _closeAfterDrain) { EndAfterKick(); return; }
+                if (next is not { } frame) continue;
+
+                // Sealed here, by the only writer, so the counters go out in the order the frames do.
+                var cipher = _cipher;
+                await _stream.WriteAsync(VoiceFrame.Write(frame.Type,
+                    cipher == null ? frame.Payload : cipher.Seal(frame.Type, frame.Payload)), _cts.Token);
+                if (frame.Type == VoiceDown.Kicked) { EndAfterKick(); return; }
             }
         }
         catch (Exception e) when (e is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
