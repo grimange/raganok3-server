@@ -274,7 +274,16 @@ public sealed partial class ScenarioRunner
                     actor.RestUntil[skill] = Environment.TickCount64 + Math.Min(row.CooldownMs, 600_000);
                 return answer.Result;
             }
-            catch (Exception e) when (e is TimeoutException or OperationCanceledException) { Count("farm-cast-unanswered"); }
+            catch (TimeoutException)
+            {
+                Count("farm-cast-unanswered");
+                Count("farm-cast-reply-timeout");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                Count("farm-cast-unanswered");
+                Count("farm-cast-window-ended");
+            }
         }
         return -1;
     }

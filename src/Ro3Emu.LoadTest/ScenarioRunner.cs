@@ -624,6 +624,8 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         catch (Exception e) { attempt.Fail(e); throw; }
     }
 
+    private const int FighterNormalSkill = 1000001;
+
     /// <param name="anchor">Whose position picks the target (S8: the party leader's, so a party fights together).</param>
     private async Task RunFighterTrafficAsync(BotActor[] actors, int seconds, CancellationToken ct,
         Func<BotActor, BotActor>? anchor = null)
@@ -669,10 +671,9 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
                     using var attempt = new ActionAttempt(tally);
                     try
                     {
-                        using var reply = actor.Bot.Inbox.Expect(e => e.IsGame(CombatService.UseSkill));
-                        using var hit = actor.Bot.Inbox.Expect(e => e.IsGame(CombatService.SkillHit) &&
-                            SkillHitInfo.Parser.ParseFrom(e.Body) is { SrcID: var source, SkillId: 1000001 } packetHit &&
-                            source == actor.RoleId && packetHit.Dsts.Any(x => x.DstID == (long)target.Uuid));
+                        var cast = WatchFighterCast(actor.Bot.Inbox, actor.RoleId, (long)target.Uuid);
+                        using var reply = cast.Reply;
+                        using var hit = cast.Hit;
                         using var loot = actor.Bot.Inbox.Expect(e => e.IsGame(CharacterService.ItemsSync));
                         // Another fighter may kill the target before this cast's hit moment; the server then (rightly)
                         // leaves it out of the hit. That is a refused swing, not a bot failure.
@@ -680,7 +681,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
                             SkillHitInfo.Parser.ParseFrom(e.Body).Dsts.Any(x => x.DstID == (long)target.Uuid && x.IsDead));
                         var sw = Stopwatch.StartNew();
                         await actor.Sender.SendAsync(() => actor.Bot.SendGameAsync(CombatService.UseSkill,
-                            new CastSkillReq { SkillId = 1000001, TargetId = (long)target.Uuid }), stop.Token);
+                            new CastSkillReq { SkillId = FighterNormalSkill, TargetId = (long)target.Uuid }), stop.Token);
                         var response = CastSkillRsp.Parser.ParseFrom((await reply.WaitAsync(TimeSpan.FromSeconds(4), stop.Token)).Body);
                         if (response.Result != 0) { attempt.Refuse(); continue; }
                         SkillHitInfo strike;
@@ -688,7 +689,12 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
                         catch (TimeoutException) when (died.IsCompleted ||
                             actor.Reducer.Monsters().All(m => m.Uuid != target.Uuid))
                         { attempt.Refuse(); continue; }
-                        if (strike.Dsts.Any(x => x.Damage > 0)) attempt.Complete();
+                        catch (TimeoutException e)
+                        {
+                            throw new TimeoutException(
+                                $"fighter {actor.RoleId} skill {FighterNormalSkill} target {target.Uuid} session {response.SessionId} hit timed out", e);
+                        }
+                        if (strike.Dsts.Any(x => x.DstID == (long)target.Uuid && x.Damage > 0)) attempt.Complete();
                         else attempt.Refuse();
                         // A received item sync proves observation only, not item/currency conservation.
                         try
@@ -709,6 +715,25 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         await Task.WhenAll(tasks);
         var remaining = TimeSpan.FromSeconds(seconds) - clock.Elapsed;
         if (remaining > TimeSpan.Zero) await Task.Delay(remaining, ct);
+    }
+
+    internal static (BotExpectation Reply, BotExpectation Hit) WatchFighterCast(BotInbox inbox, long roleId, long targetId)
+    {
+        long sessionId = 0;
+        // Inbox evaluates both predicates in receive order, so the acknowledgement supplies the session
+        // even when the hit arrives before the runner resumes from the acknowledgement wait.
+        var reply = inbox.Expect(e =>
+        {
+            if (!e.IsGame(CombatService.UseSkill)) return false;
+            var response = CastSkillRsp.Parser.ParseFrom(e.Body);
+            if (response.IsAutoCast) return false;
+            if (response.Result == 0) sessionId = response.SessionId;
+            return true;
+        });
+        var hit = inbox.Expect(e => sessionId != 0 && e.IsGame(CombatService.SkillHit) &&
+            SkillHitInfo.Parser.ParseFrom(e.Body) is { SrcID: var source, SkillId: FighterNormalSkill } strike &&
+            source == roleId && strike.SessionId == sessionId && strike.Dsts.Any(d => d.DstID == targetId));
+        return (reply, hit);
     }
 
     private static float Distance(BotActor actor, EntityBase target)
