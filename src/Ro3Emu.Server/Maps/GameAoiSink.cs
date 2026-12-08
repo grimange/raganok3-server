@@ -31,6 +31,18 @@ public sealed class GameAoiSink : IAoiSink
         return viewer.SendGameAsync(SyncAoiView, view);
     }
 
+    internal static EntityBase PlayerLifeState(GameSession subject) => new()
+    {
+        Uuid = (ulong)subject.Role!.Id,
+        EntityTemplateID = (ulong)subject.Role.Career,
+        EntityCamp = subject.Instances.EventFaction > 0 ? subject.Instances.EventFaction : 1,
+        ElementType = 0,
+        State = subject.Dead ? EntityState.Dead : EntityState.Alive,
+        // LC_Scene_Sync._syncEntityBaseViewChange projects this status to the party frame.
+        PlayerLifeStatus = subject.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive,
+        NotifyType = EntityBase.Types.NotifyType.Base,
+    };
+
     /// <summary>How long after its last walk request a player still counts as walking for a viewer that just got it.</summary>
     private static readonly TimeSpan WalkStillOn = TimeSpan.FromMilliseconds(1200);
 

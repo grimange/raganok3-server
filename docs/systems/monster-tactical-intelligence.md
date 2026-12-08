@@ -236,12 +236,16 @@ runtime and retains its own timeline session ID. A valid impact can overlap a la
 victim after a threat change. The executors keep their existing impact checks and recheck lifetime before modifying
 HP after asynchronous work. Ordinary player and tower-pet hits commit HP and finite shield changes before
 publishing those changes. Automatic lethal protection commits recovery with the spent charge. Timed protection
-commits the offer, cooldown and held HP together. Victim publication and death settlement then follow the
-victim's captured lifetime. Death settlement carries the check through skill and buff cleanup, life status,
-revive information and ordered death hooks. Player HP and staged buff updates recheck victim lifetime between
-owner and viewer sends. Ordinary timelines and hit broadcasts recheck both actors and skip viewers who have
-left their area of interest. The player's reactions and ordered taken hooks recheck both lifetimes between
-handlers. [World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
+commits the offer, cooldown and held HP together. An ordinary lethal hit removes death-cleared buffs with the
+committed HP transition. The scene owns cleanup on exit. Death presentation checks the captured victim through
+skill and buff notices, life status, revive information and ordered hooks. An already committed resurrection
+keeps its restored HP and SP. Its combat notices and any in-map reposition apply within the captured scene.
+
+Ordinary timelines and hit broadcasts recheck both actors. Each guarded world broadcast captures recipient
+attachments, loaded scene generations and channels before its first send. At each send it uses the current
+AOI membership, and ownership-deferred sends repeat the check when released. Player HP and staged buff
+updates follow the victim lifetime. Reactions and ordered taken hooks check both actors between handlers.
+[World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
 [Player executor](../../src/Ro3Emu.Server/Game/Combat/CombatService.cs) ·
 [Tower-pet executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.TowerPets.cs) ·
 [Companion executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.Companions.cs)

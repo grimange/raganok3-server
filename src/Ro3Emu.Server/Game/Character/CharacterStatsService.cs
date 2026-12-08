@@ -143,6 +143,19 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         sheet[Sp] = Math.Clamp(session.CurrentSp ?? maxSp, 0, maxSp);
     }
 
+    // A later scene can build its entity snapshot before the hit's old scene finishes publishing.
+    internal static void CommitCombatHp(GameSession session, long hp, StatSheet stats)
+    {
+        session.CurrentHp = hp;
+        var properties = session.EntityProperties;
+        for (int i = 0; i < properties.Length; i++)
+        {
+            if (properties[i].Id != Hp) continue;
+            properties[i] = (Hp, hp, stats.Base.GetValueOrDefault(Hp, hp));
+            break;
+        }
+    }
+
     private StatSheet BuildStats(GameSession session, RoleProgress p)
     {
         var raw = new Dictionary<int, double>();
@@ -293,7 +306,8 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         }
         var change = new Romsg.OnePropertyChange { Property = all };
         if (showChange) change.AttrModTypes.Add(AttrModTypeBase);
-        await session.SendGameAsync(OnePropertyChange, change);
+        if (current == null) await session.SendGameAsync(OnePropertyChange, change);
+        else await session.SendSceneAsync(OnePropertyChange, change, current);
         if (current?.Invoke() == false) return;
 
         var aoi = new AOIAttrChange { EntityUuid = (ulong)session.Role.Id };
@@ -324,22 +338,27 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
             all.Propertys.Add(new Property { PropertyId = id, Data = stats[id], BaseData = 0, Vd64 = stats[id] });
             aoi.Property.Add(new AoIProperty { Idx = id, Data = stats[id] });
         }
-        await session.SendGameAsync(OnePropertyChange, new Romsg.OnePropertyChange { Property = all });
+        var change = new Romsg.OnePropertyChange { Property = all };
+        if (current == null) await session.SendGameAsync(OnePropertyChange, change);
+        else await session.SendSceneAsync(OnePropertyChange, change, current);
         await ToSelfAndViewersAsync(session, AoiAttrChange, aoi, current);
     }
 
     internal async Task ToSelfAndViewersAsync(GameSession session, uint msgId, IMessage body, Func<bool>? current = null)
     {
-        if (current?.Invoke() == false) return;
+        if (current != null)
+        {
+            await world.ToPlayerAndViewersAsync(session, msgId, body, current);
+            return;
+        }
         if (!session.HoldsOwn(msgId)) await session.SendGameAsync(msgId, body);
-        if (current?.Invoke() == false || !session.Owners!.AllowsPresentation(session)) return;
+        if (!session.Owners!.AllowsPresentation(session)) return;
         var viewers = world.Viewers(session);
         if (viewers.Count == 0) return;
         var prepared = new PreparedMessage(msgId, body); // serialized once for every observer
         foreach (var viewer in viewers)
         {
-            if (current?.Invoke() == false || !session.Owners!.AllowsPresentation(session)) break;
-            if (current != null && !world.IsViewing(viewer, session)) continue;
+            if (!session.Owners!.AllowsPresentation(session)) break;
             try { await viewer.SendPreparedAsync(prepared); }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
         }

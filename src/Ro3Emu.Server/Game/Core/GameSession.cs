@@ -173,6 +173,29 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
     public long SceneGeneration { get; set; }
     public SceneHandoff? Handoff { get; set; }
 
+    /// <summary>The attached role's loaded scene, independent of a silent transport reconnect.</summary>
+    internal readonly struct SceneLifetime(GameSession session)
+    {
+        private readonly Role? _role = session.Role;
+        private readonly Ownership.AttachmentLease? _lease = session.Attachment;
+        private readonly long _generation = session.SceneGeneration;
+        internal GameSession Session { get; } = session;
+        internal long Scene { get; } = session.WorldScene;
+
+        internal bool IsAttached => _role != null && ReferenceEquals(Session.Role, _role)
+            && ReferenceEquals(Session.Attachment, _lease) && _lease?.Cancelled != true;
+        internal bool IsCurrent => IsAttached && Session.SceneGeneration == _generation && Session.WorldScene == Scene
+            && Session.Handoff is not { Completing: false } && !Session.SceneLoading && !Session.WorldState.SceneRecoveryRequired;
+    }
+
+    internal readonly struct SceneRecipient(GameSession session)
+    {
+        private readonly SceneLifetime _lifetime = new(session);
+        private readonly IGameChannel _channel = session.Channel;
+        internal GameSession Session => _lifetime.Session;
+        internal bool IsCurrent => _lifetime.IsCurrent && ReferenceEquals(Session.Channel, _channel) && !Session.TransportLost;
+    }
+
     /// <summary>Last position the client reported (WALK is client-authoritative), and the facing in degrees.</summary>
     public Romsg.Vec3 Position { get; set; } = new();
 
@@ -421,13 +444,21 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
     }
 
     /// <summary>A message serialized once for many recipients (AOI broadcasts).</summary>
-    public Task SendPreparedAsync(PreparedMessage prepared)
+    public Task SendPreparedAsync(PreparedMessage prepared) => SendPreparedAsync(prepared, null);
+
+    internal Task SendSceneAsync(uint msgId, IMessage body, Func<bool> current)
     {
-        if (!CanPresent()) return Task.CompletedTask;
+        var recipient = new SceneRecipient(this);
+        return SendPreparedAsync(new PreparedMessage(msgId, body), () => recipient.IsCurrent && current());
+    }
+
+    internal Task SendPreparedAsync(PreparedMessage prepared, Func<bool>? current)
+    {
+        if (current?.Invoke() == false || !CanPresent()) return Task.CompletedTask;
         prepared.Serialize(); // fixed before a deferred send, so later changes to the source never reach this client
         if (Owners?.Current?.Notices is { } notices)
         {
-            DeferPrepared(notices, prepared);
+            DeferPrepared(notices, prepared, current);
             return Task.CompletedTask;
         }
         traffic?.ServerToClient(Account, prepared.MsgId, prepared.Type, prepared.BodyMemory);
@@ -437,8 +468,8 @@ public sealed class GameSession(IGameChannel channel, TrafficLog traffic, TimePr
     }
 
     // The closure lives here so that the common path (no notices) does not allocate it on every send.
-    private void DeferPrepared(Ownership.OwnerNotices notices, PreparedMessage prepared) =>
-        notices.Add(this, () => SendPreparedAsync(prepared));
+    private void DeferPrepared(Ownership.OwnerNotices notices, PreparedMessage prepared, Func<bool>? current) =>
+        notices.Add(this, () => SendPreparedAsync(prepared, current));
 
     /// <summary>A game message whose body is not a romsg protobuf (the chat tunnel).</summary>
     public Task SendGameRawAsync(uint msgId, byte[] body)

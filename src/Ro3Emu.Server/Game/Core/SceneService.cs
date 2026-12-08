@@ -613,23 +613,30 @@ public sealed partial class SceneService(
     /// scene (LC_Scene_Sync.lua:3613-3688 -> LC_Unit_Player.ResetPos, LC_Unit_Player.lua:1808-1830). Watchers apply
     /// either type to other units (LC_Scene_Sync.lua:3707-3724).
     /// </summary>
-    public async Task TeleportInMapAsync(GameSession s, MapPoint at)
+    public Task TeleportInMapAsync(GameSession s, MapPoint at) => TeleportInMapAsync(s, at, null);
+
+    internal async Task TeleportInMapAsync(GameSession s, MapPoint at, Func<bool>? current)
     {
+        if (current?.Invoke() == false) return;
         if (worldData.Map(s.SceneEntry) is { } map) at = map.Grounded(at);
         var pos = new Vec3 { X = at.X, Y = at.Y, Z = at.Z };
-        await s.SendGameAsync(GameAoiSink.MovementChange, new MovementChangeNtf
+        var movement = new MovementChangeNtf
         {
             Uid = s.Role!.Id,
             TransType = MovesOnSurface(s.SceneEntry) ? MovementTransitionType.MoveTransResetPos : MovementTransitionType.MoveTransForceTeleport,
             MovementInfo = new MovementInfo { Pos = pos, Face = at.Face, ServerTime = clock.GetUtcNow().ToUnixTimeMilliseconds() },
-        });
+        };
+        if (current == null) await s.SendGameAsync(GameAoiSink.MovementChange, movement);
+        else await s.SendSceneAsync(GameAoiSink.MovementChange, movement, current);
+        if (current?.Invoke() == false) return;
         s.WorldState.PreviousPosition = s.Position;
         s.Position = pos;
         s.Face = at.Face;
         s.WorldState.LastWalkUtc = clock.GetUtcNow().UtcDateTime;
         s.WorldState.Walking = false;
-        await world.MoveAsync(s, new WalkReq { Pos = pos, Face = at.Face, BStop = true, SpeedRate = 1 }, forceTeleport: true);
-        if (AfterTeleport != null) await AfterTeleport(s);
+        await world.MoveAsync(s, new WalkReq { Pos = pos, Face = at.Face, BStop = true, SpeedRate = 1 },
+            forceTeleport: true, movement: null, current);
+        if (current?.Invoke() != false && AfterTeleport != null) await AfterTeleport(s);
     }
 
     /// <summary>Set by TerritoryWarsService: whether a walk from a point to another crosses an air wall its dungeon has

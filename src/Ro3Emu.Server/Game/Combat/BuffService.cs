@@ -371,12 +371,18 @@ public sealed partial class BuffService : IGameTicker
 
     private Task RemoveAsync(GameSession p, ActiveBuff buff, Action? onRemoved, Func<bool>? current = null, List<Func<Task>>? publication = null)
     {
-        if (p.Role == null || !p.Buffs.Remove(buff)) return Task.CompletedTask;
-        _immunityCharges.Remove((ulong)buff.Guid);
+        if (!RemovePlayerBuff(p, buff)) return Task.CompletedTask;
         onRemoved?.Invoke();
         if (publication == null) return PublishPlayerBuffRemovalAsync(p, buff, current);
         publication.Add(() => PublishPlayerBuffRemovalAsync(p, buff, current));
         return Task.CompletedTask;
+    }
+
+    private bool RemovePlayerBuff(GameSession p, ActiveBuff buff)
+    {
+        if (p.Role == null || !p.Buffs.Remove(buff)) return false;
+        _immunityCharges.Remove((ulong)buff.Guid);
+        return true;
     }
 
     private async Task PublishPlayerBuffRemovalAsync(GameSession p, ActiveBuff buff, Func<bool>? current)
@@ -497,22 +503,51 @@ public sealed partial class BuffService : IGameTicker
         return true;
     }
 
-    public Task ClearOnDeathAsync(GameSession p, Func<bool>? current = null) => ClearWhereAsync(p, "_iDeadClear", current);
+    private bool ClearsOnDeath(ActiveBuff buff) => BuffConfig.Get(_data, buff.ConfigId) is not { } row || row.DeadClear == 1;
+
+    public Task ClearOnDeathAsync(GameSession p, Func<bool>? current = null) => ClearWhereAsync(p, ClearsOnDeath, current);
+
+    // Commit all removals with the lethal hit; a scene change can cancel the resulting notices.
+    internal List<ActiveBuff>? RemoveDeathBuffs(GameSession p)
+    {
+        List<ActiveBuff>? removed = null;
+        foreach (var buff in p.Buffs.ToArray())
+        {
+            if (!ClearsOnDeath(buff)) continue;
+            if (RemovePlayerBuff(p, buff)) (removed ??= []).Add(buff);
+        }
+        return removed;
+    }
+
+    internal async Task PublishDeathBuffsAsync(GameSession p, List<ActiveBuff> removed, Func<bool> current)
+    {
+        foreach (var buff in removed)
+        {
+            if (!current()) return;
+            await PublishPlayerBuffRemovalAsync(p, buff, current);
+        }
+    }
+
+    internal void RefreshDeathBuffState(GameSession p, List<ActiveBuff> removed)
+    {
+        if (removed.Exists(b => b.StateOrdinal != 0)) RecomputeControl(p);
+        if (removed.Exists(b => b.Changes.Count > 0 || b.ShieldRemaining > 0)) _character.Refresh(p);
+    }
+
     public async Task ClearOnSceneAsync(GameSession p)
     {
         // A scene change must not turn a pending lethal-hit decision into free survival.
         // The offer/recovery keep their original deadline; role selection resets them separately.
-        await ClearWhereAsync(p, "_iSceneClear");
+        await ClearWhereAsync(p, buff => BuffConfig.Get(_data, buff.ConfigId) is not { } row || row.SceneClear == 1);
         await RefreshControlAsync(p);
     }
 
-    private async Task ClearWhereAsync(GameSession p, string field, Func<bool>? current = null)
+    private async Task ClearWhereAsync(GameSession p, Func<ActiveBuff, bool> clears, Func<bool>? current = null)
     {
         foreach (var b in p.Buffs.ToList())
         {
             if (current?.Invoke() == false) return;
-            if (_data.Row("BuffConfig", b.ConfigId) is not { } row || GameData.Int(row, field) == 1)
-                await RemoveAsync(p, b, onRemoved: null, current);
+            if (clears(b)) await RemoveAsync(p, b, onRemoved: null, current);
         }
     }
 
@@ -732,16 +767,17 @@ public sealed partial class BuffService : IGameTicker
 
     private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body, Func<bool>? current = null)
     {
-        if (current?.Invoke() == false) return;
+        if (current != null)
+        {
+            await _world.ToPlayerAndViewersAsync(p, msgId, body, current);
+            return;
+        }
         var viewers = _world.Viewers(p);
         bool own = !p.HoldsOwn(msgId);
         if (viewers.Count == 0) { if (own) await p.SendGameAsync(msgId, body); return; }
         var prepared = new PreparedMessage(msgId, body);
         if (own) await p.SendPreparedAsync(prepared);
         foreach (var viewer in viewers)
-        {
-            if (current?.Invoke() == false) break;
-            if (viewer != p && (current == null || _world.IsViewing(viewer, p))) await viewer.SendPreparedAsync(prepared);
-        }
+            if (viewer != p) await viewer.SendPreparedAsync(prepared);
     }
 }

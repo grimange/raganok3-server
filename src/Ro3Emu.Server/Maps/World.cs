@@ -233,16 +233,64 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
 
     internal async Task ToUnitViewersAsync(WorldUnit unit, uint msgId, Google.Protobuf.IMessage body, Func<bool>? valid)
     {
+        if (valid != null)
+        {
+            if (unit.Viewers.Count == 0 || !valid()) return;
+            var lifetime = new WorldUnit.Membership(unit);
+            await PublishGuardedAsync(unit.Viewers, new PreparedMessage(msgId, body),
+                viewer => viewer.WorldScene == lifetime.Scene && unit.Viewers.Contains(viewer),
+                () => lifetime.IsCurrent && valid());
+            return;
+        }
         var viewers = unit.Viewers.ToList();
         if (viewers.Count == 0) return;
         var prepared = new PreparedMessage(msgId, body); // serialized once for every viewer
         foreach (var player in viewers)
-        {
-            if (valid?.Invoke() == false) return;
-            // The previous send can yield to an AOI refresh. Use the snapshot for iteration only.
-            if (valid != null && (player.SceneLoading || player.WorldScene != unit.WorldScene || !unit.Viewers.Contains(player))) continue;
             await Safe(player, () => player.SendPreparedAsync(prepared));
+    }
+
+    internal async Task ToPlayerAndViewersAsync(GameSession subject, uint msgId, Google.Protobuf.IMessage body, Func<bool>? current)
+    {
+        if (current?.Invoke() == false) return;
+        var viewers = Viewers(subject);
+        bool own = !subject.HoldsOwn(msgId);
+        if (current == null)
+        {
+            if (viewers.Count == 0) { if (own) await subject.SendGameAsync(msgId, body); return; }
+            var prepared = new PreparedMessage(msgId, body);
+            if (own) await subject.SendPreparedAsync(prepared);
+            foreach (var viewer in viewers) await viewer.SendPreparedAsync(prepared);
+            return;
         }
+        var lifetime = new GameSession.SceneLifetime(subject);
+        await PublishGuardedAsync(viewers, new PreparedMessage(msgId, body),
+            viewer => viewer == subject || IsViewing(viewer, subject),
+            () => lifetime.IsCurrent && current() && subject.Owners?.AllowsPresentation(subject) != false,
+            own ? subject : null);
+    }
+
+    // Snapshot the intended client lifetimes before the first send. AOI membership can change while transport yields.
+    private async Task PublishGuardedAsync(IReadOnlyCollection<GameSession> viewers, PreparedMessage message,
+        Func<GameSession, bool> visible, Func<bool> current, GameSession? subject = null)
+    {
+        var recipients = new GameSession.SceneRecipient[viewers.Count];
+        int index = 0;
+        foreach (var viewer in viewers) recipients[index++] = new GameSession.SceneRecipient(viewer);
+        if (subject != null) await SendGuardedAsync(new GameSession.SceneRecipient(subject), message, visible, current);
+        foreach (var recipient in recipients)
+        {
+            if (!current()) return;
+            if (recipient.Session != subject) await SendGuardedAsync(recipient, message, visible, current);
+        }
+    }
+
+    private Task SendGuardedAsync(GameSession.SceneRecipient recipient, PreparedMessage message,
+        Func<GameSession, bool> visible, Func<bool> current)
+    {
+        bool CanSend() => recipient.IsCurrent && visible(recipient.Session) && current();
+        if (!CanSend()) return Task.CompletedTask;
+        return Safe(recipient.Session, () => recipient.Session.SendPreparedAsync(message,
+            recipient.Session.Owners?.Current?.Notices != null ? CanSend : null));
     }
 
     /// <summary>Units the player should see from where it stands now, compared with what it shows.</summary>
@@ -464,13 +512,20 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         await Safe(viewer, () => sink.LeaveAsync(viewer, subject));
     }
 
-    public async Task MoveAsync(GameSession session, WalkReq walk, bool forceTeleport = false, MovementChangeNtf? movement = null)
+    public Task MoveAsync(GameSession session, WalkReq walk, bool forceTeleport = false, MovementChangeNtf? movement = null) =>
+        MoveAsync(session, walk, forceTeleport, movement, null);
+
+    internal async Task MoveAsync(GameSession session, WalkReq walk, bool forceTeleport, MovementChangeNtf? movement, Func<bool>? current)
     {
         var entered = new List<WorldUnit>();
         var hold = await HoldAsync(session);
-        try { await MoveCoreAsync(hold.Dispatch, session, walk, forceTeleport, movement, entered); }
+        try
+        {
+            if (current?.Invoke() == false) return;
+            await MoveCoreAsync(hold.Dispatch, session, walk, forceTeleport, movement, entered);
+        }
         finally { hold.Release(); }
-        await AfterUnitsEnteredAsync(session, entered);
+        if (current?.Invoke() != false) await AfterUnitsEnteredAsync(session, entered);
     }
 
     private enum Change { Enter, Move, Leave }
