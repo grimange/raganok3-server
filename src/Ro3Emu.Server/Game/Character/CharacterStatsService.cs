@@ -279,8 +279,9 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
     private const int AttrModTypeBase = 0;
 
     /// <param name="showChange">Base level up or committed stat points: the client floats the attribute changes.</param>
-    internal async Task SendStatsAsync(GameSession session, bool showChange = false)
+    internal async Task SendStatsAsync(GameSession session, bool showChange = false, Func<bool>? current = null)
     {
+        if (current?.Invoke() == false) return;
         var oldIds = session.EntityProperties.Select(p => (int)p.Id).ToHashSet();
         var stats = RefreshSheet(session);
         var all = new AllProperty { EntityID = session.Role!.Id };
@@ -293,18 +294,22 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         var change = new Romsg.OnePropertyChange { Property = all };
         if (showChange) change.AttrModTypes.Add(AttrModTypeBase);
         await session.SendGameAsync(OnePropertyChange, change);
+        if (current?.Invoke() == false) return;
 
         var aoi = new AOIAttrChange { EntityUuid = (ulong)session.Role.Id };
         foreach (var id in AoiProperties) aoi.Property.Add(new AoIProperty { Idx = id, Data = stats[id], BaseData = stats[id] });
-        await ToSelfAndViewersAsync(session, AoiAttrChange, aoi);
+        await ToSelfAndViewersAsync(session, AoiAttrChange, aoi, current);
     }
 
     /// <summary>
     /// Sets current HP and/or SP (clamped to the maxima; null = unchanged) and tells the player (31008) and everyone
     /// around (31048)
     /// </summary>
-    public async Task SetHpSpAsync(GameSession session, long? hp, long? sp)
+    public Task SetHpSpAsync(GameSession session, long? hp, long? sp) => SetHpSpAsync(session, hp, sp, null);
+
+    internal async Task SetHpSpAsync(GameSession session, long? hp, long? sp, Func<bool>? current)
     {
+        if (current?.Invoke() == false) return;
         var stats = Stats(session, out bool readsHp);
         if (hp is { } h) session.CurrentHp = Math.Clamp(h, 0, stats[MaxHp]);
         if (sp is { } s) session.CurrentSp = Math.Clamp(s, 0, stats[MaxSp]);
@@ -320,19 +325,20 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
             aoi.Property.Add(new AoIProperty { Idx = id, Data = stats[id] });
         }
         await session.SendGameAsync(OnePropertyChange, new Romsg.OnePropertyChange { Property = all });
-        await ToSelfAndViewersAsync(session, AoiAttrChange, aoi);
+        await ToSelfAndViewersAsync(session, AoiAttrChange, aoi, current);
     }
 
-    internal async Task ToSelfAndViewersAsync(GameSession session, uint msgId, IMessage body)
+    internal async Task ToSelfAndViewersAsync(GameSession session, uint msgId, IMessage body, Func<bool>? current = null)
     {
+        if (current?.Invoke() == false) return;
         if (!session.HoldsOwn(msgId)) await session.SendGameAsync(msgId, body);
-        if (!session.Owners!.AllowsPresentation(session)) return;
+        if (current?.Invoke() == false || !session.Owners!.AllowsPresentation(session)) return;
         var viewers = world.Viewers(session);
         if (viewers.Count == 0) return;
         var prepared = new PreparedMessage(msgId, body); // serialized once for every observer
         foreach (var viewer in viewers)
         {
-            if (!session.Owners!.AllowsPresentation(session)) break;
+            if (current?.Invoke() == false || !session.Owners!.AllowsPresentation(session)) break;
             try { await viewer.SendPreparedAsync(prepared); }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
         }

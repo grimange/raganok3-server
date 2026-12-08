@@ -45,8 +45,8 @@ public sealed partial class BuffService
                 // The charge and recovery commit in the same turn, before removal publication can suspend.
                 await RemoveAsync(p, automatic, () =>
                     p.CurrentHp = Math.Max(1, _character.Stats(p)[AttributeId.MaxHp] * percent / 100), targetCurrent, publication);
-                if (publication != null) publication.Add(() => _character.SetHpSpAsync(p, null, null));
-                else if (targetCurrent()) await _character.SetHpSpAsync(p, null, null);
+                if (publication != null) publication.Add(() => _character.SetHpSpAsync(p, null, null, targetCurrent));
+                else await _character.SetHpSpAsync(p, null, null, targetCurrent);
                 return true;
             }
             await RemoveAsync(p, automatic); // one fatal hit uses one charge (inferred from descriptions).
@@ -73,6 +73,7 @@ public sealed partial class BuffService
 
     private async Task PublishImmuneDeathOfferAsync(GameSession p, ImmuneDeathOffer offer, long now, long cd, Func<bool>? targetCurrent)
     {
+        if (targetCurrent?.Invoke() == false) return;
         if (cd > 0)
         {
             await p.SendGameAsync(BuffEffectCd, new BuffEffectCdNotify
@@ -81,9 +82,9 @@ public sealed partial class BuffService
             });
         }
         if (targetCurrent?.Invoke() == false) return;
-        await _character.SetHpSpAsync(p, targetCurrent == null ? 1 : null, null);
+        await _character.SetHpSpAsync(p, targetCurrent == null ? 1 : null, null, targetCurrent);
         if (targetCurrent?.Invoke() == false) return;
-        await RefreshControlAsync(p);
+        await RefreshControlAsync(p, targetCurrent);
         if (targetCurrent?.Invoke() == false) return;
         await p.SendGameAsync(ImmuneDeathNotify, new PlayerOnEnterImmuneDeadNotify
         {

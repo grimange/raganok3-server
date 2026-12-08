@@ -341,6 +341,29 @@ public sealed class OrdinaryMonsterSwingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CommittedPlayerHpPublicationStaysInItsOriginalSceneGeneration(bool reenter)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player);
+        await using var observer = await fight.JoinPlayerAsync();
+        var (monster, targetId) = await fight.EngageAsync(Victim.Player);
+        var pause = await fight.PausePlayerHpPublicationAsync();
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage, await fight.ReadHpAsync());
+            if (reenter) await fight.ReenterSceneAsync();
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!reenter, await fight.ObserverReceivedHpAsync(observer, targetId, LastingHp - SwingDamage));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ExhaustedPlayerShieldCommitsHpBeforeRemovalPublication(bool replaceVictim)
     {
         await using var fight = await Fight.StartAsync(Victim.Player, shield: true);
@@ -668,6 +691,25 @@ public sealed class OrdinaryMonsterSwingTests
             var lease = player.Attachment ?? throw new InvalidOperationException("Missing attachment.");
             player.Attachment = lease with { Generation = lease.Generation + 1 };
         });
+
+        public Task ReenterSceneAsync() => server.OnLoopAsync(() => { player.SceneGeneration++; });
+
+        public Task<PausedFrame> PausePlayerHpPublicationAsync() => server.OnLoopAsync(() =>
+            Task.FromResult(PauseOnFrame(CharacterService.OnePropertyChange)));
+
+        public async Task<bool> ObserverReceivedHpAsync(BotClient observer, long targetId, long hp)
+        {
+            var viewer = server.Service<SessionRegistry>().All().Single(session => session.Account == observer.Account);
+            var viewerId = viewer.Role?.Id ?? throw new InvalidOperationException("Missing fixture observer.");
+            using var fence = observer.Inbox.Expect(e => e.IsGame(CharacterService.AoiAttrChange)
+                && AOIAttrChange.Parser.ParseFrom(e.Body).EntityUuid == (ulong)viewerId);
+            await server.OnLoopAsync(() => server.Service<CharacterService>().SetHpSpAsync(viewer, null, null));
+            await fence.WaitAsync(TestServer.DefaultWait);
+            return observer.Inbox.Snapshot().Where(e => e.IsGame(CharacterService.AoiAttrChange))
+                .Select(e => AOIAttrChange.Parser.ParseFrom(e.Body))
+                .Any(change => change.EntityUuid == (ulong)targetId
+                    && change.Property.Any(p => p.Idx == AttributeId.Hp && p.Data == hp));
+        }
 
         public Task<(PausedFrame, long)> PausePlayerShieldPublicationAsync() => server.OnLoopAsync(async () =>
         {

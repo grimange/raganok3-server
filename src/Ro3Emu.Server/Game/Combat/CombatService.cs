@@ -719,7 +719,7 @@ public sealed partial class CombatService : IGameTicker
             if (source.IsCurrent) await _world.ToUnitViewersAsync(m, SkillHit, hit, ReactionCurrent);
             if (targetCurrent() && !targetInBroadcast) await p.SendGameAsync(SkillHit, hit);
             if (!targetCurrent()) return;
-            await _character.SetHpSpAsync(p, null, null); // publish the reserved/current HP; never undo a later hit
+            await _character.SetHpSpAsync(p, null, null, targetCurrent); // publish the reserved/current HP; never undo a later hit
             await TakenAsync.InvokeAsync(m, p, damage, ReactionCurrent);
             if (targetCurrent()) await FightingAsync(p);
             if (source.IsCurrent) await FightingAsync(m);

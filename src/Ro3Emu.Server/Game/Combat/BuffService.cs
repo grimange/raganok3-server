@@ -389,18 +389,18 @@ public sealed partial class BuffService : IGameTicker
             if (buff.Changes.Count > 0) _character.Refresh(p);
             return;
         }
-        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = role.Id, BuffGuids = { buff.Guid } });
+        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = role.Id, BuffGuids = { buff.Guid } }, current);
         if (current?.Invoke() == false) return;
         if (Visible(buff)) await ToPlayerAndViewersAsync(p, AoiAttrChange, new AOIAttrChange
         {
             EntityUuid = (ulong)role.Id, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
-        });
+        }, current);
         if (current?.Invoke() == false) return;
-        if (buff.StateOrdinal != 0) await RefreshControlAsync(p);
+        if (buff.StateOrdinal != 0) await RefreshControlAsync(p, current);
         if (current?.Invoke() == false) return;
         if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p);
         if (current?.Invoke() == false) return;
-        if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p);
+        if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p, current);
         foreach (var handler in Changed.Handlers)
         {
             if (current?.Invoke() == false) return;
@@ -573,9 +573,9 @@ public sealed partial class BuffService : IGameTicker
         || (p.Combat.ImmuneRecoveryUntilMs > _loop.NowMs
             && ordinal is ForbiddenState.Walk or ForbiddenState.CastSkill or ForbiddenState.NormalAttack or ForbiddenState.Damage);
 
-    private async Task RefreshControlAsync(GameSession p)
+    private async Task RefreshControlAsync(GameSession p, Func<bool>? current = null)
     {
-        if (p.Role == null) return;
+        if (p.Role == null || current?.Invoke() == false) return;
         ulong oldStatus = (ulong)p.StatusBits, oldForbidden = p.Combat.ForbiddenBits, oldStagger = p.Combat.StaggerBits;
         RecomputeControl(p);
         if ((ulong)p.StatusBits == oldStatus && p.Combat.ForbiddenBits == oldForbidden && p.Combat.StaggerBits == oldStagger) return;
@@ -585,8 +585,8 @@ public sealed partial class BuffService : IGameTicker
             StateInfo = new AoiObjStateInfo { Data = Mask((ulong)p.StatusBits) },
             ForbidInfo = new AoiObjForbidInfo { Data = Mask(p.Combat.ForbiddenBits) },
             StaggerInfo = new AoiObjStaggerInfo { StaggerMask = p.Combat.StaggerBits },
-        });
-        if (ControlChanged is { } changed) await changed(p);
+        }, current);
+        if (current?.Invoke() != false && ControlChanged is { } changed) await changed(p);
     }
 
     private void RecomputeControl(GameSession p)
@@ -728,14 +728,18 @@ public sealed partial class BuffService : IGameTicker
         else _loop.TrackLegacyDetached(name, work);
     }
 
-    private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body)
+    private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body, Func<bool>? current = null)
     {
+        if (current?.Invoke() == false) return;
         var viewers = _world.Viewers(p);
         bool own = !p.HoldsOwn(msgId);
         if (viewers.Count == 0) { if (own) await p.SendGameAsync(msgId, body); return; }
         var prepared = new PreparedMessage(msgId, body);
         if (own) await p.SendPreparedAsync(prepared);
         foreach (var viewer in viewers)
+        {
+            if (current?.Invoke() == false) break;
             if (viewer != p) await viewer.SendPreparedAsync(prepared);
+        }
     }
 }

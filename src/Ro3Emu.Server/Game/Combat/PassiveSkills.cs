@@ -326,7 +326,7 @@ public sealed class PassiveSkills : IGameTicker
 
     private async Task PublishWoodSpiritsBlessingAsync(GameSession s, long? hp, long withered, Func<bool>? valid)
     {
-        await _character.SetHpSpAsync(s, hp, null);
+        await _character.SetHpSpAsync(s, hp, null, valid);
         if (valid?.Invoke() != false && s.Role != null) await _buffs.AddAsync(s, WitheredBuff, (int)withered, s.Role.Id);
     }
 
