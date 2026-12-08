@@ -120,7 +120,9 @@ public sealed class GameGateServer(
         {
             // GameClient.Token = the msgpack MixedLoginToken from LoginService.verifySdk.
             var token = MessagePackSerializer.Deserialize<Dictionary<string, object?>>(request.Token.Memory, Micro.MicroServiceRouter.Untrusted);
-            account = accounts.ResolveEngineSign(token.GetValueOrDefault("Sign") as string);
+            var connection = session.Channel;
+            account = await accounts.ResolveEngineSignAsync(token.GetValueOrDefault("Sign") as string);
+            if (!ReferenceEquals(session.Channel, connection) || connection.PeerClosed) return;
         }
         Log.LogInformation("GameGate: {Remote} connectServer {Type} account={Account}", session.Channel.Remote, type, account ?? "?");
         if (account == null || (type == ConnectServerReq.Types.ReqType.SwitchToAccount && account != session.Account))
