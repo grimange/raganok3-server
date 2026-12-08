@@ -398,7 +398,7 @@ public sealed partial class BuffService : IGameTicker
         if (current?.Invoke() == false) return;
         if (buff.StateOrdinal != 0) await RefreshControlAsync(p, current);
         if (current?.Invoke() == false) return;
-        if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p);
+        if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p, current);
         if (current?.Invoke() == false) return;
         if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p, current);
         foreach (var handler in Changed.Handlers)
@@ -497,7 +497,7 @@ public sealed partial class BuffService : IGameTicker
         return true;
     }
 
-    public Task ClearOnDeathAsync(GameSession p) => ClearWhereAsync(p, "_iDeadClear");
+    public Task ClearOnDeathAsync(GameSession p, Func<bool>? current = null) => ClearWhereAsync(p, "_iDeadClear", current);
     public async Task ClearOnSceneAsync(GameSession p)
     {
         // A scene change must not turn a pending lethal-hit decision into free survival.
@@ -506,11 +506,14 @@ public sealed partial class BuffService : IGameTicker
         await RefreshControlAsync(p);
     }
 
-    private async Task ClearWhereAsync(GameSession p, string field)
+    private async Task ClearWhereAsync(GameSession p, string field, Func<bool>? current = null)
     {
         foreach (var b in p.Buffs.ToList())
+        {
+            if (current?.Invoke() == false) return;
             if (_data.Row("BuffConfig", b.ConfigId) is not { } row || GameData.Int(row, field) == 1)
-                await RemoveAsync(p, b);
+                await RemoveAsync(p, b, onRemoved: null, current);
+        }
     }
 
     /// <summary>Resend only a nonempty list: LC_Buff_Component.lua takes # of the decoded list without a nil guard.</summary>
@@ -560,12 +563,11 @@ public sealed partial class BuffService : IGameTicker
 
     /// <summary>Death, a scene change or a role switch ends a Lock skill's hold with the caster's skills; a loading scene
     /// is refreshed on arrival.</summary>
-    internal Task EndCastHoldAsync(GameSession p)
+    internal Task EndCastHoldAsync(GameSession p, Func<bool>? current = null)
     {
         if (p.Combat.CastWalkLockUntilMs == 0) return Task.CompletedTask;
-        if (!p.SceneLoading) return HoldWalkForCastAsync(p, 0);
         p.Combat.CastWalkLockUntilMs = 0;
-        return Task.CompletedTask;
+        return p.SceneLoading ? Task.CompletedTask : RefreshControlAsync(p, current);
     }
 
     public bool HasForbidden(GameSession p, int ordinal) => p.Combat.ForbiddenOrdinals.Contains(ordinal)
@@ -739,7 +741,7 @@ public sealed partial class BuffService : IGameTicker
         foreach (var viewer in viewers)
         {
             if (current?.Invoke() == false) break;
-            if (viewer != p) await viewer.SendPreparedAsync(prepared);
+            if (viewer != p && (current == null || _world.IsViewing(viewer, p))) await viewer.SendPreparedAsync(prepared);
         }
     }
 }

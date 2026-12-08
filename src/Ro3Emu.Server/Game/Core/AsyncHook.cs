@@ -246,10 +246,13 @@ public sealed class AsyncHook<T1>(string name = "", ILogger? logger = null, bool
     bool isolateCancellation = false)
     : OrderedHook<Func<T1, Task>>(name, logger, isolateErrors, metrics, isolateCancellation)
 {
-    public async Task InvokeAsync(T1 arg1)
+    public Task InvokeAsync(T1 arg1) => InvokeAsync(arg1, null);
+
+    internal async Task InvokeAsync(T1 arg1, Func<bool>? current)
     {
         foreach (var entry in Entries)
         {
+            if (current?.Invoke() == false) return;
             try { await entry.Handler(arg1); }
             catch (Exception ex) when (ShouldIsolate(ex)) { RecordFailure(ex, entry.Name); }
         }

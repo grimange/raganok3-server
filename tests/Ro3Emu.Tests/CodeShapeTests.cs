@@ -67,6 +67,26 @@ public sealed class CodeShapeTests
     }
 
     [Fact]
+    public void OrdinaryMonsterExecutorsAreOnlyReferencedWhenWiringTheirTargetHooks()
+    {
+        var hooks = new Dictionary<string, string>
+        {
+            ["MonsterAttackAsync"] = "Attack",
+            ["MonsterAttackPetAsync"] = "AttackPet",
+            ["MonsterAttackCompanionAsync"] = "AttackCompanion",
+        };
+        var executors = GameSourceNodes().OfType<IdentifierNameSyntax>()
+            .Where(n => hooks.ContainsKey(n.Identifier.ValueText)).ToArray();
+        Assert.Equal(hooks.Keys.Order(), executors.Select(e => e.Identifier.ValueText).Order());
+        foreach (var executor in executors)
+        {
+            var wiring = Assert.IsType<AssignmentExpressionSyntax>(executor.Parent);
+            Assert.Equal(executor, wiring.Right);
+            Assert.Equal(hooks[executor.Identifier.ValueText], Assert.IsType<MemberAccessExpressionSyntax>(wiring.Left).Name.Identifier.ValueText);
+        }
+    }
+
+    [Fact]
     public void OrdinaryMonsterSwingOwnsItsCadenceWrites()
     {
         // Boss cast holds, siege object attacks and the player's own attack loop have separate, existing timing rules.

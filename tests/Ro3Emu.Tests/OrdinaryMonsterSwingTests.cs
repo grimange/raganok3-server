@@ -322,6 +322,7 @@ public sealed class OrdinaryMonsterSwingTests
         await fight.WaitForImpactsAsync(monster);
         Assert.Equal(LastingHp * 30 / 100, recoveredHp);
         Assert.Equal(recoveredHp, await fight.ReadHpAsync());
+        Assert.False(await fight.HasHitAsync(monster));
     }
 
     [Fact]
@@ -382,6 +383,56 @@ public sealed class OrdinaryMonsterSwingTests
         finally { pause.Resume.TrySetResult(); }
         await fight.WaitForImpactsAsync(monster);
         Assert.Equal(!readdSource, await fight.HasHitAsync(monster, observer));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompanionHitRespectsViewerLeavingAoi(bool leaveAoi)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Companion);
+        await using var observer = await fight.JoinPlayerAsync();
+        var (monster, _) = await fight.EngageAsync(Victim.Companion);
+        var pause = await fight.PauseCompanionHitAsync(monster, observer);
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage, await fight.ReadHpAsync());
+            if (leaveAoi) await fight.MoveObserverOutOfAoiAsync(monster, observer);
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!leaveAoi, await fight.HasHitAsync(monster, observer));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LethalDeathPublicationRespectsVictimSceneGeneration(bool reenter)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player);
+        var (monster, _) = await fight.EngageAsync(Victim.Player);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await fight.PauseDeathClearingAsync(entered, resume);
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(0, await fight.ReadHpAsync());
+            if (reenter) await fight.ReenterSceneAsync();
+        }
+        finally { resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(0, await fight.ReadHpAsync());
+        var (deadStatus, reviveInfo) = await fight.ReadDeathPacketsAsync();
+        Assert.Equal(!reenter, deadStatus);
+        Assert.Equal(!reenter, reviveInfo);
     }
 
     [Theory]
@@ -716,6 +767,46 @@ public sealed class OrdinaryMonsterSwingTests
         });
 
         public Task ReenterSceneAsync() => server.OnLoopAsync(() => { player.SceneGeneration++; });
+
+        public Task MoveObserverOutOfAoiAsync(MonsterUnit monster, BotClient observer) => server.OnLoopAsync(async () =>
+        {
+            var viewer = server.Service<SessionRegistry>().All().Single(session => session.Account == observer.Account);
+            viewer.Position.X += 1000;
+            await World.MoveAsync(viewer, new WalkReq(), forceTeleport: true);
+            Assert.DoesNotContain(viewer, monster.Viewers);
+        });
+
+        public Task PauseDeathClearingAsync(TaskCompletionSource entered, TaskCompletionSource resume) => server.OnLoopAsync(() =>
+        {
+            const int unconfiguredBuff = 7799901;
+            var buff = new ActiveBuff(1, unconfiguredBuff, Loop.NowMs + 5000, 5000, [], player.Role?.Id ?? 0);
+            player.Buffs.Add(buff);
+            player.CurrentHp = 1;
+            server.Service<BuffService>().Changed.Subscribe(session =>
+            {
+                if (session != player || player.Buffs.Contains(buff)) return Task.CompletedTask;
+                entered.TrySetResult();
+                return resume.Task;
+            });
+        });
+
+        public async Task<(bool DeadStatus, bool ReviveInfo)> ReadDeathPacketsAsync()
+        {
+            var role = player.Role ?? throw new InvalidOperationException();
+            using var fence = bot.Inbox.Expect(e => e.IsGame(CharacterService.AoiAttrChange)
+                && AOIAttrChange.Parser.ParseFrom(e.Body).EntityUuid == (ulong)role.Id);
+            await server.OnLoopAsync(() => server.Service<CharacterService>().SetHpSpAsync(player, null, null));
+            await fence.WaitAsync(TestServer.DefaultWait);
+            var packets = bot.Inbox.Snapshot();
+            // WorldCoreService also publishes 31024 on its own tick as soon as HP commits. The death
+            // settlement sends the 31049 base update and revive offer after it finishes clearing buffs.
+            bool deadStatus = packets.Where(e => e.IsGame(CombatService.EntityBaseChange))
+                .Select(e => EntityBase.Parser.ParseFrom(e.Body))
+                .Any(p => p.Uuid == (ulong)role.Id && p.NotifyType == EntityBase.Types.NotifyType.Base && p.State == EntityState.Dead);
+            bool reviveInfo = packets.Any(e => e.IsGame(CombatService.ReviveInfo)
+                && SyncClientPlayerReviveInfoNtf.Parser.ParseFrom(e.Body).BDead);
+            return (deadStatus, reviveInfo);
+        }
 
         public Task<PausedFrame> PausePlayerHpPublicationAsync() => server.OnLoopAsync(() =>
             Task.FromResult(PauseOnFrame(CharacterService.OnePropertyChange)));

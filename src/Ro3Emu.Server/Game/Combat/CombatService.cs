@@ -208,6 +208,7 @@ public sealed partial class CombatService : IGameTicker
     internal static bool SkillAreaContains(JsonElement row, Vec3 origin, Vec3 requested, float face, Vec3 point) =>
         PetCombatService.SkillAreaContains(row, origin, requested, face, point);
     internal static bool RaisesDamage(long attribute, int element) => PetCombatService.RaisesDamage(attribute, element);
+
     internal void ClearEventAttack(GameSession s) => _eventAttacks.Remove(s);
 
     // ---- effect, boss, buff-rule, and stealth facades (owned by CombatEffectsService) ----
@@ -252,7 +253,7 @@ public sealed partial class CombatService : IGameTicker
     internal (int Id, int Ms) MovementEffect(long scriptShow) => Effects.MovementEffect(scriptShow);
     internal static (int Id, int Ms, string Curve) FindMovementEffect(GameData data, long show) => CombatEffectsService.FindMovementEffect(data, show);
     internal Vec3 WalkableEnd(long sceneId, Vec3 start, float dx, float dz) => Effects.WalkableEnd(sceneId, start, dx, dz);
-    public Task ClearSkillsAsync(GameSession s) => Effects.ClearSkillsAsync(s);
+    public Task ClearSkillsAsync(GameSession s) => Casting.ClearSkillsAsync(s);
     internal Task<bool> GroundProtectsAsync(GameSession target, JsonElement? skill) => Effects.GroundProtectsAsync(target, skill);
     internal static bool InBossArea(BossSkill skill, Vec3 origin, Vec3 center, float face, float x, float z) =>
         CombatEffectsService.InBossArea(skill, origin, center, face, x, z);
@@ -717,13 +718,13 @@ public sealed partial class CombatService : IGameTicker
             };
             bool targetInBroadcast = source.IsCurrent && m.Viewers.Contains(p);
             if (source.IsCurrent) await _world.ToUnitViewersAsync(m, SkillHit, hit, ReactionCurrent);
-            if (targetCurrent() && !targetInBroadcast) await p.SendGameAsync(SkillHit, hit);
+            if (ReactionCurrent() && !targetInBroadcast) await p.SendGameAsync(SkillHit, hit);
             if (!targetCurrent()) return;
             await _character.SetHpSpAsync(p, null, null, targetCurrent); // publish the reserved/current HP; never undo a later hit
             await TakenAsync.InvokeAsync(m, p, damage, ReactionCurrent);
-            if (targetCurrent()) await FightingAsync(p);
-            if (source.IsCurrent) await FightingAsync(m);
-            if (hp == 0 && targetCurrent()) await PlayerDiesAsync(p);
+            if (targetCurrent()) await FightingAsync(p, targetCurrent);
+            if (source.IsCurrent) await FightingAsync(m, () => source.IsCurrent);
+            if (hp == 0) await PlayerDiesAsync(p, targetCurrent);
         }
         finally { if (hp == 0) ReleaseDeathPublication(p); }
     }
@@ -924,21 +925,21 @@ public sealed partial class CombatService : IGameTicker
 
     // ---- stance, death, revive, regen ----
 
-    internal async Task FightingAsync(GameSession p)
+    internal async Task FightingAsync(GameSession p, Func<bool>? current = null)
     {
         p.Combat.LastCombatMs = Now;
         if ((p.StatusBits & FightBit) != 0) return;
         p.StatusBits |= FightBit;
-        await ToPlayerAndViewersAsync(p, AoiAttrChange, Status(p.Role!.Id, p.StatusBits));
+        await ToPlayerAndViewersAsync(p, AoiAttrChange, Status(p.Role!.Id, p.StatusBits), current);
     }
 
-    internal async Task FightingAsync(MonsterUnit m)
+    internal async Task FightingAsync(MonsterUnit m, Func<bool>? current = null)
     {
         m.LastCombatMs = Now;
         if ((m.StatusBits & FightBit) != 0) return;
         m.StatusBits |= FightBit;
         _fightingMonsters.Add(m);
-        await _world.ToUnitViewersAsync(m, AoiAttrChange, Status(m.Uid, m.StatusBits));
+        await _world.ToUnitViewersAsync(m, AoiAttrChange, Status(m.Uid, m.StatusBits), current);
     }
 
     /// <summary>31048 state_info: the whole status word in values[0] (one element, even 0).</summary>
@@ -964,22 +965,27 @@ public sealed partial class CombatService : IGameTicker
     }
 
     /// <summary>the Dead state to the player and its viewers, the auto-revive countdown.</summary>
-    internal async Task PlayerDiesAsync(GameSession p)
+    internal Task PlayerDiesAsync(GameSession p) => PlayerDiesAsync(p, null);
+
+    private async Task PlayerDiesAsync(GameSession p, Func<bool>? current)
     {
+        if (current?.Invoke() == false) return;
         bool ownsPublication = ReserveDeathPublication(p);
         try
         {
-            _eventAttacks.Remove(p);
-            await ClearSkillsAsync(p);
-            await _buffs.ClearOnDeathAsync(p);
+            await Casting.ClearSkillsAsync(p, current);
+            if (current?.Invoke() == false) return;
+            await _buffs.ClearOnDeathAsync(p, current);
+            if (current?.Invoke() == false) return;
             _log.LogInformation("{Name} died", p.Role?.Name);
-            await PublishLifeStateAsync(p);
-            if (!ReviveInfoOwners.Handlers.Any(owns => owns(p)))
+            await PublishLifeStateAsync(p, current);
+            if (current?.Invoke() == false) return;
+            if (!ReviveInfoOwners.Handlers.Any(owns => owns(p)) && current?.Invoke() != false)
                 await p.SendGameAsync(ReviveInfo, new SyncClientPlayerReviveInfoNtf
                 {
                     BDead = true, ReviveTime = _loop.NowSec + 30, SceneEntry = p.SceneEntry,
                 });
-            await PlayerDied.InvokeAsync(p);
+            await PlayerDied.InvokeAsync(p, current);
         }
         finally { if (ownsPublication) ReleaseDeathPublication(p); }
     }
@@ -1029,11 +1035,12 @@ public sealed partial class CombatService : IGameTicker
     /// 42051 with the unit's head info, which only 31024 sets (LC_HeadInfoManager.SetUnitLifeStatusInfo); a party card
     /// update between the two would otherwise put the member back to Alive (or Dead after a revive) on the party frame.
     /// </summary>
-    private async Task PublishLifeStateAsync(GameSession p)
+    private async Task PublishLifeStateAsync(GameSession p, Func<bool>? current = null)
     {
         await ToPlayerAndViewersAsync(p, WorldCoreService.LifeStatus, new PlayerLifeStatusNotify
-        { EntityId = p.Role!.Id, PlayerLifeStatus = p.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive });
-        await ToPlayerAndViewersAsync(p, EntityBaseChange, LifeState(p));
+        { EntityId = p.Role!.Id, PlayerLifeStatus = p.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive }, current);
+        if (current?.Invoke() == false) return;
+        await ToPlayerAndViewersAsync(p, EntityBaseChange, LifeState(p), current);
     }
 
     private static EntityBase LifeState(GameSession p) => new()
@@ -1274,13 +1281,18 @@ public sealed partial class CombatService : IGameTicker
             && s.Social.Emote is { State: ObjectState.EObjectStateSmemojiPlay, EmojiId: EmojiService.Meditate }
             ? _options.MeditationRecoveryPercent : 100;
 
-    internal async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, IMessage body)
+    internal async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, IMessage body, Func<bool>? current = null)
     {
+        if (current?.Invoke() == false) return;
         var viewers = _world.Viewers(p);
         bool own = !p.HoldsOwn(msgId);
         if (viewers.Count == 0) { if (own) await p.SendGameAsync(msgId, body); return; }
         var prepared = new PreparedMessage(msgId, body);
         if (own) await p.SendPreparedAsync(prepared);
-        foreach (var viewer in viewers) await viewer.SendPreparedAsync(prepared);
+        foreach (var viewer in viewers)
+        {
+            if (current?.Invoke() == false) return;
+            if (current == null || _world.IsViewing(viewer, p)) await viewer.SendPreparedAsync(prepared);
+        }
     }
 }

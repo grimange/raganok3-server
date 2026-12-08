@@ -339,6 +339,7 @@ public sealed partial class CharacterStatsService(CharacterService character, Ga
         foreach (var viewer in viewers)
         {
             if (current?.Invoke() == false || !session.Owners!.AllowsPresentation(session)) break;
+            if (current != null && !world.IsViewing(viewer, session)) continue;
             try { await viewer.SendPreparedAsync(prepared); }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
         }

@@ -237,9 +237,11 @@ victim after a threat change. The executors keep their existing impact checks an
 HP after asynchronous work. Ordinary player and tower-pet hits commit HP and finite shield changes before
 publishing those changes. Automatic lethal protection commits recovery with the spent charge. Timed protection
 commits the offer, cooldown and held HP together. Victim publication and death settlement then follow the
-victim's captured lifetime. Player HP and staged buff updates recheck that lifetime between the owner and viewer sends.
-Ordinary attack timelines and hit broadcasts recheck both actors between viewers. The player's hit-reaction sequence
-and ordered taken-hook dispatch recheck both lifetimes between reactions. [World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
+victim's captured lifetime. Death settlement carries the check through skill and buff cleanup, life status,
+revive information and ordered death hooks. Player HP and staged buff updates recheck victim lifetime between
+owner and viewer sends. Ordinary timelines and hit broadcasts recheck both actors and skip viewers who have
+left their area of interest. The player's reactions and ordered taken hooks recheck both lifetimes between
+handlers. [World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
 [Player executor](../../src/Ro3Emu.Server/Game/Combat/CombatService.cs) ·
 [Tower-pet executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.TowerPets.cs) ·
 [Companion executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.Companions.cs)

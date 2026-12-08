@@ -239,6 +239,8 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         foreach (var player in viewers)
         {
             if (valid?.Invoke() == false) return;
+            // The previous send can yield to an AOI refresh. Use the snapshot for iteration only.
+            if (valid != null && (player.SceneLoading || player.WorldScene != unit.WorldScene || !unit.Viewers.Contains(player))) continue;
             await Safe(player, () => player.SendPreparedAsync(prepared));
         }
     }
@@ -742,6 +744,11 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
     public List<GameSession> Viewers(GameSession session)
     {
         lock (_sync) return [.. session.Observers];
+    }
+
+    internal bool IsViewing(GameSession viewer, GameSession subject)
+    {
+        lock (_sync) return !viewer.SceneLoading && viewer.WorldScene == subject.WorldScene && subject.Observers.Contains(viewer);
     }
 
     /// <summary>Is any player with a client on the runtime map (without copying the list, for the map tick). Sessions without
