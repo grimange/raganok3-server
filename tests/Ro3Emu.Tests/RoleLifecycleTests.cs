@@ -174,7 +174,13 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
     public async Task RegenerationQueuedAtTheCharacterGateStopsWhenTheAttachmentQuiesces()
     {
         var combat = _app.Services.GetRequiredService<CombatService>();
-        await _loop.InvokeAsync(() => { _loop.Remove(combat); return Task.CompletedTask; });
+        var character = _app.Services.GetRequiredService<CharacterService>();
+        await _loop.InvokeAsync(() =>
+        {
+            _loop.Remove(combat);
+            character.ExtraAttributes.Subscribe(_ => [(AttributeId.MaxHp, 100d)]);
+            return Task.CompletedTask;
+        });
         await using var bot = Bot();
         await bot.LoginAsync("regenhandoff", "pw");
         await bot.EnterGateAsync();
@@ -187,7 +193,7 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
             var session = _sessions.All().Single(s => s.Role?.Id == id);
             var owner = Assert.IsType<RoleOwner>(session.Owner);
             var lease = Assert.IsType<AttachmentLease>(session.Attachment);
-            session.CurrentHp = 0;
+            session.CurrentHp = 1;
             session.NoRegenUntilMs = 0;
             await session.StateLock.WaitAsync();
             Task regeneration;
@@ -203,7 +209,7 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
             try
             {
                 await regeneration;
-                Assert.Equal(0L, session.CurrentHp);
+                Assert.Equal(1L, session.CurrentHp);
             }
             finally
             {
@@ -211,7 +217,7 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
                 lease.Cancelled = false;
             }
             await combat.RegenAsync(session);
-            Assert.True(session.CurrentHp > 0);
+            Assert.True(session.CurrentHp > 1);
         });
     }
 
