@@ -379,7 +379,13 @@ public sealed partial class AccountStore : IDisposable
         owners.Reservations.Quarantine(operationId ?? plan.OperationId!, keys);
         _log?.LogError("Owner operation {Operation} quarantined its participants for recovery", operationId ?? plan.OperationId);
     }
-    internal Task<T> ReadAsync<T>(DbReadPlan plan) => Readers.ExecuteAsync<T>(plan);
+    // Retains plan-label observation for cache tests when a reader moves off the legacy waiting path.
+    internal Action<string>? ReadAsyncObserved { get; set; }
+    internal Task<T> ReadAsync<T>(DbReadPlan plan)
+    {
+        ReadAsyncObserved?.Invoke(plan.Label);
+        return Readers.ExecuteAsync<T>(plan);
+    }
     /// <summary>Dedicated read pool for web panel queries so admin/analytics reads cannot starve gameplay reads.</summary>
     internal Task<T> ReadPanelAsync<T>(DbReadPlan plan) => PanelReaders.ExecuteAsync<T>(plan);
     /// <summary>Test/diagnostic observer of synchronous writes (plan label, on loop).</summary>

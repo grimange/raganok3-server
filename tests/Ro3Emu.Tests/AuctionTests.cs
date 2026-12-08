@@ -262,7 +262,12 @@ public sealed partial class AuctionTests : AuctionTestsHost
         var row = Seed(AuctionType.Dungeon, alice);
         var accounts = Service<AccountStore>();
         int reads = 0;
-        accounts.ReadSyncObserved = (label, _) => { if (label == "auction/read-OfType") Interlocked.Increment(ref reads); };
+        void CountRead(string label)
+        {
+            if (label == "auction/read-OfType") Interlocked.Increment(ref reads);
+        }
+        accounts.ReadAsyncObserved = CountRead;
+        accounts.ReadSyncObserved = (label, _) => CountRead(label);
         try
         {
             async Task<QuerySelfAuctionRes> Own()
@@ -286,7 +291,11 @@ public sealed partial class AuctionTests : AuctionTestsHost
             var added = Seed(AuctionType.Dungeon, alice);
             Assert.Contains((await Own()).SelfAuctions, item => item.AuctionId == added.Id);
         }
-        finally { accounts.ReadSyncObserved = null; }
+        finally
+        {
+            accounts.ReadSyncObserved = null;
+            accounts.ReadAsyncObserved = null;
+        }
     }
 
     [Fact]
