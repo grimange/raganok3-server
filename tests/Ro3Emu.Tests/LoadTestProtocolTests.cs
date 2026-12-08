@@ -39,7 +39,7 @@ public sealed class LoadTestProtocolTests
         using var hit = cast.Hit;
 
         void Send(uint id, IMessage body) => inbox.Add(new BotEvent(BotEventKind.Game)
-            { MsgId = id, Body = body.ToByteArray() });
+        { MsgId = id, Body = body.ToByteArray() });
         void Hit(long session, long source, long target) => Send(CombatService.SkillHit,
             new SkillHitInfo { SrcID = source, SkillId = 1000001, SessionId = session, Dsts = { new DamageInfo { DstID = target } } });
 

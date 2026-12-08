@@ -59,8 +59,12 @@ public sealed partial class SiegeTests
         await Cast(attack, TerritoryWarsService.DefendTheGlory);
         Assert.Equal(0, (await Next(attack, CombatService.UseSkill, CastSkillRsp.Parser)).Result);
         await Next(ally, 30112, SyncClientPlayerReviveInfoNtf.Parser, n => !n.BDead);
-        Assert.False(Session(ally).Dead);
-        long maxHp = Service<CharacterService>().Stats(Session(ally))[101];
+        long maxHp = await Service<GameLoop>().InvokeAsync(() =>
+        {
+            var revived = Session(ally);
+            Assert.False(revived.Dead);
+            return Task.FromResult(Service<CharacterService>().Stats(revived)[101]);
+        });
         // The HP the revive set, as it published it (CombatService.PublishReviveAsync: 31048, then 30112), the first HP
         // the fallen ally is sent: the 5 s regeneration may already have added to Session.CurrentHp by the time a loaded
         // test reads it.
