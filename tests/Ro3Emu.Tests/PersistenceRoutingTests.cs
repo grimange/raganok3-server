@@ -388,6 +388,37 @@ public sealed class PersistenceRoutingTests : IDisposable
     }
 
     [Fact]
+    public async Task RewardRealmIdentitySurvivesRestartWithoutALoopRead()
+    {
+        using var metrics = new ServerMetrics(observeRuntime: false);
+        using var loop = new GameLoop(NullLogger<GameLoop>.Instance, metrics);
+        var options = Options.Create(new ServerOptions { DataDir = Path.Combine(_dir, "reward-realm") });
+        string expected;
+        using (var original = new AccountStore(options))
+        using (var db = original.Open())
+        using (var query = db.CreateCommand())
+        {
+            query.CommandText = "SELECT realm_id FROM economy_meta WHERE singleton=1";
+            expected = Assert.IsType<string>(query.ExecuteScalar());
+        }
+        using var restarted = new AccountStore(options, metrics, loop);
+        var roles = new RoleStore(restarted);
+        using var separate = new AccountStore(Options.Create(new ServerOptions { DataDir = Path.Combine(_dir, "other-realm") }));
+        Assert.NotEqual(expected, new RoleStore(separate).RewardRealmId);
+
+        await loop.StartAsync(default);
+        try
+        {
+            int loopReads = 0;
+            restarted.ReadSyncObserved = (_, onLoop) => { if (onLoop) loopReads++; };
+            string actual = await loop.InvokeAsync(() => Task.FromResult(roles.RewardRealmId));
+            Assert.Equal(expected, actual);
+            Assert.Equal(0, loopReads);
+        }
+        finally { await loop.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task LegacySyncCountsActualLoopBlockedWait()
     {
         using var metrics = new ServerMetrics(observeRuntime: false);

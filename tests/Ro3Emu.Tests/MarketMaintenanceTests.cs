@@ -268,6 +268,11 @@ public sealed class MarketMaintenanceTests : IAsyncLifetime
         var (bot, incidental) = await Login("MaintStale"); await using var client = bot;
         long seller = Roles.Create("stale-seller", 1, "StaleSeller", 1, 1000, 1)!.Id;
         await SeedAsync(0, seller);
+        int loopReads = 0;
+        Accounts.ReadSyncObserved = (label, onLoop) =>
+        {
+            if (onLoop && label == "trade/read-due") Interlocked.Increment(ref loopReads);
+        };
         await Loop.InvokeAsync(async () =>
         {
             _clock.Advance(TimeSpan.FromSeconds(10));
@@ -280,6 +285,7 @@ public sealed class MarketMaintenanceTests : IAsyncLifetime
         Assert.Equal(1067, Assert.Single(Mailbox(Roles, seller).Letters).TemplateId);
         await Loop.InvokeAsync(() => Trade.TickAsync(incidental));
         Assert.Single(Mailbox(Roles, seller).Letters);
+        Assert.Equal(0, Volatile.Read(ref loopReads));
     }
 
     private sealed class MutableClock : TimeProvider

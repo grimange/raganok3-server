@@ -165,15 +165,15 @@ public sealed partial class TradeService
         var expiredCount = new Dictionary<long, int>();
         var successfulPreorders = new HashSet<long>();
         var failedPreorders = new HashSet<long>();
-        int code = await market.RunMaintenanceAsync(tx =>
+        int code = await market.RunTradeMaintenanceAsync(() => NowMs, (tx, now, snapshot) =>
         {
             due = long.MaxValue;
             wrote = false;
             expiredCount.Clear();
             successfulPreorders.Clear();
             failedPreorders.Clear();
-            long now = NowMs;
-            var (matured, expired, nextDue) = tx.QueryDueListings(now);
+            var matured = MarketTransaction.DeserializeListings(snapshot.Matured);
+            var expired = MarketTransaction.DeserializeListings(snapshot.Expired);
             IReadOnlyList<PreorderRow> allOrders = matured.Count > 0 || expired.Count > 0
                 ? tx.All<PreorderRow>(Orders) : [];
             var removedSkus = new HashSet<string>(StringComparer.Ordinal);
@@ -238,7 +238,7 @@ public sealed partial class TradeService
                 tx.Delete(Listings, listing.Sku);
             }
             wrote = matured.Count > 0 || expiredCount.Count > 0;
-            due = nextDue;
+            due = snapshot.NextDueMs;
             return 0;
         }, _ => NotifyTradeAsync(expiredCount, successfulPreorders, failedPreorders));
         if (code != 0) return;

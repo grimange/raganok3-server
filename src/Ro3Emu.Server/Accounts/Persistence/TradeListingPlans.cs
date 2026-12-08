@@ -9,7 +9,7 @@ internal sealed record TradeListingPage(List<string> Rows, int TotalCount);
 internal sealed record TradeListingSummary(int Entry, int SpecialType, long Quantity, int MinPrice, int MaxPrice);
 
 internal sealed record TradeListingDueSnapshot(List<(string Sku, string Data)> Matured,
-    List<(string Sku, string Data)> Expired, long NextDueMs);
+    List<(string Sku, string Data)> Expired, long NextDueMs, OwnerRevisionValue KindRevision);
 
 internal static class TradeListingSql
 {
@@ -308,7 +308,9 @@ internal sealed class TradeListingDueReadPlan(long nowMs, int limit = 256) : DbR
             if (nextExp.ExecuteScalar() is long e && e > 0) nextDue = Math.Min(nextDue, e);
         }
         if (matured.Count == limit || expired.Count == limit) nextDue = nowMs;
-        return new TradeListingDueSnapshot(matured, expired, nextDue);
+        var revision = (OwnerRevisionValue)new OwnerRevisionReadPlan(RevisionStore.Entity("market_kind", "trade_listing"))
+            .Execute(db, tx);
+        return new TradeListingDueSnapshot(matured, expired, nextDue, revision);
     }
 }
 

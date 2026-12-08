@@ -104,6 +104,11 @@ public sealed partial class AuctionContentTests
         await Gm(alice, "!worldauction open");
         var lots = Lots(AuctionType.World).OrderBy(r => r.Id).ToArray();
         Assert.True(lots.Length >= 2);
+        int loopReads = 0;
+        Service<AccountStore>().ReadSyncObserved = (label, onLoop) =>
+        {
+            if (onLoop && label == "auction/read-OfType") Interlocked.Increment(ref loopReads);
+        };
         Assert.Empty((await Self(bob, AuctionType.World)).SelfAuctions);
         Assert.Equal(0, (await Bid(bob, lots[0].Id, lots[0].Price + Math.Max(1, lots[0].Raise), BiddingType.Manual)).Result);
         Assert.Equal(lots[0].Id, Assert.Single((await Self(bob, AuctionType.World)).SelfAuctions).AuctionId);
@@ -111,6 +116,7 @@ public sealed partial class AuctionContentTests
         Assert.Equal(0, (await Bid(alice, lots[1].Id, lots[1].Price + Math.Max(1, lots[1].Raise), BiddingType.Manual)).Result);
         Assert.Equal(lots[1].Id, Assert.Single((await Self(alice, AuctionType.World)).SelfAuctions).AuctionId);
         Assert.Equal(lots[0].Id, Assert.Single((await Self(bob, AuctionType.World)).SelfAuctions).AuctionId);
+        Assert.Equal(0, Volatile.Read(ref loopReads));
     }
 
     [ClientDataFact]

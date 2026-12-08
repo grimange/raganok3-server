@@ -404,18 +404,17 @@ public sealed partial class AuctionService(AuctionStore store, RoleStore roles, 
     {
         long requestRole = s.Role?.Id ?? 0;
         var requestLease = s.Attachment;
-        QuerySelfAuctionRes res;
-        using (var scope = await EnterSessionAuctionAsync(s, "auction/self-read", role =>
+        var res = new QuerySelfAuctionRes { AuctionType = req.AuctionType };
+        AuctionStore.Item[] rows = [];
+        using (var scope = await EnterSessionAuctionAsync(s, "auction/self-read", async role =>
         {
+            var candidates = await store.SelfCandidatesAsync(req.AuctionType, role);
             long? guildId = req.AuctionType == AuctionType.Guild ? guilds.GuildIdOf(role) : null;
-            return ReadKeys(role, store.SelfCandidates(req.AuctionType, role).Where(r => SelfListed(r, role) && Visible(s, r, guildId)));
+            rows = [.. candidates.Where(r => SelfListed(r, role) && Visible(s, r, guildId))];
+            return ReadKeys(role, rows);
         }))
         {
-            long roleId = s.Role!.Id;
-            long? guildId = req.AuctionType == AuctionType.Guild ? guilds.GuildIdOf(roleId) : null;
-            res = new QuerySelfAuctionRes { AuctionType = req.AuctionType };
-            res.SelfAuctions.Add(store.SelfCandidates(req.AuctionType, roleId).Where(r => SelfListed(r, roleId) && Visible(s, r, guildId))
-                .OrderByDescending(r => r.LastBid).Select(r => View(s, r)));
+            res.SelfAuctions.Add(rows.OrderByDescending(r => r.LastBid).Select(r => View(s, r)));
         }
         // The recovered no_decode_default_array client Lua iterates nil for a truly empty repeated field.
         // No valid server-side encoding can force a zero-length repeated field to be present; never mint a dummy row.

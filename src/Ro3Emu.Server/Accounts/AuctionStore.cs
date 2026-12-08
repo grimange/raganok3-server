@@ -90,19 +90,27 @@ public sealed class AuctionStore(AccountStore accounts)
 
     /// <summary>Every lot of one auction type, settled ones included. Shared instances for reading only: never mutate or
     /// save them (read the lot again with <see cref="Get"/> for that).</summary>
-    public IReadOnlyList<Item> ItemsOfType(AuctionType type)
+    public async Task<IReadOnlyList<Item>> ItemsOfTypeAsync(AuctionType type)
     {
-        long generation = _accounts.Caches.Current(WrittenCache.Auction);
-        lock (_cacheLock)
+        while (true)
         {
-            // A write drops every type's list (and the self index built on it), not only the type asked again.
-            if (_ofTypeGeneration != generation) { _ofType.Clear(); _ofTypeGeneration = generation; }
-            if (_ofType.TryGetValue(type, out var hit) && hit.Generation == generation) return hit.Items;
+            long generation;
+            lock (_cacheLock)
+            {
+                generation = _accounts.Caches.Current(WrittenCache.Auction);
+                // A write invalidates every type and the self index built on its list.
+                if (_ofTypeGeneration != generation) { _ofType.Clear(); _ofTypeGeneration = generation; }
+                if (_ofType.TryGetValue(type, out var hit) && hit.Generation == generation) return hit.Items;
+            }
+            var items = await _accounts.ReadAsync<List<Item>>(new AuctionReadPlan(AuctionReadKind.OfType, (long)type));
+            lock (_cacheLock)
+            {
+                // A suspended read may have raced a write. Restage before using the rows for admission.
+                if (_accounts.Caches.Current(WrittenCache.Auction) != generation) continue;
+                if (Enum.IsDefined(type)) _ofType[type] = (generation, items);
+                return items;
+            }
         }
-        var items = _accounts.ReadSync<List<Item>>(new AuctionReadPlan(AuctionReadKind.OfType, (long)type));
-        lock (_cacheLock)
-            if (Enum.IsDefined(type) && _accounts.Caches.Current(WrittenCache.Auction) == generation) _ofType[type] = (generation, items);
-        return items;
     }
 
     // Each client asks for its own lots about once a second, and SweepAsync checks open lots, prebuys and pending runs
@@ -114,15 +122,16 @@ public sealed class AuctionStore(AccountStore accounts)
     private long _ofTypeGeneration = -1;
 
     /// <summary>
-    /// The lots of one type a role's self list (QuerySelfAuction) can show, in <see cref="ItemsOfType"/> order: for the
+    /// The lots of one type a role's self list (QuerySelfAuction) can show, in <see cref="ItemsOfTypeAsync"/> order: for the
     /// dungeon type every lot not settled, for the others the lots the role owns or joined. Each client asks about once
     /// a second and the request filtered every lot of the type, settled ones included, three times; at 1000 players
     /// that was two thirds of all messages. The index belongs to the list it was built from, which a write replaces.
     /// </summary>
-    public IReadOnlyList<Item> SelfCandidates(AuctionType type, long role)
+    public async ValueTask<IReadOnlyList<Item>> SelfCandidatesAsync(AuctionType type, long role)
     {
         if (!Enum.IsDefined(type) || role <= 0) return []; // a client may send any number as the type
-        var index = _selfIndex.GetValue(ItemsOfType(type), items => new SelfIndex(type, items));
+        var candidates = await ItemsOfTypeAsync(type);
+        var index = _selfIndex.GetValue(candidates, items => new SelfIndex(type, items));
         return type == AuctionType.Dungeon ? index.Unsettled : index.ByRole.GetValueOrDefault(role) ?? [];
     }
 
