@@ -10,7 +10,7 @@ namespace Ro3Emu.Server.Game.Persistence;
 /// - **Ordering:** a CAS chain on the part's revision, taken from the owner's committed vector. A capture that was
 ///   overtaken by any other write of the part (a barrier) is refused by the writer and dropped, so an older value
 ///   can never overwrite a newer one; the chain is then refreshed and the current value written again.
-/// - **Barriers:** saves that must be durable now (leave world, coupled state) stay synchronous and call
+/// - **Barriers:** saves that must be durable now (leave world, coupled state) wait for commit and call
 ///   <see cref="Persisted"/>.
 /// </summary>
 public abstract class LazyRolePart(GameLoop loop, Accounts.RoleStore roles, ILogger log) : IGameTicker

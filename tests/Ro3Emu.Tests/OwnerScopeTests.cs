@@ -154,7 +154,7 @@ public sealed class OwnerScopeTests : IAsyncLifetime
         bool ran = false, discarded = false;
         var selection = _loop.InvokeAsync(() => _owners.RunAsync("selection", [ReservationKey.Realm], async () =>
         {
-            _owners.BindLegacySelection(session);
+            _owners.BindSelection(session, _owners.PrepareSelection(await _roles.ReadRevisionVectorAsync(role.Id)));
             _owners.DeferredForTest = origin => { if (origin == "timer/old attachment") blocked.TrySetResult(); };
             _loop.PostOwned(session, () => { ran = true; return Task.CompletedTask; }, "old attachment", () => discarded = true);
             entered.SetResult(); await release.Task;
@@ -163,7 +163,7 @@ public sealed class OwnerScopeTests : IAsyncLifetime
             session.Owner!.Attachment = null;
             session.Owner.State = RoleOwnerState.Detached;
             session.Attachment = null;
-            _owners.BindLegacySelection(session);
+            _owners.BindSelection(session, _owners.PrepareSelection(await _roles.ReadRevisionVectorAsync(role.Id)));
             _loop.Post(() => { completed.TrySetResult(); return Task.CompletedTask; });
         }));
         await entered.Task;
@@ -181,11 +181,10 @@ public sealed class OwnerScopeTests : IAsyncLifetime
     {
         var role = _roles.Create("owner", 1, "DeferredTick", 1, 1000, 1)!;
         var session = new GameSession(null!, null!) { Account = "owner", Role = role, Owners = _owners };
-        await _loop.InvokeAsync(() => _owners.RunAsync("bind", [ReservationKey.Realm], () =>
+        await _loop.InvokeAsync(() => _owners.RunAsync("bind", [ReservationKey.Realm], async () =>
         {
-            _owners.BindLegacySelection(session);
+            _owners.BindSelection(session, _owners.PrepareSelection(await _roles.ReadRevisionVectorAsync(role.Id)));
             session.Owner!.State = RoleOwnerState.Attached;
-            return Task.CompletedTask;
         }));
         var held = Signal(); var release = Signal(); var deferred = Signal(); var discarded = Signal();
         int discardedCount = 0;

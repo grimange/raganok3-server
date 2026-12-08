@@ -171,6 +171,57 @@ public sealed class RoleLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RegenerationQueuedAtTheCharacterGateStopsWhenTheAttachmentQuiesces()
+    {
+        var combat = _app.Services.GetRequiredService<CombatService>();
+        var character = _app.Services.GetRequiredService<CharacterService>();
+        await _loop.InvokeAsync(() =>
+        {
+            _loop.Remove(combat);
+            character.ExtraAttributes.Subscribe(_ => [(AttributeId.MaxHp, 100d)]);
+            return Task.CompletedTask;
+        });
+        await using var bot = Bot();
+        await bot.LoginAsync("regenhandoff", "pw");
+        await bot.EnterGateAsync();
+        long id = (await bot.CreateRoleAsync("RegenHandoff")).RoleBaseInfo.Id;
+        await bot.EnterWorldAsync(id);
+        await _loop.InvokeAsync(() => _owners.RunAsync("test regen loaded fence", [ReservationKey.Realm], () => Task.CompletedTask));
+
+        await _loop.InvokeAsync(async () =>
+        {
+            var session = _sessions.All().Single(s => s.Role?.Id == id);
+            var owner = Assert.IsType<RoleOwner>(session.Owner);
+            var lease = Assert.IsType<AttachmentLease>(session.Attachment);
+            session.CurrentHp = 1;
+            session.NoRegenUntilMs = 0;
+            await session.StateLock.WaitAsync();
+            Task regeneration;
+            try
+            {
+                regeneration = combat.RegenAsync(session);
+                Assert.False(regeneration.IsCompleted);
+                _owners.BeginQuiescing(owner, lease);
+                lease.Cancelled = true;
+            }
+            finally { session.StateLock.Release(); }
+
+            try
+            {
+                await regeneration;
+                Assert.Equal(1L, session.CurrentHp);
+            }
+            finally
+            {
+                owner.State = RoleOwnerState.Attached;
+                lease.Cancelled = false;
+            }
+            await combat.RegenAsync(session);
+            Assert.True(session.CurrentHp > 1);
+        });
+    }
+
+    [Fact]
     public async Task AfkTimerWaitingOnOldGateSkipsQuiescedLeaseButDirectReconcileStillWorks()
     {
         var afk = _app.Services.GetRequiredService<WildAfkService>();

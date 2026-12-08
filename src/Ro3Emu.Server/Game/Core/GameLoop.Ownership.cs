@@ -48,7 +48,7 @@ public sealed partial class GameLoop
         ScheduleRuntime(delay, () => current() ? work() : Task.CompletedTask, origin);
     }
 
-    private static Func<bool> CurrentFor(GameSession session)
+    internal static Func<bool> CurrentFor(GameSession session)
     {
         var role = session.Role;
         var lease = session.Attachment;

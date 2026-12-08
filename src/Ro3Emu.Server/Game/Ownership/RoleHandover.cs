@@ -65,13 +65,13 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
     /// <summary>How long the revision fence waits for room in a full reader queue.</summary>
     internal TimeSpan FenceQueuePatience { get; set; } = TimeSpan.FromSeconds(60);
 
-    /// <summary>The fence's read stays in one step with what follows it; only a refused read waits and asks again.</summary>
+    /// <summary>The lifecycle reservation spans the read and detach. Refused reads wait and try again.</summary>
     private async Task<RoleRevisionVector> ReadFenceAsync(long role)
     {
         var patience = new QueueFullPatience(FenceQueuePatience);
         while (true)
         {
-            try { return roles.ReadRevisionVector(role); }
+            try { return await roles.ReadRevisionVectorAsync(role); }
             catch (Exception e) when (patience.MayRetry(e)) { }
             await patience.WaitAsync();
         }
@@ -89,36 +89,13 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
             }
             PhaseForTest?.Invoke("BeforeCleanup", session);
             if (BeforeCleanupForTest is { } beforeCleanup) await beforeCleanup(session);
-            using (var scope = await EnterCleanupAsync(session))
-            {
-                scope.Context.PermitCleanup(owner, lease);
-                scope.Context.Pin(owner);
-                if (AfterCleanupAdmissionForTest is { } admitted) await admitted(session);
-                if (_cleanup == null) throw new InvalidOperationException("Role handover cleanup is not configured.");
-                await _cleanup(session);
-            }
-            PhaseForTest?.Invoke("BeforeFence", session);
-            // A bot wrote nothing since its login: no durable fence to read (one read per bot at a stop adds up).
-            if (!session.IsBot)
-            {
-                var durable = await ReadFenceAsync(owner.RoleId);
-                if (durable.Deleted || durable.Epoch != owner.LifecycleEpoch ||
-                    owner.Revisions.Any(part => durable.Revision(part.Key) < part.Value))
-                    throw new InvalidOperationException($"Role {owner.RoleId} handover revision fence failed.");
-                owner.Revisions = durable.Parts;
-            }
-            if (!ReferenceEquals(owner.Attachment, lease))
-                throw new InvalidOperationException("Role attachment changed before its handover fence.");
-            owner.Attachment = null;
-            owner.State = RoleOwnerState.Detached;
-            owner.Detaching = null;
-            if (ReferenceEquals(session.Attachment, lease))
-            {
-                session.Attachment = null;
-                session.Owner = null;
-                session.Role = null;
-            }
-            PhaseForTest?.Invoke("Detached", session);
+            using var scope = await EnterCleanupAsync(session);
+            scope.Context.PermitCleanup(owner, lease);
+            scope.Context.Pin(owner);
+            if (AfterCleanupAdmissionForTest is { } admitted) await admitted(session);
+            if (_cleanup == null) throw new InvalidOperationException("Role handover cleanup is not configured.");
+            await _cleanup(session);
+            await CompleteDetachAsync(session, owner, lease);
         }
         catch (Exception e)
         {
@@ -126,5 +103,31 @@ public sealed class RoleHandover(GameLoop loop, OwnerRegistry owners, RoleStore 
             log.LogError(e, "Role {Role} handover failed; attachment retained for recovery", owner.RoleId);
             throw;
         }
+    }
+
+    private async Task CompleteDetachAsync(GameSession session, RoleOwner owner, AttachmentLease lease)
+    {
+        PhaseForTest?.Invoke("BeforeFence", session);
+        // A bot wrote nothing since its login: no durable fence to read (one read per bot at a stop adds up).
+        if (!session.IsBot)
+        {
+            var durable = await ReadFenceAsync(owner.RoleId);
+            if (durable.Deleted || durable.Epoch != owner.LifecycleEpoch ||
+                owner.Revisions.Any(part => durable.Revision(part.Key) < part.Value))
+                throw new InvalidOperationException($"Role {owner.RoleId} handover revision fence failed.");
+            owner.Revisions = durable.Parts;
+        }
+        if (!ReferenceEquals(owner.Attachment, lease))
+            throw new InvalidOperationException("Role attachment changed before its handover fence.");
+        owner.Attachment = null;
+        owner.State = RoleOwnerState.Detached;
+        owner.Detaching = null;
+        if (ReferenceEquals(session.Attachment, lease))
+        {
+            session.Attachment = null;
+            session.Owner = null;
+            session.Role = null;
+        }
+        PhaseForTest?.Invoke("Detached", session);
     }
 }

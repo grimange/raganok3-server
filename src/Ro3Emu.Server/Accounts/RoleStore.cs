@@ -153,8 +153,13 @@ public sealed class RoleStore(AccountStore accounts)
             sex: sex, career: career, hair: hair, scene: scene, x: x, y: y, z: z, face: face));
 
     /// <summary>The select's login stamp on the writer thread (the loop does not wait for the commit).</summary>
-    public Task TouchLoginAsync(long id) => _accounts.WriteLegacyAsync<int>(new RoleIdentityWritePlan(RoleIdentityWriteKind.TouchLogin,
-        id: id, now: DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+    internal Task TouchLoginAsync(RoleRevisionVector version)
+    {
+        var plan = new RoleIdentityWritePlan(RoleIdentityWriteKind.TouchLogin,
+            id: version.RoleId, now: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        plan.Expect([version]);
+        return _accounts.WriteOwnedAsync<int>(plan);
+    }
 
     public void TouchLogin(long id)
     {
@@ -168,6 +173,27 @@ public sealed class RoleStore(AccountStore accounts)
     {
         _accounts.WriteLegacySync<int>(new RoleIdentityWritePlan(RoleIdentityWriteKind.Position,
             id: id, scene: sceneEntry, x: x, y: y, z: z, face: face));
+    }
+
+    internal Task SaveHandoverPositionAsync(long id, long epoch, long sceneEntry, float x, float y, float z, float face) =>
+        WriteHandoverAsync(new RoleIdentityWritePlan(RoleIdentityWriteKind.Position,
+            id: id, scene: sceneEntry, x: x, y: y, z: z, face: face), id, epoch, retry: true);
+
+    private async Task<int> WriteHandoverAsync(DbPlan plan, long id, long epoch, bool retry = false)
+    {
+        while (true)
+        {
+            var version = await ReadRevisionVectorAsync(id);
+            if (version.Deleted || version.Epoch != epoch) throw new OwnerRevisionConflictException();
+            plan.Expect([version]);
+            try { return await _accounts.WriteOwnedAsync<int>(plan); }
+            catch (OwnerRevisionConflictException) when (retry)
+            {
+                // A previously submitted lazy position may finish between capture and the barrier.
+                retry = false;
+                plan.ResetExpectations();
+            }
+        }
     }
 
     /// <summary>
@@ -539,6 +565,25 @@ public sealed class RoleStore(AccountStore accounts)
     public void SaveGmState(long id, byte[] state) => SaveBlob(id, "gm_state", state);
     public byte[]? LoadOfflineBuffs(long id) => LoadBlob(id, "offline_buffs");
     public void SaveOfflineBuffs(long id, byte[] state) => SaveBlob(id, "offline_buffs", state);
+
+    internal async Task SaveHandoverOfflineBuffsAsync(long id, long epoch, byte[] state)
+    {
+        const string column = "offline_buffs";
+        if (_accounts.Snapshots.Unchanged(id, column, state) || _accounts.Snapshots.PersistedEqual(id, column, state))
+        {
+            if (RoleSnapshots.VerifyAgainstSql)
+            {
+                var stored = await _accounts.ReadAsync<byte[]?>(new RoleBlobReadPlan(id, column));
+                SnapshotVerify.Same(state, () => stored, $"role {id} {column} skipped write");
+            }
+            return;
+        }
+        var save = _accounts.Snapshots.BeginSave(id, column);
+        bool committed = false;
+        try { committed = await WriteHandoverAsync(new RoleBlobWritePlan(id, column, state), id, epoch) > 0; }
+        finally { _accounts.Snapshots.EndSave(id, column, save, state, committed); }
+    }
+
     public byte[]? LoadJobExpCatchUp(long id) => LoadBlob(id, "job_exp_catchup");
     public void SaveJobExpCatchUp(long id, byte[] state, RoleItemPlanBuilder? transaction = null) => SaveBlob(id, "job_exp_catchup", state, transaction);
     public byte[]? LoadGuildInfo(long id) => LoadBlob(id, "guild_info");
