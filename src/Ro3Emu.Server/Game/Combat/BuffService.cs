@@ -367,10 +367,21 @@ public sealed partial class BuffService : IGameTicker
             foreach (var handler in UnitChanged.Handlers) await handler(unit);
     }
 
-    public async Task RemoveAsync(GameSession p, ActiveBuff buff)
+    public Task RemoveAsync(GameSession p, ActiveBuff buff) => RemoveAsync(p, buff, null);
+
+    private Task RemoveAsync(GameSession p, ActiveBuff buff, Action? onRemoved, Func<bool>? current = null, List<Func<Task>>? publication = null)
     {
-        if (p.Role == null || !p.Buffs.Remove(buff)) return;
+        if (p.Role == null || !p.Buffs.Remove(buff)) return Task.CompletedTask;
         _immunityCharges.Remove((ulong)buff.Guid);
+        onRemoved?.Invoke();
+        if (publication == null) return PublishPlayerBuffRemovalAsync(p, buff, current);
+        publication.Add(() => PublishPlayerBuffRemovalAsync(p, buff, current));
+        return Task.CompletedTask;
+    }
+
+    private async Task PublishPlayerBuffRemovalAsync(GameSession p, ActiveBuff buff, Func<bool>? current)
+    {
+        if (p.Role is not { } role || current?.Invoke() == false) return;
         // Totem reconciliation during role loading rebuilds the snapshot before the new unit exists.
         if (buff.IsTotemOwned && p.SceneLoading)
         {
@@ -378,15 +389,23 @@ public sealed partial class BuffService : IGameTicker
             if (buff.Changes.Count > 0) _character.Refresh(p);
             return;
         }
-        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = p.Role.Id, BuffGuids = { buff.Guid } });
+        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = role.Id, BuffGuids = { buff.Guid } });
+        if (current?.Invoke() == false) return;
         if (Visible(buff)) await ToPlayerAndViewersAsync(p, AoiAttrChange, new AOIAttrChange
         {
-            EntityUuid = (ulong)p.Role.Id, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
+            EntityUuid = (ulong)role.Id, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
         });
+        if (current?.Invoke() == false) return;
         if (buff.StateOrdinal != 0) await RefreshControlAsync(p);
+        if (current?.Invoke() == false) return;
         if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p);
+        if (current?.Invoke() == false) return;
         if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p);
-        foreach (var handler in Changed.Handlers) await handler(p);
+        foreach (var handler in Changed.Handlers)
+        {
+            if (current?.Invoke() == false) return;
+            await handler(p);
+        }
     }
 
     /// <summary>31332: only a current own GUID with BuffConfig._iHandRemove may be removed (inferred server rule).</summary>

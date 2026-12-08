@@ -136,14 +136,19 @@ public sealed partial class CombatService
     }
 
     /// <summary>A hit while blocking: the plain Parry becomes the Powerful one for the rest of the block.</summary>
-    private async Task ShieldBlockStruckAsync(GameSession p)
+    private async Task ShieldBlockStruckAsync(GameSession p, Func<bool>? current = null)
     {
         if (BlockParry(p) is not { } parry || p.Role is not { } role) return;
         int powerful = parry.ConfigId + PowerfulParryStep;
         if (Array.IndexOf(BlockParryGroups, parry.ConfigId / 100) % 2 != 0 || BuffConfig.Get(_data, powerful) is null) return;
         int left = (int)Math.Max(1, parry.ExpireMs - Now);
+        var startingBlock = current != null && _blocks.TryGetValue(p, out var activeBlock) ? activeBlock : null;
+        long? token = startingBlock?.Token;
+        bool StillBlocking() => current == null || current() && token == startingBlock?.Token && startingBlock?.Ended != true
+            && ReferenceEquals(_blocks.TryGetValue(p, out var active) ? active : null, startingBlock);
         await _buffs.RemoveAsync(p, parry);
+        if (!StillBlocking() || current != null && BlockParry(p) != null) return;
         await _buffs.AddAsync(p, powerful, left, role.Id);
-        if (_blocks.TryGetValue(p, out var block)) block.Parry = powerful;
+        if (StillBlocking() && _blocks.TryGetValue(p, out var block)) block.Parry = powerful;
     }
 }

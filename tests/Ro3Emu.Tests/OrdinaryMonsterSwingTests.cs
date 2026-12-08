@@ -1,9 +1,12 @@
+using System.Buffers.Binary;
 using System.Text.Json.Nodes;
+using Google.Protobuf;
 using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server.Data;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Maps;
+using Ro3Emu.Server.Net;
 
 namespace Ro3Emu.Tests;
 
@@ -14,6 +17,7 @@ public sealed class OrdinaryMonsterSwingTests
     private const int Npc = 16320001, PetId = 792341;
     private const int FirstSwingMs = 300, IntervalMs = 600, ImpactMs = 1000, TickMs = 50;
     private const int SwingDamage = 200;
+    private const int AutomaticRecoveryBuff = 1430501, TimedRecoveryBuff = 2052001, TestShieldBuff = 7712101;
     private const long LastingHp = 10_000;
 
     [Theory]
@@ -265,7 +269,155 @@ public sealed class OrdinaryMonsterSwingTests
         Assert.False(await fight.HasHitAsync(monster));
     }
 
-    private sealed class Fight(TestServer server, BotClient bot, GameSession player, string? petFixture) : IAsyncDisposable
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TakenReactionsContinueOnlyWhileTheirSwingIsCurrent(bool readdSource)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterReaction = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await fight.PauseTakenAsync(entered, resume, laterReaction);
+        var (monster, _) = await fight.EngageAsync(Victim.Player);
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage, await fight.ReadHpAsync());
+            if (readdSource) await fight.RemoveSourceAsync(monster, readd: true);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!readdSource, laterReaction.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task LethalProtectionCommitsRecoveryWithItsChargeBeforePublication()
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await fight.PauseLethalBuffRemovalAsync(entered, resume);
+        var (monster, _) = await fight.EngageAsync(Victim.Player);
+        long recoveredHp;
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await entered.Task.WaitAsync(TestServer.DefaultWait);
+            recoveredHp = await fight.ReadHpAsync();
+            await fight.RemoveSourceAsync(monster, readd: true);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(LastingHp * 30 / 100, recoveredHp);
+        Assert.Equal(recoveredHp, await fight.ReadHpAsync());
+    }
+
+    [Fact]
+    public async Task AReplacementPlayerAttachmentCannotReceiveAPendingSwing()
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player);
+        var (monster, _) = await fight.EngageAsync(Victim.Player);
+        await fight.AdvanceAsync(FirstSwingMs);
+        await fight.SetBusyAsync(monster, long.MaxValue);
+        await fight.ReplaceAttachmentAsync();
+        await fight.AdvanceAsync(ImpactMs);
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(LastingHp, await fight.ReadHpAsync());
+        Assert.False(await fight.HasHitAsync(monster));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExhaustedPlayerShieldCommitsHpBeforeRemovalPublication(bool replaceVictim)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player, shield: true);
+        var (monster, targetId) = await fight.EngageAsync(Victim.Player);
+        var (pause, shieldGuid) = await fight.PausePlayerShieldPublicationAsync();
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage + 50, await fight.ReadHpAsync());
+            if (replaceVictim) await fight.ReplaceAttachmentAsync();
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!replaceVictim, await fight.HasHitAsync(monster));
+        Assert.Equal(!replaceVictim, fight.HasShieldRemoval(targetId, shieldGuid));
+        if (replaceVictim) return;
+        var dst = Assert.Single((await fight.HitAsync(monster)).Dsts);
+        Assert.Equal(50, dst.SheildDamage);
+        Assert.Equal(SwingDamage - 50, dst.Damage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExhaustedTowerShieldCommitsHpAndPublishesOnlyToItsOwnLifetime(bool replaceVictim)
+    {
+        await using var fight = await Fight.StartAsync(Victim.TowerPet);
+        var (monster, targetId) = await fight.EngageAsync(Victim.TowerPet);
+        var (pause, shieldGuid) = await fight.PauseTowerShieldPublicationAsync();
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage + 50, await fight.ReadTowerHpAsync());
+            if (replaceVictim) await fight.ReaddVictimAsync(monster);
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!replaceVictim, await fight.HasHitAsync(monster));
+        Assert.Equal(!replaceVictim, fight.HasShieldRemoval(targetId, shieldGuid));
+        if (replaceVictim) return;
+        var dst = Assert.Single((await fight.HitAsync(monster)).Dsts);
+        Assert.Equal(targetId, dst.DstID);
+        Assert.Equal(50, dst.SheildDamage);
+        Assert.Equal(SwingDamage - 50, dst.Damage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimedLethalProtectionCommitsOfferCooldownAndHpTogether(bool replaceSource)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Player, timedOffer: true);
+        var pause = await fight.PauseTimedOfferAsync();
+        var (monster, _) = await fight.EngageAsync(Victim.Player);
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.True(await fight.HasRecoveryOfferAsync());
+            Assert.Equal(1, await fight.ReadHpAsync());
+            if (replaceSource) await fight.RemoveSourceAsync(monster, readd: true);
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.True(await fight.HasRecoveryOfferAsync());
+        Assert.Equal(1, await fight.ReadHpAsync());
+    }
+
+    private sealed class Fight(TestServer server, BotClient bot, GameSession player, string? fixturePath) : IAsyncDisposable
     {
         private InstanceService.Room? _room;
         private CompanionUnit? _companion;
@@ -278,13 +430,13 @@ public sealed class OrdinaryMonsterSwingTests
         private MonsterService Monsters => server.Service<MonsterService>();
         private CombatService Combat => server.Service<CombatService>();
 
-        public static async Task<Fight> StartAsync(Victim kind)
+        public static async Task<Fight> StartAsync(Victim kind, bool timedOffer = false, bool shield = false)
         {
-            string? petFixture = kind == Victim.TowerPet ? CopyPetFixture() : null;
-            var server = await TestServer.StartSyntheticAsync(o => o.GameDataDir = petFixture ?? SyntheticData.Dir, TestServer.CreateFakeClock());
+            string? fixturePath = kind == Victim.TowerPet || timedOffer || shield ? CopyExtendedFixture() : null;
+            var server = await TestServer.StartSyntheticAsync(o => o.GameDataDir = fixturePath ?? SyntheticData.Dir, TestServer.CreateFakeClock());
             var bot = await server.InWorldAsync("SwingTarget");
             var player = server.Service<SessionRegistry>().All().Single(s => s.Role != null);
-            var fight = new Fight(server, bot, player, petFixture);
+            var fight = new Fight(server, bot, player, fixturePath);
             await server.OnLoopAsync(async () =>
             {
                 var characters = server.Service<CharacterService>();
@@ -296,7 +448,7 @@ public sealed class OrdinaryMonsterSwingTests
             return fight;
         }
 
-        private static string CopyPetFixture()
+        private static string CopyExtendedFixture()
         {
             string root = Directory.CreateTempSubdirectory("ro3emu-swing-pet-").FullName;
             foreach (string file in Directory.EnumerateFiles(SyntheticData.Dir, "*", SearchOption.AllDirectories))
@@ -312,6 +464,12 @@ public sealed class OrdinaryMonsterSwingTests
             File.WriteAllText(npcPath, npcs.ToJsonString());
             File.WriteAllText(Path.Combine(config, "PetBaseConfig.json"), """{ "792341": { "_iID": 792341, "_iMonster": 1981234 } }""");
             File.WriteAllText(Path.Combine(config, "PetStarConfig.json"), """{ "1": { "_iPetID": 792341, "_iStar": 1, "_iBaseAttr": 10000 } }""");
+            File.WriteAllText(Path.Combine(config, "BuffConfig.json"), """
+                {
+                  "7712101": { "_iID": 7712101, "_iBuffID": 77121, "_kChangeAttri": [] },
+                  "2052001": { "_iID": 2052001, "_iBuffID": 20520, "_iDescription": [0, 0, 0, 0, 0, 1] }
+                }
+                """);
             string attrsPath = Path.Combine(config, "AttriMonsterConfig.json");
             var attrs = JsonNode.Parse(File.ReadAllText(attrsPath))?.AsObject() ?? throw new InvalidOperationException();
             attrs["901001"] = JsonNode.Parse("""{ "_iID": 901001, "_kAttri": [[101, 10000]] }""");
@@ -478,6 +636,77 @@ public sealed class OrdinaryMonsterSwingTests
             });
         });
 
+        public Task PauseTakenAsync(TaskCompletionSource entered, TaskCompletionSource resume, TaskCompletionSource laterReaction) => server.OnLoopAsync(() =>
+        {
+            Combat.TakenAsync.Subscribe((_, _, _) =>
+            {
+                entered.TrySetResult();
+                return resume.Task;
+            }, order: int.MinValue);
+            Combat.TakenAsync.Subscribe((_, _, _) =>
+            {
+                laterReaction.TrySetResult();
+                return Task.CompletedTask;
+            }, order: int.MaxValue);
+        });
+
+        public Task PauseLethalBuffRemovalAsync(TaskCompletionSource entered, TaskCompletionSource resume) => server.OnLoopAsync(() =>
+        {
+            var save = new ActiveBuff(1, AutomaticRecoveryBuff, Loop.NowMs + 5000, 5000, [], player.Role?.Id ?? 0);
+            player.Buffs.Add(save);
+            player.CurrentHp = 1;
+            server.Service<BuffService>().Changed.Subscribe(session =>
+            {
+                if (session != player || player.Buffs.Contains(save)) return Task.CompletedTask;
+                entered.TrySetResult();
+                return resume.Task;
+            });
+        });
+
+        public Task ReplaceAttachmentAsync() => server.OnLoopAsync(() =>
+        {
+            var lease = player.Attachment ?? throw new InvalidOperationException("Missing attachment.");
+            player.Attachment = lease with { Generation = lease.Generation + 1 };
+        });
+
+        public Task<(PausedFrame, long)> PausePlayerShieldPublicationAsync() => server.OnLoopAsync(async () =>
+        {
+            var buffs = server.Service<BuffService>();
+            await buffs.AddSupportAsync(player, TestShieldBuff, 8000, player.Role?.Id ?? 0, shieldAmount: 50);
+            var shield = Assert.Single(player.Buffs, buff => buff.ConfigId == TestShieldBuff);
+            Assert.Equal(50, shield.ShieldRemaining);
+            return (PauseOnFrame(BuffService.BuffRemove), shield.Guid);
+        });
+
+        public Task<(PausedFrame, long)> PauseTowerShieldPublicationAsync() => server.OnLoopAsync(async () =>
+        {
+            var pet = _pet ?? throw new InvalidOperationException();
+            var buffs = server.Service<BuffService>();
+            await buffs.AddSupportAsync(pet, TestShieldBuff, 8000, pet.Uid, shieldAmount: 50);
+            Assert.Equal(50, buffs.ShieldAmount(pet));
+            return (PauseOnFrame(BuffService.BuffRemove), Assert.Single(buffs.UnitBuffs(pet)).Guid);
+        });
+
+        public Task<PausedFrame> PauseTimedOfferAsync() => server.OnLoopAsync(() =>
+        {
+            player.Buffs.Add(new ActiveBuff(1, TimedRecoveryBuff, Loop.NowMs + 5000, 5000, [], player.Role?.Id ?? 0));
+            player.CurrentHp = 100;
+            return Task.FromResult(PauseOnFrame(BuffService.BuffEffectCd));
+        });
+
+        public Task<bool> HasRecoveryOfferAsync() => server.OnLoopAsync(() => Task.FromResult(
+            player.Combat.ImmuneDeathOffer is { BuffConfigId: TimedRecoveryBuff, BuffGuid: 1 }
+            && player.Combat.BuffEffectCds.GetValueOrDefault(1) > Loop.NowMs));
+
+        public Task<long> ReadTowerHpAsync() => server.OnLoopAsync(() => Task.FromResult(_pet?.Hp ?? -1));
+
+        private PausedFrame PauseOnFrame(uint messageId)
+        {
+            var paused = new PausedFrame(player.Channel, messageId);
+            player.Channel = paused;
+            return paused;
+        }
+
         public async Task WaitForImpactsAsync(MonsterUnit monster)
         {
             using var timeout = new CancellationTokenSource(TestServer.DefaultWait);
@@ -496,6 +725,10 @@ public sealed class OrdinaryMonsterSwingTests
             await fence.WaitAsync(TestServer.DefaultWait);
             return bot.Inbox.Snapshot().Any(e => IsHitFrom(e, monster));
         }
+
+        public bool HasShieldRemoval(long targetId, long shieldGuid) => bot.Inbox.Snapshot()
+            .Where(e => e.IsGame(CharacterService.AoiAttrChange)).Select(e => AOIAttrChange.Parser.ParseFrom(e.Body))
+            .Any(change => change.EntityUuid == (ulong)targetId && change.BuffInfo?.RemoveBuffs.Contains(shieldGuid) == true);
 
         private static bool IsHitFrom(BotEvent e, MonsterUnit monster) => e.IsGame(CombatService.SkillHit)
             && SkillHitInfo.Parser.ParseFrom(e.Body).SrcID == monster.Uid;
@@ -525,7 +758,42 @@ public sealed class OrdinaryMonsterSwingTests
         {
             await bot.DisposeAsync();
             await server.DisposeAsync();
-            if (petFixture != null) Directory.Delete(petFixture, recursive: true);
+            if (fixturePath != null) Directory.Delete(fixturePath, recursive: true);
         }
+    }
+
+    private sealed class PausedFrame(IGameChannel inner, uint messageId) : IGameChannel
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool AcceptsOutbound => inner.AcceptsOutbound;
+        public string Remote => inner.Remote;
+        public System.Net.IPAddress? LocalAddress => inner.LocalAddress;
+        public Ro3Emu.Server.Diagnostics.ConnectionMetrics? Metrics => inner.Metrics;
+        public bool PeerClosed => inner.PeerClosed;
+        public bool Encrypted => inner.Encrypted;
+        public object? Session { get => inner.Session; set => inner.Session = value; }
+        public Task SendAsync(ushort index, IMessage message) => inner.SendAsync(index, message);
+
+        public async Task SendFrameAsync(byte[] frame)
+        {
+            if (!Entered.Task.IsCompleted && BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(4)) == GameGateServer.EntityMessageOut)
+            {
+                var envelope = Phonest.Proto.EntityMessage.Parser.ParseFrom(frame.AsSpan(6));
+                if (BinaryPrimitives.ReadUInt32LittleEndian(envelope.Parameters.Span) == messageId)
+                {
+                    // The first notification has been queued; suspend before its publisher reaches the follow-up.
+                    await inner.SendFrameAsync(frame);
+                    Entered.TrySetResult();
+                    await Resume.Task;
+                    return;
+                }
+            }
+            await inner.SendFrameAsync(frame);
+        }
+
+        public void Abort() => inner.Abort();
+        public void AbortAfterFlush() => inner.AbortAfterFlush();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

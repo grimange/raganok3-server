@@ -365,27 +365,36 @@ public sealed partial class PetCombatService
         foreach (var adjust in MonsterDamageAdjusters.Handlers) damage = adjust(monster, damage, true);
         damage = ApplyPetSupportResistance(damage, _buffs.UnitAttributes(pet), row, monster.Template.Element);
         long beforeShield = damage;
-        damage = await _buffs.AbsorbAsync(pet, damage, canImpact);
         if (canImpact?.Invoke() == false) return;
-        pet.Hp = Math.Max(0, pet.Hp - damage);
-        // Reserve death before any awaited broadcasts: neither the pet nor another pending swing
-        // may act on zero HP while the death notification and substitution are being delivered.
-        pet.Dead = pet.Hp == 0;
+        bool lethal = false;
+        void CommitHp(long amount)
+        {
+            pet.Hp = Math.Max(0, pet.Hp - amount);
+            lethal = pet.Dead = pet.Hp == 0;
+        }
+        if (canImpact == null)
+        {
+            damage = await _buffs.AbsorbAsync(pet, damage);
+            CommitHp(damage);
+        }
+        else damage = await _buffs.AbsorbAsync(pet, damage, targetCurrent, CommitHp);
+        if (targetCurrent?.Invoke() == false) return;
         var hit = new SkillHitInfo
         {
             SrcID = monster.Uid, SkillId = skillId, ShowPoint = showPoint,
             SessionId = castId, SrcElement = monster.Template.Element,
             Dsts = { new DamageInfo { DstID = pet.Uid, Damage = damage, SheildDamage = beforeShield - damage, HitResult = result,
-                DstElement = pet.Element, IsDead = pet.Hp == 0 } },
+                DstElement = pet.Element, IsDead = lethal } },
         };
-        if (source?.IsCurrent != false) await _world.ToUnitViewersAsync(monster, SkillHit, hit);
+        bool HitCurrent() => source?.IsCurrent != false && targetCurrent?.Invoke() != false;
+        if (HitCurrent()) await _world.ToUnitViewersAsync(monster, SkillHit, hit, source.HasValue ? HitCurrent : null);
         if (targetCurrent?.Invoke() == false) return;
-        await _world.ToUnitViewersAsync(pet, AoiAttrChange, pet.HpChange());
-        if (!pet.Dead || targetCurrent?.Invoke() == false) return;
+        await _world.ToUnitViewersAsync(pet, AoiAttrChange, pet.HpChange(), targetCurrent);
+        if (!lethal || targetCurrent?.Invoke() == false) return;
         await _buffs.ClearUnitAsync(pet, targetCurrent);
         if (targetCurrent?.Invoke() == false) return;
         if (source?.IsCurrent != false && ReferenceEquals(monster.PetTarget, pet)) monster.PetTarget = null;
-        await _world.ToUnitViewersAsync(pet, EntityBaseChange, pet.StateChange());
+        await _world.ToUnitViewersAsync(pet, EntityBaseChange, pet.StateChange(), targetCurrent);
         if (targetCurrent?.Invoke() != false) await TowerPetDied.InvokeAsync(pet);
     }
 }

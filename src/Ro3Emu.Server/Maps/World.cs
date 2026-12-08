@@ -228,12 +228,19 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
     }
 
     /// <summary>Sends a message about the unit to every player that shows it (HP change, attack...).</summary>
-    public async Task ToUnitViewersAsync(WorldUnit unit, uint msgId, Google.Protobuf.IMessage body)
+    public Task ToUnitViewersAsync(WorldUnit unit, uint msgId, Google.Protobuf.IMessage body) =>
+        ToUnitViewersAsync(unit, msgId, body, null);
+
+    internal async Task ToUnitViewersAsync(WorldUnit unit, uint msgId, Google.Protobuf.IMessage body, Func<bool>? valid)
     {
         var viewers = unit.Viewers.ToList();
         if (viewers.Count == 0) return;
         var prepared = new PreparedMessage(msgId, body); // serialized once for every viewer
-        foreach (var player in viewers) await Safe(player, () => player.SendPreparedAsync(prepared));
+        foreach (var player in viewers)
+        {
+            if (valid?.Invoke() == false) return;
+            await Safe(player, () => player.SendPreparedAsync(prepared));
+        }
     }
 
     /// <summary>Units the player should see from where it stands now, compared with what it shows.</summary>

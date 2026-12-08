@@ -53,21 +53,24 @@ public sealed partial class CombatService
             : CastExtraOnPlayerAsync(holder, new SkillConfig(row.AsFixedHit(damage)), enemy), "card reflect");
 
     /// <summary>After a hit landed on a player. <paramref name="row"/> is the attacker's row, null when it has none.</summary>
-    internal async Task ReactToHitAsync(GameSession p, MonsterUnit? monster, GameSession? enemy, JsonElement? row, long damage)
+    internal async Task ReactToHitAsync(GameSession p, MonsterUnit? monster, GameSession? enemy, JsonElement? row, long damage, Func<bool>? current = null)
     {
         if (damage <= 0 || p.Dead || p.Role == null || (monster == null && enemy == null)) return;
         var attacker = monster?.Pos ?? enemy!.Position;
         // Melee Physical: _iDmgType 2 is magic, _iDistanceType 2 ranged (as ApplyPetSupportResistance reads them).
         bool melee = row is not { } hit || (new SkillConfig(hit).DmgType != 2 && new SkillConfig(hit).DistanceType != 2);
-        await ShieldBlockStruckAsync(p);
+        if (current?.Invoke() == false) return;
+        await ShieldBlockStruckAsync(p, current);
+        if (current?.Invoke() == false) return;
         foreach (var buff in p.Buffs.Where(b => b.ExpireMs > Now).ToArray())
         {
+            if (current?.Invoke() == false) return;
             int group = buff.ConfigId / 100;
             if (group is not (ParryGroup or ShieldReflectGroup or ReflectDamageGroup or ShrinkGroup or DeathBoundGroup or AutoCounterGroup
                 or ShieldDefenseGroup)) continue;
             if (group == ShieldDefenseGroup)
             {
-                await SpearAutoCounterAsync(p, buff, attacker, enemy);
+                await SpearAutoCounterAsync(p, buff, attacker, enemy, current);
                 continue;
             }
             if (group == AutoCounterGroup)
@@ -97,7 +100,8 @@ public sealed partial class CombatService
                 // "When you are hit, deals ... to up to ${3} enemies within a ${4}-meter radius ... up to 1 times every 0.5 seconds."
                 case ReflectDamageGroup when ReactionReady(p, group, ReflectDamageCooldownMs):
                     await StrikeBackAsync(p, counter, [.. MonstersNear(p, p.Position, counter.DistanceMax / 100f).Take((int)Math.Max(1, counter.TargetMax))], enemy);
-                    if (Rolls.Proc(100) < ReflectGrantsStancePercent) await _buffs.AddShieldStanceAsync(p); // Powerful Shield Bash: "[Reflect Damage] ... 50% Chance ... 1 stack of [Shield Stance]"
+                    if (current?.Invoke() != false && Rolls.Proc(100) < ReflectGrantsStancePercent)
+                        await _buffs.AddShieldStanceAsync(p); // Powerful Shield Bash: "[Reflect Damage] ... 50% Chance ... 1 stack of [Shield Stance]"
                     break;
                 // "While [Auto Guard] is active, taking damage from an attacker within ${5} meters has a ${2}% Chance to inflict [Stun]".
                 case ShrinkGroup when p.Buffs.Any(b => b.ExpireMs > Now && b.ConfigId / 100 == AutoGuardGroup)
@@ -115,7 +119,7 @@ public sealed partial class CombatService
                     }
             }
         }
-        await CardHitReactions.InvokeAsync(p, enemy, row, damage);
+        if (current?.Invoke() != false) await CardHitReactions.InvokeAsync(p, enemy, row, damage);
     }
 
     /// <summary>
@@ -125,7 +129,7 @@ public sealed partial class CombatService
     /// names group 11621, taken at the level of the Shield Defense row that gives the buff (its ids step by two). In front is
     /// the half the carrier faces (inferred).
     /// </summary>
-    private async Task SpearAutoCounterAsync(GameSession p, ActiveBuff buff, Vec3 attacker, GameSession? enemy)
+    private async Task SpearAutoCounterAsync(GameSession p, ActiveBuff buff, Vec3 attacker, GameSession? enemy, Func<bool>? current)
     {
         if (FacingOffset(attacker.X - p.Position.X, attacker.Z - p.Position.Z, p.Face).Forward < 0
             || BuffConfig.Get(_data, buff.ConfigId)?.LogicData is not [var named, ..]
@@ -137,7 +141,7 @@ public sealed partial class CombatService
             .Take((int)Math.Max(1, counter.TargetMax)).ToList();
         var struck = enemy != null && SkillAreaContains(counter.Row, p.Position, p.Position, p.Face, enemy.Position) ? enemy : null;
         await StrikeBackAsync(p, counter, inFront, struck);
-        await CutCooldownAsync(p, ShieldDefenseSkill, (long)(ParseDesc(cut) * 1000));
+        if (current?.Invoke() != false) await CutCooldownAsync(p, ShieldDefenseSkill, (long)(ParseDesc(cut) * 1000));
     }
 
     private Dictionary<long, long>? _shieldDefenseLevels;

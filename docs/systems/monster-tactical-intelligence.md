@@ -234,8 +234,11 @@ require the same loaded, unsettled attempt. World membership includes a generati
 so removing and re-adding the same object invalidates an old capture. The timer remains in the starting map
 runtime and retains its own timeline session ID. A valid impact can overlap a later swing or hit its original
 victim after a threat change. The executors keep their existing impact checks and recheck lifetime before modifying
-HP after asynchronous work. After HP is committed, victim publication and death settlement follow the victim's
-captured lifetime. [World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
+HP after asynchronous work. Ordinary player and tower-pet hits commit HP and finite shield changes before
+publishing those changes. Automatic lethal protection commits recovery with the spent charge. Timed protection
+commits the offer, cooldown and held HP together. Victim publication and death settlement then follow the
+victim's captured lifetime. The player's hit-reaction sequence and ordered taken-hook dispatch recheck both
+lifetimes between reactions. [World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
 [Player executor](../../src/Ro3Emu.Server/Game/Combat/CombatService.cs) ·
 [Tower-pet executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.TowerPets.cs) ·
 [Companion executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.Companions.cs)

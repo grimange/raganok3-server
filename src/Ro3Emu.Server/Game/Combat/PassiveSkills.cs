@@ -310,14 +310,24 @@ public sealed class PassiveSkills : IGameTicker
     /// English "Decay": "Already protected by the Sacred Tree Spirit. Cannot be triggered again."), shown for that time.
     /// The own row 1430701 is the blessing itself ("granting one chance to Instant respawn"), not the lockout.
     /// </summary>
-    private async Task<bool> WoodSpiritsBlessingAsync(GameSession s, Func<bool>? valid)
+    private async Task<bool> WoodSpiritsBlessingAsync(GameSession s, Func<bool>? valid, List<Func<Task>>? publication)
     {
         if (Learned(s, WoodSpiritsBlessing) is not { Skill: var blessing, Own: { LogicData: [var withered, ..] } }
             || !Ready(s, WoodSpiritsBlessing, withered)) return false;
-        var stats = _character.Stats(s);
-        await _character.SetHpSpAsync(s, Math.Max(1, (long)(stats[AttrMaxHp] * Value(blessing.DescData, 1) / 100)), null);
-        if (valid?.Invoke() != false && s.Role != null) await _buffs.AddAsync(s, WitheredBuff, (int)withered, s.Role.Id);
+        long hp = Math.Max(1, (long)(_character.Stats(s)[AttrMaxHp] * Value(blessing.DescData, 1) / 100));
+        if (publication == null) await PublishWoodSpiritsBlessingAsync(s, hp, withered, valid);
+        else
+        {
+            s.CurrentHp = hp;
+            publication.Add(() => PublishWoodSpiritsBlessingAsync(s, null, withered, valid));
+        }
         return true;
+    }
+
+    private async Task PublishWoodSpiritsBlessingAsync(GameSession s, long? hp, long withered, Func<bool>? valid)
+    {
+        await _character.SetHpSpAsync(s, hp, null);
+        if (valid?.Invoke() != false && s.Role != null) await _buffs.AddAsync(s, WitheredBuff, (int)withered, s.Role.Id);
     }
 
     private const int WitheredBuff = 1439701;

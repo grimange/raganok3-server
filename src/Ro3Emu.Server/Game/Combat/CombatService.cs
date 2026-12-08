@@ -699,11 +699,15 @@ public sealed partial class CombatService : IGameTicker
         (long Damage, long Hp, long Effective, long ShieldDamage) committed)
     {
         var (damage, hp, _, shieldDamage) = committed;
+        bool ReactionCurrent() => source.IsCurrent && targetCurrent();
         try
         {
             if (!targetCurrent()) return;
-            Taken.Invoke(m, p, damage, hp == 0);
-            if (source.IsCurrent && targetCurrent()) await ReactToHitAsync(p, m, null, row, damage);
+            if (ReactionCurrent())
+            {
+                Taken.Invoke(m, p, damage, hp == 0);
+                await ReactToHitAsync(p, m, null, row, damage, ReactionCurrent);
+            }
             if (!targetCurrent()) return;
             var hit = new SkillHitInfo
             {
@@ -712,11 +716,11 @@ public sealed partial class CombatService : IGameTicker
                     DstElement = ArmorElement(p), IsDead = hp == 0 } },
             };
             bool targetInBroadcast = source.IsCurrent && m.Viewers.Contains(p);
-            if (source.IsCurrent) await _world.ToUnitViewersAsync(m, SkillHit, hit);
+            if (source.IsCurrent) await _world.ToUnitViewersAsync(m, SkillHit, hit, ReactionCurrent);
             if (targetCurrent() && !targetInBroadcast) await p.SendGameAsync(SkillHit, hit);
             if (!targetCurrent()) return;
             await _character.SetHpSpAsync(p, null, null); // publish the reserved/current HP; never undo a later hit
-            if (source.IsCurrent && targetCurrent()) await TakenAsync.InvokeAsync(m, p, damage);
+            await TakenAsync.InvokeAsync(m, p, damage, ReactionCurrent);
             if (targetCurrent()) await FightingAsync(p);
             if (source.IsCurrent) await FightingAsync(m);
             if (hp == 0 && targetCurrent()) await PlayerDiesAsync(p);
@@ -751,19 +755,28 @@ public sealed partial class CombatService : IGameTicker
                 && (b.SourceId is >= TowerPetUnit.UidBase and < TowerPetUnit.UidLimit || b.IsGuardianOwned))
             .SelectMany(b => b.Changes).Select(c => (c.Attr, c.Value)), row, sourceElement);
         long beforeShield = damage;
-        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row), effectCurrent);
+        List<Func<Task>>? publication = effectCurrent != null && damage > 0 && target.Buffs.Any(b => b.ShieldRemaining > 0) ? [] : null;
+        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row), ordinaryTargetCurrent, publication);
         long shieldDamage = beforeShield - damage;
         if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
         long before = _character.Stats(target)[2000];
         long floor = PetCombat.GuardianHpFloor(target, before);
         if (floor > 0) damage = Math.Min(damage, Math.Max(0, before - floor));
         long hp = Math.Max(0, before - damage);
-        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target, effectCurrent, ordinaryTargetCurrent);
+        if (hp == 0 && effectCurrent != null) publication ??= [];
+        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target, effectCurrent, ordinaryTargetCurrent, publication);
+        if (ordinaryTargetCurrent?.Invoke() == false) return null;
         if (prevented) hp = _character.Stats(target)[2000];
-        if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
+        if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || !prevented && valid?.Invoke() == false) return null;
         target.CurrentHp = hp;
         if (hp == 0) ReserveDeathPublication(target);
         else if (!prevented) KingsGraceTook(target, Math.Max(0, before - hp));
+        try { if (publication != null) await BuffService.PublishHitBuffChangesAsync(publication, ordinaryTargetCurrent); }
+        catch
+        {
+            if (hp == 0) ReleaseDeathPublication(target);
+            throw;
+        }
         return (damage, hp, Math.Max(0, before - hp), shieldDamage);
     }
 
@@ -803,37 +816,20 @@ public sealed partial class CombatService : IGameTicker
     internal (long Damage, DamageHitResult Result) Damage(Fighter a, Fighter b, JsonElement skill, int branch = 0,
         double bonusCrit = 0, bool forceCrit = false)
     {
-        if (!NeverMisses(skill) && Rolls.Hit() >= HitRate(a, b, skill)) return (0, DamageHitResult.Miss);
+        if (!NeverMisses(skill) && Rolls.Hit() >= DamageFormula.HitRate(a, b, skill)) return (0, DamageHitResult.Miss);
         double dmg = BaseDamage(a, b, skill, branch, out _);
         if (!a.FixedDamage && !b.FixedDamage) dmg *= 0.97 + Rolls.DamageFloat() * 0.06; // DamageFloat [9700, 10300]
         var result = DamageHitResult.Normal;
         // A magic hit crits as well (owner's decision 2.11): its row's _iSkillCri decides, 1166 of them carry 10000.
-        if (forceCrit || Rolls.Crit() < CritRate(a, b, skill) + bonusCrit)
+        if (forceCrit || Rolls.Crit() < DamageFormula.CritRate(a, b, skill) + bonusCrit)
         {
-            dmg *= CritMultiplier(a, b);
+            dmg *= DamageFormula.CritMultiplier(a, b);
             result = DamageHitResult.Critical;
         }
         return (Math.Max(1, (long)Math.Round(dmg)), result);
     }
 
-    // Hit: dodge = FLEE/(FLEE + ParHit 600), attacker HIT adds back; HitRateRange [0.3, 1]; _iSkillHit 10000 never misses.
-    private static double HitRate(Fighter a, Fighter b, JsonElement skill) => NeverMisses(skill) ? 1
-        : Math.Clamp(1 - b.Flee / (double)(b.Flee + 600) + a.Hit / (double)(a.Hit + 600) * 0.5, 0.3, 1.0);
-
-    /// <summary>
-    /// _iSkillHit 10000 never misses (inferred). The data sets it per row: nearly every damaging skill, physical and
-    /// magic, and 444 monster normal attacks carry 10000; the players' normal attacks and 55 monster ones (MVP swings,
-    /// GvG and Pet Tower monsters) carry 0 and roll against FLEE. So FLEE dodges players and those monsters, not the
-    /// rest, as the data was set up (#bug-reports "163 FLEE, every attack hits" is that rule, not a bug).
-    /// </summary>
-    internal static bool NeverMisses(JsonElement skill) => new Data.Config.SkillConfig(skill).SkillHit >= 10000;
-
-    private static double CritRate(Fighter a, Fighter b, JsonElement skill) =>
-        Math.Max(0, Math.Max(0, a.Cri - b.ResCri) + (a.Attributes?.Invoke(DamageAttributes.CritChance) ?? 0) - (b.Attributes?.Invoke(DamageAttributes.CritChanceTaken) ?? 0))
-            / 10000.0 * GameData.Int(skill, "_iSkillCri") / 10000.0;
-
-    private static double CritMultiplier(Fighter a, Fighter b) => DamageAttributes.CritMultiplier(
-        a.Attributes?.Invoke(DamageAttributes.CritDamage) ?? 0, b.Attributes?.Invoke(DamageAttributes.CritDamageTaken) ?? 0);
+    internal static bool NeverMisses(JsonElement skill) => DamageFormula.NeverMisses(skill);
 
     /// <summary>SkillConfig._iAffectByArrow selects the equipped arrow ItemConfig._kParam1 element.</summary>
     internal int AttackElement(GameSession source, JsonElement row)
@@ -874,35 +870,17 @@ public sealed partial class CombatService : IGameTicker
             a.Race, a.Size, UnitElement(a), b.Race, b.Size, UnitElement(b), a.Kind, b.Kind));
     }
 
-    /// <summary>
-    /// What a hit's ratio multiplies. _iDmgType says it for nearly every row and always says which defense counts, but the text
-    /// names another source on two physical skills: Magic Crasher and Magic Cannon, "Physical damage equal to MATK * 60%+10", and
-    /// both Soul Destroyers, "Physical ATK*41%+Magic ATK*41%+42" (the row's one ratio, its text gives both the same).
-    /// </summary>
-    internal static double DamageSource(JsonElement skill, double atk, double matk, bool magic) => new Data.Config.SkillConfig(skill).SkillId switch
-    {
-        12201 or 14316 => matk, // 14316: Double Holy Light's "Neutral ranged Physical damage equal to your Magic ATK"
-        15210 or 15240 => atk + matk,
-        _ => magic ? matk : atk,
-    };
+    internal static double DamageSource(JsonElement skill, double atk, double matk, bool magic) =>
+        DamageFormula.DamageSource(skill, atk, matk, magic);
 
-    /// <summary>
-    /// ATK * k / (k + DEF), k = ParDef * the attacker's level. PBDubugDamageFormulaEnum names it Formula_AParDef beside
-    /// Formula_BPhysicsDef, A attacking and B hit, and LC_PlayerInfoHelper._doFormulaPhysicalDamageDec has that shape, though the
-    /// panel can only use the player's own level. BaseLvConfig holds ParDef and ParMDef at 20 for all 100 levels. (owner's decision
-    /// 2.11, inferred where the client does not compute it.)
-    /// </summary>
-    internal static double DefenseFactor(long attackerLevel, double defense)
-    {
-        double k = 20.0 * Math.Max(1, attackerLevel);
-        return k / (k + Math.Max(0, defense));
-    }
+    internal static double DefenseFactor(long attackerLevel, double defense) => DamageFormula.DefenseFactor(attackerLevel, defense);
 
     /// <summary>The expected damage of one hit (hit rate, mean float, crit share) from the same formula.</summary>
     internal double ExpectedDamage(Fighter a, Fighter b, JsonElement skill)
     {
         double dmg = Math.Max(1, BaseDamage(a, b, skill, 0, out _));
-        return HitRate(a, b, skill) * dmg * (1 + (CritMultiplier(a, b) - 1) * Math.Min(1, CritRate(a, b, skill)));
+        return DamageFormula.HitRate(a, b, skill) * dmg
+            * (1 + (DamageFormula.CritMultiplier(a, b) - 1) * Math.Min(1, DamageFormula.CritRate(a, b, skill)));
     }
 
     /// <summary>
