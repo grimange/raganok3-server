@@ -70,6 +70,24 @@ public sealed partial class MarketStore(AccountStore accounts, ItemStore items, 
         Func<MarketTransaction, Task>? afterCommit = null, [CallerMemberName] string command = "maintenance")
         => RunCoreAsync(null, action, afterCommit, command);
 
+    internal Task<int> RunTradeMaintenanceAsync(Func<long> nowMs,
+        Func<MarketTransaction, long, TradeListingDueSnapshot, int> action,
+        Func<MarketTransaction, Task> afterCommit, [CallerMemberName] string command = "maintenance")
+    {
+        TradeListingDueSnapshot? snapshot = null;
+        long capturedAt = 0;
+        return RunCoreAsync(null, tx =>
+        {
+            var due = snapshot ?? throw new InvalidOperationException("Trade maintenance needs a durable due-listing snapshot.");
+            tx.BindTradeDue(due);
+            return action(tx, capturedAt, due);
+        }, afterCommit, command, async () =>
+        {
+            capturedAt = nowMs();
+            snapshot = await _accounts.ReadAsync<TradeListingDueSnapshot>(new TradeListingDueReadPlan(capturedAt));
+        });
+    }
+
     /// <summary>Refresh a post-commit projection while its caller holds the market's Realm scope.</summary>
     internal T? ReadCurrent<T>(string kind, string key)
     {
@@ -102,7 +120,7 @@ public sealed partial class MarketStore(AccountStore accounts, ItemStore items, 
     }
 
     private async Task<int> RunCoreAsync(GameSession? requester, Func<MarketTransaction, int> action,
-        Func<MarketTransaction, Task>? afterCommit, string command)
+        Func<MarketTransaction, Task>? afterCommit, string command, Func<Task>? prepare = null)
     {
         LegacyOwnerScope? scope = null;
         bool committed = false;
@@ -118,6 +136,13 @@ public sealed partial class MarketStore(AccountStore accounts, ItemStore items, 
             while (true)
             {
                 if (!currentRequest()) return ErrorCodes.Unknown;
+                if (prepare != null)
+                {
+                    long generation = _accounts.Caches.Current(WrittenCache.Market);
+                    await prepare();
+                    // Prepare reads only durable rows. A writer publishing during the read invalidates that input.
+                    if (_accounts.Caches.Current(WrittenCache.Market) != generation) continue;
+                }
                 // A refused reservation held no participants. Discard the detached candidate and
                 // capture from current state after its predecessor has published every live Apply.
                 var live = (requester == null ? _sessions.All() : _sessions.All().Append(requester)).Distinct()
@@ -400,10 +425,10 @@ public sealed class MarketTransaction
         _accounts.ReadSync<Dictionary<(int Entry, int SpecialType), TradeListingSummary>>(
             new TradeListingInventoryReadPlan(entries, specialType, publicity, nowMs));
 
-    public (List<TradeService.Listing> Matured, List<TradeService.Listing> Expired, long NextDueMs) QueryDueListings(long nowMs)
+    internal void BindTradeDue(TradeListingDueSnapshot snapshot)
     {
-        var snap = _accounts.ReadSync<TradeListingDueSnapshot>(new TradeListingDueReadPlan(nowMs));
-        return (DeserializeListings(snap.Matured), DeserializeListings(snap.Expired), snap.NextDueMs);
+        if (snapshot.Matured.Count > 0 || snapshot.Expired.Count > 0)
+            _plan.CaptureEntity(snapshot.KindRevision.Key, snapshot.KindRevision);
     }
 
     public List<TradeService.Sale> QueryHistoryPage(long? buyerId, long? sellerId, int[] entries, int pageNo, int pageSize)
@@ -415,7 +440,7 @@ public sealed class MarketTransaction
         return list;
     }
 
-    private static List<TradeService.Listing> DeserializeListings(List<(string Sku, string Data)> rows)
+    internal static List<TradeService.Listing> DeserializeListings(List<(string Sku, string Data)> rows)
     {
         var list = new List<TradeService.Listing>(rows.Count);
         foreach (var (_, json) in rows)
