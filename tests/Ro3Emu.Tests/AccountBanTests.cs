@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Phonest.Proto;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
 using Ro3Emu.Server.Accounts;
@@ -107,6 +108,25 @@ public sealed class AccountBanTests : IAsyncLifetime
         Ban("ban-live");
         Assert.Equal(401, (await SdkLoginAsync("ban-live", "pw")).Code);
         Assert.Null(await accounts.ResolveEngineSignAsync(sign));
+    }
+
+    [Fact]
+    public async Task GameGateRechecksAnIssuedEngineTokenWithoutSynchronousLoopReads()
+    {
+        await using var bot = new BotClient(_http, _pem);
+        await bot.LoginAsync("ban-game-gate", "pw");
+        var accounts = _app.Services.GetRequiredService<AccountStore>();
+        int waitCount = 0;
+        accounts.ReadSyncObserved = (label, onLoop) =>
+        {
+            if (onLoop && label is "auth_token/resolve" or "account-ban/read")
+                Interlocked.Increment(ref waitCount);
+        };
+        await bot.EnterGateAsync();
+
+        Ban("ban-game-gate");
+        Assert.Equal(ConnectServerResp.Types.RespType.ConnectRefused, await bot.ConnectAgainAsync(bot.EngineToken));
+        Assert.Equal(0, Volatile.Read(ref waitCount));
     }
 
     [Fact]
