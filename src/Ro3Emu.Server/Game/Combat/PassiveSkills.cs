@@ -310,13 +310,13 @@ public sealed class PassiveSkills : IGameTicker
     /// English "Decay": "Already protected by the Sacred Tree Spirit. Cannot be triggered again."), shown for that time.
     /// The own row 1430701 is the blessing itself ("granting one chance to Instant respawn"), not the lockout.
     /// </summary>
-    private async Task<bool> WoodSpiritsBlessingAsync(GameSession s)
+    private async Task<bool> WoodSpiritsBlessingAsync(GameSession s, Func<bool>? valid)
     {
         if (Learned(s, WoodSpiritsBlessing) is not { Skill: var blessing, Own: { LogicData: [var withered, ..] } }
             || !Ready(s, WoodSpiritsBlessing, withered)) return false;
         var stats = _character.Stats(s);
         await _character.SetHpSpAsync(s, Math.Max(1, (long)(stats[AttrMaxHp] * Value(blessing.DescData, 1) / 100)), null);
-        if (s.Role != null) await _buffs.AddAsync(s, WitheredBuff, (int)withered, s.Role.Id);
+        if (valid?.Invoke() != false && s.Role != null) await _buffs.AddAsync(s, WitheredBuff, (int)withered, s.Role.Id);
         return true;
     }
 

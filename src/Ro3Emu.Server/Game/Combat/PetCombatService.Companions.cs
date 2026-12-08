@@ -108,26 +108,31 @@ public sealed partial class PetCombatService
     private async Task MonsterAttackCompanionAsync(MonsterUnit monster, CompanionUnit companion)
     {
         if (companion.Dead || companion.Hp <= 0 || monster.Dead || monster.Hp <= 0) return;
+        var source = new WorldUnit.Membership(monster);
+        var target = new WorldUnit.Membership(companion);
+        bool CanImpact() => source.IsCurrent && target.IsCurrent
+            && !monster.Dead && monster.Hp > 0 && !companion.Dead && companion.Hp > 0;
+
+        if (source.Scene != target.Scene || !CanImpact()) return;
         long castId = NextSessionId();
         await _world.ToUnitViewersAsync(monster, UseInSkill, new UseInSkillInfo
         {
             SrcID = monster.Uid, SkillID = monster.Template.NormalSkill, TargetId = companion.Uid, TargetPos = companion.Pos,
             Face = monster.Face, SessionId = castId, SkillMs = monster.Template.SkillMs, StartTime = Now,
         });
-        ScheduleRuntime(monster.WorldScene, TimeSpan.FromSeconds(monster.Template.HitPointSeconds), async () =>
+        if (!CanImpact()) return;
+        ScheduleRuntime(source.Scene, TimeSpan.FromSeconds(monster.Template.HitPointSeconds), async () =>
         {
-            if (companion.Dead || companion.Hp <= 0 || companion.Removed || monster.Dead || monster.Hp <= 0
-                || monster.WorldScene != companion.WorldScene
-                || MonsterService.Distance(monster.X, monster.Z, companion.X, companion.Z) > monster.Template.AttackRange + 2f) return;
+            if (!CanImpact() || MonsterService.Distance(monster.X, monster.Z, companion.X, companion.Z) > monster.Template.AttackRange + 2f) return;
             await DamageCompanionAsync(monster, companion, SkillConfig.Get(_data, monster.Template.NormalSkill)?.Row,
-                monster.Template.NormalSkill, castId, DefaultHitEffect);
+                monster.Template.NormalSkill, castId, DefaultHitEffect, target: target);
         });
     }
 
     /// <summary>A monster's hit on a companion (its normal attack, or a boss area skill at the boss skills' damage
     /// percent): the row's damage against the companion's template, its HP and death.</summary>
     internal async Task DamageCompanionAsync(MonsterUnit monster, CompanionUnit companion, JsonElement? row, int skillId,
-        long castId, int showPoint, int damagePercent = 100)
+        long castId, int showPoint, int damagePercent = 100, WorldUnit.Membership? target = null)
     {
         var t = companion.Template;
         var defender = new CombatService.Fighter(0, 0, 0, 0, t.Level, t.Element) { Def = t.Def, Mdef = t.Mdef, Flee = t.Flee };
@@ -145,10 +150,11 @@ public sealed partial class PetCombatService
                 IsDead = companion.Dead } },
         };
         await _world.ToUnitViewersAsync(monster, SkillHit, hit);
+        if (target?.IsCurrent == false) return;
         await _world.ToUnitViewersAsync(companion, AoiAttrChange, companion.HpChange());
-        if (!companion.Dead) return;
+        if (!companion.Dead || target?.IsCurrent == false) return;
         await _world.ToUnitViewersAsync(companion, EntityBaseChange, companion.StateChange());
-        await companion.Fell(companion);
+        if (target?.IsCurrent != false) await companion.Fell(companion);
     }
 
     /// <summary>

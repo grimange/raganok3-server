@@ -40,6 +40,17 @@ public abstract class WorldUnit
     // An in-flight AOI enter must finish before removal publishes its leave.
     internal SemaphoreSlim PresentationGate { get; } = new(1, 1);
     internal bool Removed { get; set; }
+    internal long MembershipGeneration { get; set; }
+
+    // A delayed effect follows the captured map membership, including when the same object is re-added.
+    internal readonly struct Membership(WorldUnit unit)
+    {
+        private readonly long _generation = unit.MembershipGeneration;
+        internal long Scene { get; } = unit.WorldScene;
+
+        internal bool IsCurrent => _generation != 0 && !unit.Removed
+            && unit.MembershipGeneration == _generation && unit.WorldScene == Scene;
+    }
     /// <summary>Every player of its map shows it, however far (<see cref="World.ShowFromAfarAsync"/>).</summary>
     internal bool SeenFromAfar { get; set; }
 

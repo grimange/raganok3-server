@@ -108,17 +108,21 @@ public sealed partial class BuffService
 
     /// <summary>Consume only live support shields before HP damage; nonpositive damage consumes nothing. A magic hit
     /// passes the shields that absorb Physical damage only (<see cref="SkillShieldRules.AbsorbsPhysicalOnly"/>).</summary>
-    public async Task<long> AbsorbAsync(GameSession target, long damage, bool magic = false)
+    public async Task<long> AbsorbAsync(GameSession target, long damage, bool magic = false, Func<bool>? valid = null)
     {
         if (damage <= 0) return 0;
         if (target.Role == null) return damage;
         foreach (var expired in target.Buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs <= _loop.NowMs).ToArray())
+        {
+            if (valid?.Invoke() == false) return damage;
             await RemoveAsync(target, expired);
+        }
         // (inferred) Older buffs absorb first. BuffConfig does not identify an order for independent shields.
         foreach (var buff in target.Buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs > _loop.NowMs
                          && !(magic && PhysicalOnly(b)))
                      .OrderBy(b => b.Guid).ToArray())
         {
+            if (valid?.Invoke() == false) return damage;
             long absorbed = Math.Min(damage, buff.ShieldRemaining);
             damage -= absorbed;
             if (absorbed == buff.ShieldRemaining) await RemoveAsync(target, buff);
@@ -136,16 +140,20 @@ public sealed partial class BuffService
         BuffConfig.Get(_data, buff.ConfigId) is { } row && SkillShieldRules.AbsorbsPhysicalOnly(row);
 
     /// <summary>Consume only live unit support shields; fully spent buffs are removed and published.</summary>
-    public async Task<long> AbsorbAsync(WorldUnit target, long damage)
+    public async Task<long> AbsorbAsync(WorldUnit target, long damage, Func<bool>? valid = null)
     {
         if (damage <= 0) return 0;
         if (!_unitBuffs.TryGetValue(target.Uid, out var buffs)) return damage;
         foreach (var expired in buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs <= _loop.NowMs).ToArray())
+        {
+            if (valid?.Invoke() == false) return damage;
             await RemoveUnitBuffAsync(target, expired);
+        }
         // (inferred) Older buffs absorb first, matching the player path.
         foreach (var buff in buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs > _loop.NowMs)
                      .OrderBy(b => b.Guid).ToArray())
         {
+            if (valid?.Invoke() == false) return damage;
             long absorbed = Math.Min(damage, buff.ShieldRemaining);
             damage -= absorbed;
             if (absorbed == buff.ShieldRemaining) await RemoveUnitBuffAsync(target, buff);
@@ -164,10 +172,14 @@ public sealed partial class BuffService
     }
 
     /// <summary>Clear all buff lifetimes on a dead unit; removal from World also clears state.</summary>
-    public async Task ClearUnitAsync(WorldUnit unit)
+    public async Task ClearUnitAsync(WorldUnit unit, Func<bool>? valid = null)
     {
         if (!_unitBuffs.TryGetValue(unit.Uid, out var buffs)) return;
-        foreach (var buff in buffs.ToArray()) await RemoveUnitBuffAsync(unit, buff);
+        foreach (var buff in buffs.ToArray())
+        {
+            if (valid?.Invoke() == false) break;
+            await RemoveUnitBuffAsync(unit, buff);
+        }
     }
 
     private async Task RemoveUnitBuffAsync(WorldUnit unit, ActiveBuff buff)

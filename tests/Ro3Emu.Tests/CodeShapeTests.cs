@@ -23,7 +23,7 @@ public sealed class CodeShapeTests
     private const int ClassesWith15OrMoreDependencies = 24;
     private const int ClassesOver20Dependencies = 0;
     private const int ClassesOver2500LinesInGame = 0;
-    private const int RoleNullForgiving = 951;
+    private const int RoleNullForgiving = 950;
     private const int LinesOver200Chars = 0;
     private const int ExposedHookLists = 0;
     private const int NumericIsOpenCalls = 0;
@@ -46,6 +46,55 @@ public sealed class CodeShapeTests
 
     private static readonly Lazy<ShapeSnapshot> ServerSnapshot = new(ScanServer);
     private static readonly Lazy<TestShapeSnapshot> TestsSnapshot = new(ScanTests);
+
+    [Fact]
+    public void OrdinaryMonsterSwingHasOneAdmissionAndDispatch()
+    {
+        var methods = GameSourceNodes().OfType<MethodDeclarationSyntax>().ToArray();
+        var references = methods.SelectMany(method => method.DescendantNodes().OfType<SimpleNameSyntax>()
+            .Select(name => (Method: method.Identifier.ValueText, Name: name.Identifier.ValueText))).ToArray();
+
+        Assert.Equal(["Fight", "FightPet", "FightsCompanion"], references.Where(p => p.Name == "AdmitOrdinarySwing")
+            .Select(p => p.Method).Order(StringComparer.Ordinal));
+        Assert.Equal("AdmitOrdinarySwing", Assert.Single(references, p => p.Name == "DispatchOrdinarySwing").Method);
+
+        var monsterHooks = methods.Where(m => m.Parent is ClassDeclarationSyntax c && c.Identifier.ValueText == "MonsterService")
+            .SelectMany(m => m.DescendantNodes().OfType<IdentifierNameSyntax>())
+            .Where(n => (n.Identifier.ValueText is "AttackPet" or "AttackCompanion" or "Attack") && n.Parent is not MemberAccessExpressionSyntax)
+            .Select(n => (n.Identifier.ValueText, n.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.Identifier.ValueText))
+            .OrderBy(p => p.Item1, StringComparer.Ordinal).ThenBy(p => p.Item2, StringComparer.Ordinal);
+        Assert.Equal([("Attack", "Fight"), ("Attack", "SwingHolds"), ("AttackCompanion", "FightsCompanion"), ("AttackPet", "FightPet")], monsterHooks);
+    }
+
+    [Fact]
+    public void OrdinaryMonsterSwingOwnsItsCadenceWrites()
+    {
+        // Boss cast holds, siege object attacks and the player's own attack loop have separate, existing timing rules.
+        var allowed = new HashSet<(string? Type, string? Method)>
+        {
+            ("MonsterService", "PrimeOrdinarySwing"),
+            ("MonsterService", "AdmitOrdinarySwing"),
+            ("MonsterService", "StartBossSkill"),
+            ("SiegeService", "SiegeRamStrikesAsync"),
+            ("SiegeService", "SiegeArchersShootAsync"),
+            ("CombatService", "Tick"),
+            ("SkillCastingService", "CastCoreAsync"),
+        };
+        var writers = GameSourceNodes().OfType<AssignmentExpressionSyntax>()
+            .Where(a => a.Left is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "NextSwingMs" }
+                or IdentifierNameSyntax { Identifier.ValueText: "NextSwingMs" })
+            .Select(a => (a.FirstAncestorOrSelf<ClassDeclarationSyntax>()?.Identifier.ValueText,
+                a.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.Identifier.ValueText));
+        Assert.All(writers, writer => Assert.True(allowed.Remove(writer), $"Unexpected cadence write in {writer}."));
+        Assert.Empty(allowed);
+    }
+
+    private static IEnumerable<SyntaxNode> GameSourceNodes()
+    {
+        string gameRoot = Path.Combine(ClientData.RepoRoot, "src", "Ro3Emu.Server", "Game");
+        return Directory.EnumerateFiles(gameRoot, "*.cs", SearchOption.AllDirectories)
+            .SelectMany(path => CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path).GetRoot().DescendantNodes());
+    }
 
     [Fact]
     public void MethodsOver80LinesOnlyGoDown() =>

@@ -642,31 +642,31 @@ public sealed partial class CombatService : IGameTicker
     {
         if (m.Dead || m.Hp <= 0 || m.EncounterUnavailable || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
             || m.CrfDungeon is { } dungeon && !dungeon.IsMember(p) || !_buffs.CanSeePosition(m, p.Position)) return;
-        var targetRole = p.Role;
-        if (targetRole == null) return;
-        long targetScene = p.WorldScene;
+        if (p.Role is not { } targetRole) return;
+        var source = new WorldUnit.Membership(m);
+        if (!source.IsCurrent || p.WorldScene != source.Scene) return;
         long targetGeneration = p.SceneGeneration;
         var targetLease = p.Attachment;
+        bool TargetCurrent() => ReferenceEquals(p.Role, targetRole) && p.WorldScene == source.Scene && !p.SceneLoading
+            && p.SceneGeneration == targetGeneration && ReferenceEquals(p.Attachment, targetLease) && targetLease?.Cancelled != true;
+        bool CanImpact() => source.IsCurrent && !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && TargetCurrent()
+            && !p.Dead && (m.CrfDungeon is not { } run || run.IsMember(p));
+
         long session = ++_sessionIds;
         var use = new UseInSkillInfo
         {
-            SrcID = m.Uid, SkillID = m.Template.NormalSkill, TargetId = p.Role!.Id, TargetPos = p.Position.Clone(), Face = m.Face,
+            SrcID = m.Uid, SkillID = m.Template.NormalSkill, TargetId = targetRole.Id, TargetPos = p.Position.Clone(), Face = m.Face,
             SessionId = session, ChantMs = 0, SkillMs = m.Template.SkillMs, StartTime = Now,
         };
-        // Like a player's cast: a row with an _iSkillEffectLevel takes the HIGH_LEVEL route (the Phantom Realm and
-        // Valhalla Maya swings 4340001/5920101 have level 1). A normal attack never starts a boss-panel cooldown
-        // (31125 is for the boss's skills).
+        // _iSkillEffectLevel selects HIGH_LEVEL (Phantom Realm and Valhalla Maya swings 4340001/5920101).
         await SendMonsterTimelineAsync(m, use, highLevel: _data.Row("SkillConfig", m.Template.NormalSkill) is { } swingRow
             && GameData.Int(swingRow, "_iSkillEffectLevel") > 0);
-        ScheduleRuntime(m.WorldScene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
+        if (!CanImpact()) return;
+        ScheduleRuntime(source.Scene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
         {
-            if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || p.Dead || p.Role == null || p.SceneLoading || p.WorldScene != m.WorldScene) return;
-            if (m.EncounterUnavailable || !ReferenceEquals(p.Role, targetRole) || p.WorldScene != targetScene
-                || p.SceneGeneration != targetGeneration || !ReferenceEquals(p.Attachment, targetLease)
-                || targetLease?.Cancelled == true) return;
+            if (!CanImpact() || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p)) return;
             if (MonsterService.Distance(m, p) > m.Template.AttackRange + 2f || !_buffs.CanSeePosition(m, p.Position)) return; // stepped away
-            // The hit reads the target's sheet several times (defence, damage commit, totems, cards, pets); like a cast it
-            // may reuse it while nothing it depends on changes (#484: every read was a full rebuild).
+            // Reuse the defender's stats for damage and reactions until an input changes (#484).
             _character.ReuseStatsInThisWork(p);
             var stats = _character.Stats(p);
             var attacker = MonsterFighter(m);
@@ -681,34 +681,47 @@ public sealed partial class CombatService : IGameTicker
             damage = ScaleMonsterDamage(damage, m.DamageRatio);
             damage = MonsterBuffDamage(m, row, damage);
             foreach (var adjust in MonsterDamageAdjusters.Handlers) damage = adjust(m, damage, true);
-            if (damage > 0) foreach (var modifier in IncomingDamageAdjusters.Handlers) damage = Math.Max(0, await modifier(m, p, result, damage));
-            var committed = await CommitPlayerDamageAsync(p, damage, row,
-                () => !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && ReferenceEquals(p.Role, targetRole)
-                    && p.WorldScene == targetScene && m.WorldScene == targetScene
-                    && p.SceneGeneration == targetGeneration && ReferenceEquals(p.Attachment, targetLease)
-                    && targetLease?.Cancelled != true && (m.CrfDungeon is not { } run || run.IsMember(p)),
-                sourceElement: m.Template.Element, directHit: true);
-            if (committed == null) return;
-            (damage, long hp, _, long shieldDamage) = committed.Value;
-            try
-            {
-                Taken.Invoke(m, p, damage, hp == 0);
-                await ReactToHitAsync(p, m, null, row, damage);
-                var hit = new SkillHitInfo
+            if (damage > 0)
+                foreach (var modifier in IncomingDamageAdjusters.Handlers)
                 {
-                    SrcID = m.Uid, SkillId = m.Template.NormalSkill, ShowPoint = 1000002, SessionId = session, SrcElement = m.Template.Element,
-                    Dsts = { new DamageInfo { DstID = p.Role.Id, Damage = damage, SheildDamage = shieldDamage, HitResult = result, DstElement = ArmorElement(p), IsDead = hp == 0 } },
-                };
-                await _world.ToUnitViewersAsync(m, SkillHit, hit);
-                if (!m.Viewers.Contains(p)) await p.SendGameAsync(SkillHit, hit);
-                await _character.SetHpSpAsync(p, null, null); // publish the reserved/current HP; never undo a later hit
-                await TakenAsync.InvokeAsync(m, p, damage);
-                await FightingAsync(p);
-                await FightingAsync(m);
-                if (hp == 0) await PlayerDiesAsync(p);
-            }
-            finally { if (hp == 0) ReleaseDeathPublication(p); }
+                    if (!CanImpact()) return;
+                    damage = Math.Max(0, await modifier(m, p, result, damage));
+                }
+            var committed = await CommitPlayerDamageAsync(p, damage, row, CanImpact,
+                sourceElement: m.Template.Element, directHit: true, ordinaryTargetCurrent: TargetCurrent);
+            if (committed == null) return;
+            await PublishOrdinarySwingAsync(m, p, source, targetRole.Id, TargetCurrent, row, session, result, committed.Value);
         });
+    }
+
+    private async Task PublishOrdinarySwingAsync(MonsterUnit m, GameSession p, WorldUnit.Membership source,
+        long targetId, Func<bool> targetCurrent, JsonElement? row, long session, DamageHitResult result,
+        (long Damage, long Hp, long Effective, long ShieldDamage) committed)
+    {
+        var (damage, hp, _, shieldDamage) = committed;
+        try
+        {
+            if (!targetCurrent()) return;
+            Taken.Invoke(m, p, damage, hp == 0);
+            if (source.IsCurrent && targetCurrent()) await ReactToHitAsync(p, m, null, row, damage);
+            if (!targetCurrent()) return;
+            var hit = new SkillHitInfo
+            {
+                SrcID = m.Uid, SkillId = m.Template.NormalSkill, ShowPoint = 1000002, SessionId = session, SrcElement = m.Template.Element,
+                Dsts = { new DamageInfo { DstID = targetId, Damage = damage, SheildDamage = shieldDamage, HitResult = result,
+                    DstElement = ArmorElement(p), IsDead = hp == 0 } },
+            };
+            bool targetInBroadcast = source.IsCurrent && m.Viewers.Contains(p);
+            if (source.IsCurrent) await _world.ToUnitViewersAsync(m, SkillHit, hit);
+            if (targetCurrent() && !targetInBroadcast) await p.SendGameAsync(SkillHit, hit);
+            if (!targetCurrent()) return;
+            await _character.SetHpSpAsync(p, null, null); // publish the reserved/current HP; never undo a later hit
+            if (source.IsCurrent && targetCurrent()) await TakenAsync.InvokeAsync(m, p, damage);
+            if (targetCurrent()) await FightingAsync(p);
+            if (source.IsCurrent) await FightingAsync(m);
+            if (hp == 0 && targetCurrent()) await PlayerDiesAsync(p);
+        }
+        finally { if (hp == 0) ReleaseDeathPublication(p); }
     }
 
     /// <summary>PetFloorConfig attribute 215/per_dmg applies after the ordinary damage formula (inferred application).</summary>
@@ -717,7 +730,7 @@ public sealed partial class CombatService : IGameTicker
 
     /// <summary>One protected HP transition for monster and event hits; reserve lethal state before publication.</summary>
     internal async Task<(long Damage, long Hp, long Effective, long ShieldDamage)?> CommitPlayerDamageAsync(GameSession target, long damage, JsonElement? row,
-        Func<bool>? valid = null, int sourceElement = 1, bool directHit = false, bool shared = false)
+        Func<bool>? valid = null, int sourceElement = 1, bool directHit = false, bool shared = false, Func<bool>? ordinaryTargetCurrent = null)
     {
         var targetRole = target.Role;
         using var held = await CharacterService.Lock(target);
@@ -727,24 +740,25 @@ public sealed partial class CombatService : IGameTicker
         if (damage > 0 && target.Activities.InCutScene && target.Activities.CutSceneSinceMs > 0 && Now - target.Activities.CutSceneSinceMs <= CutSceneProtectionMs) damage = 0;
         if (damage > 0) foreach (var adjust in PlayerDamageAdjusters.Handlers) damage = adjust(target, row, directHit, damage);
         if (!shared) damage = ShareDevotedDamage(target, damage); // a share a guardian takes is not passed on again
-        // A missed/fully absorbed hit must not spend a finite Safety Wall charge.
-        // GmUnlimit's invincibility (inferred): the hit lands as 0, like a Safety Wall.
+        // Only damaging hits spend a Safety Wall charge. GmUnlimit also produces a zero hit (inferred).
         if (damage > 0 && ((target.GmCombat & GmCombatSwitches.Unlimited) != 0 || _buffs.HasForbidden(target, ForbiddenState.Damage)
             || await GroundProtectsAsync(target, row))) damage = 0;
+        var effectCurrent = ordinaryTargetCurrent != null ? valid : null;
+        if (effectCurrent?.Invoke() == false) return null;
         if (row is { } incomingSkill) damage = PetCombat.GuardianNormalAttackResistance(target, incomingSkill, damage);
         // (inferred) Support damage reductions precede the finite shield and lethal-hit handling.
         damage = PetCombatService.ApplyPetSupportResistance(damage, target.Buffs.Where(b => b.ExpireMs > Now
                 && (b.SourceId is >= TowerPetUnit.UidBase and < TowerPetUnit.UidLimit || b.IsGuardianOwned))
             .SelectMany(b => b.Changes).Select(c => (c.Attr, c.Value)), row, sourceElement);
         long beforeShield = damage;
-        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row));
+        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row), effectCurrent);
         long shieldDamage = beforeShield - damage;
         if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
         long before = _character.Stats(target)[2000];
         long floor = PetCombat.GuardianHpFloor(target, before);
         if (floor > 0) damage = Math.Min(damage, Math.Max(0, before - floor));
         long hp = Math.Max(0, before - damage);
-        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target);
+        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target, effectCurrent, ordinaryTargetCurrent);
         if (prevented) hp = _character.Stats(target)[2000];
         if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
         target.CurrentHp = hp;

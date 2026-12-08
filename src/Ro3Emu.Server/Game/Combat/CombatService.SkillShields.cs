@@ -5,7 +5,7 @@ namespace Ro3Emu.Server.Game;
 /// <summary>
 /// The shields of player skills: a _kBuff1 buff that <see cref="SkillShieldRules"/> names a shield gets its amount from
 /// the caster's (or the recipient's) attributes when it is applied, through the finite shield the pet shields use
-/// (property 2003, consumed before HP by <see cref="BuffService.AbsorbAsync(GameSession, long, bool)"/>).
+/// (property 2003, consumed before HP by <see cref="BuffService.AbsorbAsync(GameSession, long, bool, Func{bool})"/>).
 /// </summary>
 public sealed partial class CombatService
 {

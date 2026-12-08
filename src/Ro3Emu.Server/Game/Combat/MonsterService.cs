@@ -656,7 +656,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     {
         if (!MayEngage(m, target)) return;
         bool entering = m.Target == null;
-        if (entering) m.NextSwingMs = NowMs + 300;
+        if (entering) PrimeOrdinarySwing(m);
         Hate(m, target); // MonsterService.Hatred
         // Engaged already, it keeps its target: only hatred turns it (AddHatred).
         if (entering) SetTarget(m, target);
@@ -706,7 +706,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         if (m.Dead || m.Hp <= 0 || target.Dead || target.Hp <= 0 || m.InstanceId == 0 || m.WorldScene != target.WorldScene) return;
         if (m.PetTarget == null)
         {
-            m.NextSwingMs = NowMs + 300;
+            PrimeOrdinarySwing(m);
             if (m.Target == null) LeaveRoute(m); // MonsterService.March
         }
         if (m.PetTarget != target) EndDetour(m);
@@ -740,17 +740,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         if (dist <= m.Template.AttackRange + 0.5f && LineOfFire(m, target.X, target.Z))
         {
             EndDetour(m);
-            if (m.Moving)
-            {
-                m.Moving = false;
-                SendStop(m, now);
-            }
-            if (now >= m.NextSwingMs && AttackPet != null)
-            {
-                m.NextSwingMs = now + m.SwingIntervalMs;
-                m.Face = Angle(m.X, m.Z, target.X, target.Z);
-                _loop.TrackRuntimeDetached("monster pet attack", () => AttackPet(m, target));
-            }
+            AdmitOrdinarySwing(m, target, target.X, target.Z, now, AttackPet, "monster pet attack");
             return;
         }
         if (m.Template.SpeedCm <= 0) return;
@@ -808,7 +798,7 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
         if (inReach)
         {
             EndDetour(m);
-            Swing(m, target, now);
+            AdmitOrdinarySwing(m, target, target.Position.X, target.Position.Z, now, Attack, "monster attack");
             return;
         }
         if (m.Template.SpeedCm <= 0) return;
@@ -866,21 +856,30 @@ public sealed partial class MonsterService : IMonsterBrain, IGameTicker
     private static bool OutOfLeash(MonsterUnit m, float x, float z) =>
         Distance(LeashX(m), LeashZ(m), x, z) > m.Template.LeashDistance + (m.Template.SpeedCm > 0 ? m.Template.AttackRange + ReachSlack : 0);
 
-    /// <summary>In reach of its player: stand and swing when the swing interval allows.</summary>
-    private void Swing(MonsterUnit m, GameSession target, long now)
+    private const int FirstOrdinarySwingMs = 300; // Inferred delay when a fight first takes hold.
+
+    private void PrimeOrdinarySwing(MonsterUnit m) => m.NextSwingMs = NowMs + FirstOrdinarySwingMs;
+
+    /// <summary>In reach: stop, then commit one ordinary swing if the cadence and cast hold allow it.</summary>
+    private void AdmitOrdinarySwing<T>(MonsterUnit m, T target, float x, float z, long now,
+        Func<MonsterUnit, T, Task>? attack, string origin)
     {
         if (m.Moving)
         {
             m.Moving = false;
             SendStop(m, now);
         }
-        if (now >= m.NextSwingMs && Attack != null)
-        {
-            m.NextSwingMs = now + m.SwingIntervalMs;
-            m.Face = Angle(m.X, m.Z, target.Position.X, target.Position.Z);
-            _loop.TrackRuntimeDetached("monster attack", () => Attack(m, target));
-        }
+        if (m.BusyUntilMs > now || now < m.NextSwingMs || attack == null) return;
+
+        // Stock cadence is consumed even when the combat executor refuses the hit.
+        m.NextSwingMs = now + m.SwingIntervalMs;
+        m.Face = Angle(m.X, m.Z, x, z);
+        DispatchOrdinarySwing(m, target, attack, origin);
     }
+
+    // Allocate the detached-work closure only on admission, never on a tick waiting for cadence.
+    private void DispatchOrdinarySwing<T>(MonsterUnit m, T target, Func<MonsterUnit, T, Task> attack, string origin) =>
+        _loop.TrackRuntimeDetached(origin, () => attack(m, target));
 
     /// <summary>
     /// The target hid (Hiding, Cloaking, Camouflage: "invisible and untargetable"), which the client gives no monster rule

@@ -117,6 +117,7 @@ public sealed partial class World(IAoiSink sink, GameLoop loop, ILogger<World> l
         {
             // Escort carts deliberately remove and re-add the same object in another scene.
             unit.Removed = false;
+            unit.MembershipGeneration++;
             Map(unit.WorldScene).Add(unit);
             List<GameSession> near;
             lock (_sync) near = [.. NearLocked(unit.WorldScene, unit.X, unit.Z)];
