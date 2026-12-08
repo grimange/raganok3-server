@@ -182,7 +182,11 @@ function facts(pairs) {
 // ---------------------------------------------------------------- API
 
 class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  constructor(message, status, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
 }
 
 async function api(method, path, payload, retried) {
@@ -203,7 +207,7 @@ async function api(method, path, payload, retried) {
   // now, so the login page shows instead of sending the browser back where it came from. A login's own 401 is a
   // wrong password or code, not an ended session.
   if (response.status === 401 && !path.startsWith('/api/login')) dropSession();
-  if (!response.ok) throw new ApiError(data.error || `The server answered ${response.status}.`, response.status);
+  if (!response.ok) throw new ApiError(data.error || `The server answered ${response.status}.`, response.status, data);
   return data;
 }
 

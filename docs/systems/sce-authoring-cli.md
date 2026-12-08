@@ -85,7 +85,9 @@ scectl release select --revision 1 --expect-selected 0 --dry-run
 
 ## Revision and draft boundary
 
-The managed service validates the complete candidate through the same loader, compatibility catalogue and recorded quest shapes used by Studio and startup. A stage atomically checks the latest revision unless you explicitly branch. Existing slot bytes must match the expected digest. A successful stage creates an immutable child revision in the shared store. It leaves the release selection and running revision unchanged. Selection uses the existing compare-and-set operation and startup activates the selected revision. Rollback preserves saved player state.
+Both interfaces use the same staging transaction. An ordinary stage or removal must name the latest saved revision as its base. The writer checks that base and creates the immutable child in the same transaction. A stale request creates no revision. The CLI reports exit 5 with `stale-base`. Studio receives HTTP 409 with `stale-base` and the latest revision reported by the writer. A historical child requires explicit branch intent via `--branch` or Studio’s branch confirmation. The child becomes the latest revision and includes only the chosen base plus the submitted change.
+
+The CLI checks the expected digest for an existing slot and validates the complete candidate with the same loader, compatibility catalogue and recorded quest shapes used by Studio and startup. Staging does not change the release selection or running revision. Selection uses the existing compare-and-set operation and startup activates the selected revision. Rollback preserves saved player state.
 
 Content Studio can stage a catalogue while assembling dependencies. The CLI guarded stage requires the entire candidate to pass validation. Studio's DL-01–DL-07 draft lifecycle applies to the signed-in account and originating browser tab. Browser-local unstaged drafts are invisible to the CLI. CLI release commands validate an immutable saved catalogue and compare the selection. Check the Studio workspace for pending drafts when coordinating a release across both tools. [Studio draft lifecycle](sce-content-studio.md#draft-lifecycle)
 
@@ -101,6 +103,7 @@ The opt-in fixture uses real CLI subprocesses, Chromium, a disposable managed ho
 | Shared history | Chromium opened revision 8, changed the Trail Guide manifest and staged revision 9. CLI diff identified the changed slot and returned both manifest texts. |
 | Select and activate | Selection changed from 0 to 9 while revision 0 was still running. After restart, revision 9 was running and the campaign passed quest, merchant, crafting, training, encounter and solo/cooperative dungeon checks. |
 | Recover and roll back | A committed stage with a dropped response returned exit 8. The CLI found revision 10 as a child of 9 with the expected manifest digest. Selection remained 9 until rollback to 0 was applied. After restart, authored actors were absent and quest completion and training persisted. |
+| Shared admission | The stale Studio save returned HTTP 409 and left the pending text and history intact. After same-pack review, the next immutable child retained both edits. Different-pack reconciliation kept the other saved pack. Concurrent ordinary submissions from one base admitted one child. A historical child required confirmation and could hold an incomplete Studio draft, which the CLI rejected as a candidate. |
 
 ```sh
 studio_deps=$(mktemp -d)
@@ -112,8 +115,8 @@ RO3EMU_STUDIO_PLAYWRIGHT="$studio_deps/node_modules/playwright" \
 RO3EMU_STUDIO_RESULTS="$results/browser" RO3EMU_NO_CLIENT_DATA=1 \
 RO3EMU_TEST_PORT_RANGE=22000-24999 \
 dotnet test tests/Ro3Emu.Tests -c Release \
-  --filter 'FullyQualifiedName~SceCtlStages|FullyQualifiedName~ContentStudioBrowser|FullyQualifiedName~ManagedContent' \
+  --filter 'FullyQualifiedName~SceCtl|FullyQualifiedName~ContentStudioBrowser|FullyQualifiedName~ManagedContent' \
   --logger 'trx;LogFileName=desktop.trx' --results-directory "$results"
 ```
 
-The results directory contains the TRX, CLI command traces and browser screenshots. Use a fresh results directory when repeating the test. You can set `RO3EMU_STUDIO_CHROMIUM` to an installed Chromium-compatible executable. [CLI qualification driver](../../tests/Ro3Emu.Tests/Fixtures/SceCtl/qualify.cjs) · [Host and gameplay checks](../../tests/Ro3Emu.Tests/StoryOptionalSandboxTests.SceCtl.cs)
+The results directory contains the TRX, CLI command traces and browser screenshots. The shared-admission fixture writes its trace to `browser/revision-admission/admission.log` and captures stale refusal, same-pack reconciliation and explicit branching. It checks simultaneous submissions through both interfaces, the winning revision’s parent, draft recovery after a dropped response, and deliberate staging of an incomplete Studio catalogue. Use a fresh results directory when repeating the test. You can set `RO3EMU_STUDIO_CHROMIUM` to an installed Chromium-compatible executable. [CLI qualification driver](../../tests/Ro3Emu.Tests/Fixtures/SceCtl/qualify.cjs) · [Shared-admission browser and CLI scenarios](../../tests/Ro3Emu.Tests/Fixtures/ContentStudio/revision-admission.cjs) · [Host and gameplay checks](../../tests/Ro3Emu.Tests/StoryOptionalSandboxTests.SceCtl.cs)

@@ -8,7 +8,7 @@ public sealed partial class PanelSite
     // A 1 MiB manifest encoded as a JSON string can use six characters per input byte.
     private const int CrfBodyLimit = 6 * 1024 * 1024 + MaxBody;
     private const string CrfRoot = "/api/admin/content";
-    private sealed record StageContent(long? Parent, string? Slot, string? Manifest, bool Remove);
+    private sealed record StageContent(long? Parent, string? Slot, string? Manifest, bool Remove, bool AllowBranch);
     private sealed record ChangeContent(long? Parent, string? Slot, string? Manifest, bool Remove, string? ExpectedDigest, bool AllowBranch);
     private sealed record SelectContent(long? Revision, long? Expected);
 
@@ -47,7 +47,8 @@ public sealed partial class PanelSite
         if (form.Remove && form.ExpectedDigest == null)
             throw new PanelRefusalException("Removing a slot requires the expected SHA-256 digest.");
         var change = new PanelCrfChange(form.Parent.Value, slot, form.Manifest, form.ExpectedDigest, form.AllowBranch);
-        return Reply.Ok(await content.ChangeAsync(call.Signed, change, stage));
+        var result = await content.ChangeAsync(call.Signed, change, stage);
+        return Reply.Ok(new { result.Valid, result.Code, result.Error, result.Revision });
     }
 
     private static Task<Reply> FindContentAssets(IPanelCrfContent content, Call call)
@@ -74,8 +75,9 @@ public sealed partial class PanelSite
         var form = await BodyAsync<StageContent>(call, CrfBodyLimit);
         if (form is not { Parent: >= 0, Slot: { } slot } || form.Remove == (form.Manifest != null))
             throw new PanelRefusalException("Provide a base revision and slot with a manifest or request removal.");
-        long revision = await content.StageAsync(call.Signed, form.Parent.Value, slot, form.Manifest);
-        return Reply.Ok(new { revision });
+        var result = await content.StageDraftAsync(call.Signed, form.Parent.Value, slot, form.Manifest, form.AllowBranch);
+        return result.Valid ? Reply.Ok(new { result.Revision })
+            : new(StatusCodes.Status409Conflict, new { result.Error, result.Code, result.Latest });
     }
 
     private static async Task<Reply> SelectContentAsync(IPanelCrfContent content, Call call)

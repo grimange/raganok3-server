@@ -58,10 +58,19 @@ async function crfAuthor({ info, packs }, slot, origin, position, account) {
       h('p', null, 'This slot has multiple drafts. Open one to review its base and continue editing.'),
       studioDraftList(drafts, info.id, packs)));
   }
-  const manifest = slot ? (await crfManifest(info.id, slot)).manifest : null;
+  const manifest = slot && (!pending || packs.some(pack => pack.slot === slot))
+    ? (await crfManifest(info.id, slot)).manifest : null;
   const compare = pending && slot && pending.base !== info.id;
-  const conflict = compare && (await crfManifest(pending.base, slot)).manifest !== manifest;
+  const conflict = compare && await crfDraftBaseManifest(pending.base, slot) !== manifest;
   return crfEditor(info.id, slot, manifest, packs, position, account, pending, conflict);
+}
+
+async function crfDraftBaseManifest(revision, slot) {
+  try { return (await crfManifest(revision, slot)).manifest; }
+  catch (error) {
+    if (error.status !== 404) throw error;
+    return null;
+  }
 }
 
 function crfHeader({ info: { id: revision }, packs }, slot, active, overview, position, origin, account) {

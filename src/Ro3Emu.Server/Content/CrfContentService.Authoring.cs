@@ -21,10 +21,17 @@ internal sealed partial class CrfContentService
         CrfQuestActivationPlan activation;
         try { activation = new(CrfQuestActivationPlan.Shapes(Load(candidate))); }
         catch (InvalidOperationException error) { return new(false, "invalid-content", error.Message); }
+        if (stage) return await StageAsync(admin, change.Parent, change.Slot, body, change.AllowBranch, activation);
         var guard = new CrfContentAuthoringGuard(change.AllowBranch, change.Parent, activation);
-        if (!stage) return await accounts.ReadPanelAsync<PanelCrfChangeResult>(new CrfContentPreviewRead(guard));
-        var write = new CrfContentStagePlan(change.Parent, change.Slot, body, Digest(body), Now, admin);
-        return await accounts.WriteAsync<PanelCrfChangeResult>(new CrfContentGuardedStagePlan(guard, write));
+        return await accounts.ReadPanelAsync<PanelCrfChangeResult>(new CrfContentPreviewRead(guard));
+    }
+
+    private Task<PanelCrfChangeResult> StageAsync(string admin, long parent, string slot, byte[]? body, bool allowBranch,
+        CrfQuestActivationPlan? activation)
+    {
+        var guard = new CrfContentAuthoringGuard(allowBranch, parent, activation);
+        var write = new CrfContentStagePlan(parent, slot, body, Digest(body), Now, admin);
+        return accounts.WriteAsync<PanelCrfChangeResult>(new CrfContentGuardedStagePlan(guard, write));
     }
 
     private static byte[]? ManifestBytes(string slot, string? manifest)

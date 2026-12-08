@@ -8,7 +8,7 @@ public interface IPanelCrfContent
     Task<IReadOnlyList<PanelCrfRevisionInfo>> HistoryAsync(long? before);
     Task<PanelCrfRevision?> RevisionAsync(long id);
     Task<string?> ManifestAsync(long id, string slot);
-    Task<long> StageAsync(string admin, long parent, string slot, string? manifest);
+    Task<PanelCrfChangeResult> StageDraftAsync(string admin, long parent, string slot, string? manifest, bool allowBranch);
     Task<PanelCrfValidation> ValidateAsync(long id);
     Task<PanelCrfChangeResult> ChangeAsync(string admin, PanelCrfChange change, bool stage);
     Task SelectAsync(string admin, long id, long expected);
@@ -27,4 +27,5 @@ public sealed record PanelCrfCatalogueEntry(long Id, string Name);
 public sealed record PanelCrfCapabilities(int AuthoringApi, int MinSchema, int MaxSchema, int MaxManifestBytes, int MaxPacks,
     int CatalogueLimit, int HistoryPageSize, IReadOnlyList<string> CatalogueKinds);
 public sealed record PanelCrfChange(long Parent, string Slot, string? Manifest, string? ExpectedDigest, bool AllowBranch);
-public sealed record PanelCrfChangeResult(bool Valid, string? Code = null, string? Error = null, long? Revision = null);
+public sealed record PanelCrfChangeResult(bool Valid, string? Code = null, string? Error = null, long? Revision = null,
+    long? Latest = null);

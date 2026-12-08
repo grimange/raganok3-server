@@ -87,10 +87,12 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.Http.GetAsync(catalogue)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.Http.GetAsync(capabilities)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.PostAsync(stage, candidate)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await visitor.PostAsync(ContentApi + "/revisions", candidate)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await visitor.PostAsync(ContentApi + "/selection", new { revision = 0, expected = 0 })).StatusCode);
         editor.Csrf = "wrong-token";
         Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync(ContentApi + "/selection", new { revision = 0, expected = 0 })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync(stage, candidate)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync(ContentApi + "/revisions", candidate)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await editor.Http.GetAsync("/api/admin/server")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await editor.RegisterAsync("other", "local-password")).StatusCode);
         using var gameHttp = new HttpClient { BaseAddress = new(host.Http) };
@@ -210,7 +212,14 @@ public sealed partial class StoryOptionalSandboxTests
     private static async Task AssertManagedDependencyAsync(PanelBrowser editor, string manifest, long original)
     {
         string dependent = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentPacks", "waystation", "manifest.json"));
-        long orphan = await StageManagedAsync(editor, 0, "waystation", dependent);
+        var stale = await editor.PostAsync(ContentApi + "/revisions", new { parent = 0, slot = "waystation", manifest = dependent });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var diagnostic = await stale.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("stale-base", diagnostic.GetProperty("code").GetString());
+        Assert.Equal(original, diagnostic.GetProperty("latest").GetInt64());
+
+        long orphan = await StageManagedAsync(editor, 0, "waystation", dependent, allowBranch: true);
+        Assert.Equal(original + 1, orphan);
         var report = await ValidateManagedAsync(editor, orphan);
         Assert.False(report.Valid);
         Assert.Contains("waystation/manifest.json", report.Error, StringComparison.Ordinal);
@@ -233,16 +242,18 @@ public sealed partial class StoryOptionalSandboxTests
 
     private static async Task AssertManagedShapeConflictAsync(PanelBrowser editor, string manifest, long original)
     {
-        long incompatible = await StageManagedAsync(editor, original, ContentSlot, manifest.Replace(Patrol, "new-patrol", StringComparison.Ordinal));
+        long incompatible = await StageManagedAsync(editor, original, ContentSlot,
+            manifest.Replace(Patrol, "new-patrol", StringComparison.Ordinal), allowBranch: true);
         var report = await ValidateManagedAsync(editor, incompatible);
         Assert.False(report.Valid);
         Assert.Contains("incompatible quest", report.Error, StringComparison.Ordinal);
         await AssertManagedRefusalAsync(editor, incompatible, original, "new quest ID");
     }
 
-    private static async Task<long> StageManagedAsync(PanelBrowser editor, long parent, string slot, string manifest)
+    private static async Task<long> StageManagedAsync(PanelBrowser editor, long parent, string slot, string manifest,
+        bool allowBranch = false)
     {
-        var response = await editor.PostAsync(ContentApi + "/revisions", new { parent, slot, manifest });
+        var response = await editor.PostAsync(ContentApi + "/revisions", new { parent, slot, manifest, allowBranch });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         long revision = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("revision").GetInt64();
         var stored = await editor.GetJsonAsync(ManagedRevisionPath(revision) + "/packs/" + slot);

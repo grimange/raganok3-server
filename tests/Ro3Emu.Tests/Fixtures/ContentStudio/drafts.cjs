@@ -26,9 +26,13 @@ async function verifyDraftLifecycle(page, { base, revision, driver, screenshot }
     return raw.inputValue();
   }
 
-  async function savedRevision() {
+  async function savedRevision(historical = false) {
     const before = new URL(page.url()).searchParams.get('revision');
     await stage.click();
+    if (historical) {
+      await d.button('Stage as historical branch').click();
+      await d.button('Confirm historical branch').click();
+    }
     await page.waitForURL(url => url.searchParams.get('revision') !== before);
     await page.getByText('Saved revision', { exact: true }).waitFor();
     return new URL(page.url()).searchParams.get('revision');
@@ -74,7 +78,7 @@ async function verifyDraftLifecycle(page, { base, revision, driver, screenshot }
   await pending(2);
   await page.getByText('Pending drafts (2)', { exact: true }).click();
   await screenshot(page, '11-two-pending-drafts');
-  const first = await savedRevision();
+  const first = await savedRevision(true);
 
   await pending(1);
   await validate();
@@ -124,7 +128,7 @@ async function verifyDraftLifecycle(page, { base, revision, driver, screenshot }
   await d.button('Use this revision as draft base').click();
   await d.button('Confirm draft base').click();
   await conflict.waitFor({ state: 'hidden' });
-  const resolved = await savedRevision();
+  const resolved = await savedRevision(true);
   assert.equal(await advanced(), nextLocal);
   await open(branch, waystation);
   assert.equal(await advanced(), divergent);

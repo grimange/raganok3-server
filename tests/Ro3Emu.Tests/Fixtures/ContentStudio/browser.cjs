@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { verifyDraftLifecycle } = require('./drafts.cjs');
+const { verifyRevisionAdmission } = require('./revision-admission.cjs');
 const { chromium } = require(process.env.RO3EMU_STUDIO_PLAYWRIGHT || 'playwright');
 
 const [base, phase, output, revision] = process.argv.slice(2);
@@ -298,7 +299,8 @@ async function editCliRevision(page) {
 
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.RO3EMU_STUDIO_CHROMIUM });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: 'light' });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: 'light' });
+  const page = await context.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -307,6 +309,7 @@ async function run() {
     if (phase === 'author') await authorCampaign(page);
     else if (phase === 'drafts') await verifyDraftLifecycle(page, { base, revision, driver, screenshot });
     else if (phase === 'cli-edit') await editCliRevision(page);
+    else if (phase === 'admission') await verifyRevisionAdmission(page, { base, output, driver, screenshot, fixture });
     else if (phase === 'rollback') {
       await driver(page).view('Players').click();
       await page.getByLabel('Character', { exact: true }).fill('StudioAuthor');

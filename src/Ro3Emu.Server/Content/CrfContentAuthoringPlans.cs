@@ -4,9 +4,9 @@ using Ro3Emu.Server.Accounts.Persistence;
 
 namespace Ro3Emu.Server.Content;
 
-internal sealed class CrfContentAuthoringGuard(bool allowBranch, long parent, CrfQuestActivationPlan activation)
+internal sealed class CrfContentAuthoringGuard(bool allowBranch, long parent, CrfQuestActivationPlan? activation)
 {
-    internal int Bytes => 128 + activation.Bytes;
+    internal int Bytes => 128 + (activation?.Bytes ?? 0);
 
     internal PanelCrfChangeResult? Check(SqliteConnection db, SqliteTransaction tx)
     {
@@ -14,9 +14,10 @@ internal sealed class CrfContentAuthoringGuard(bool allowBranch, long parent, Cr
         {
             long latest = CrfContentSql.Latest(db, tx);
             if (latest != parent)
-                return new(false, "stale-base", FormattableString.Invariant($"Latest revision is {latest}. Review it before staging from a new base."));
+                return new(false, "stale-base", FormattableString.Invariant($"Latest revision is {latest}. Review it before staging from a new base."),
+                    Latest: latest);
         }
-        try { activation.Validate(db, tx); }
+        try { activation?.Validate(db, tx); }
         catch (InvalidOperationException error) { return new(false, "invalid-content", error.Message); }
         return null;
     }

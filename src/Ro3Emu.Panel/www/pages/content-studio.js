@@ -23,6 +23,7 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
   const status = h('span', { role: 'status', class: 'studio-save-status' });
   const alert = h('p', { role: 'alert', class: 'form-error studio-editor-error', hidden: true });
   const dialog = h('div');
+  const recovery = h('div', { class: 'studio-draft-conflict stack', hidden: true });
   const workspace = h('div', { class: 'studio-workspace' });
   const error = message => { alert.textContent = message ?? ''; alert.hidden = !message; };
   const slotInput = h('input', { class: 'input', id: 'studio-slot', name: 'slot', maxlength: 64, value: draft.slot,
@@ -36,7 +37,12 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
       navigate(crfRevisionLink(revision, slot, { new: slot ? null : 1 }), true);
       return;
     }
+    if (slot && manifest == null) {
+      navigate(crfRevisionLink(revision), true);
+      return;
+    }
     conflict = false;
+    recovery.hidden = true;
     reset();
     show('structured');
     status.textContent = 'Local draft discarded.';
@@ -81,7 +87,8 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
   const conflictBox = h('section', { class: 'studio-draft-conflict stack', 'aria-label': 'Draft conflict' },
     h('p', { class: 'form-error' }, 'The saved manifest differs from this draft’s base. Review it before staging.'),
     h('details', null, h('summary', null, 'Compare saved manifest'),
-      h('textarea', { class: 'input mono', rows: 8, readonly: true, 'aria-label': 'Saved manifest in this revision' }, base)),
+      manifest == null ? h('p', null, 'This revision has no saved manifest for ' + slot + '.')
+        : h('textarea', { class: 'input mono', rows: 8, readonly: true, 'aria-label': 'Saved manifest in this revision' }, manifest)),
     useBase, pending && link(crfRevisionLink(draft.base, slot, { draft: pending.origin }),
       { class: 'btn secondary sm' }, 'Open draft base revision'));
 
@@ -114,7 +121,7 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
       revision, slot, packs, root, position, confirm: ask,
       changed: () => { draft.raw = JSON.stringify(root, null, 2); keep(); },
       newSlot: slot ? null : studioLabeled('Pack slot', 'slot', slotInput),
-      packTools: slot ? removeSlot : null,
+      packTools: manifest == null ? null : removeSlot,
       canChooseVersion: manifest == null && draft.raw === JSON.stringify(studioBlank(root.schemaVersion), null, 2),
       chooseVersion: version => { draft.raw = JSON.stringify(studioBlank(version), null, 2); keep(); show('structured'); },
     });
@@ -147,10 +154,36 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
         studioLabeled('Import a manifest file', 'import', file)));
   }
 
-  async function stage(remove) {
+  function stageRefused(failure, remove) {
+    if (!editor.isConnected) {
+      toast('Unable to stage revision. ' + failure.message);
+      return;
+    }
+    const details = failure.details;
+    if (details?.code === 'stale-base') {
+      const target = () => editingDraft ? crfRevisionLink(details.latest, slot,
+        { draft: pending?.origin ?? revision, new: slot ? null : 1, category: position.category, record: position.record })
+        : crfRevisionLink(details.latest);
+      const branch = studioButton('Stage as historical branch', async () => {
+        const message = 'Create a new latest revision from revision ' + revision
+          + '? Changes saved only in later revisions will be excluded.';
+        if (await ask(message, 'Confirm historical branch', branch)) await stage(remove, true);
+      });
+      recovery.replaceChildren(link(target(), { class: 'btn secondary sm',
+        onclick: event => { event.currentTarget.href = target(); } }, 'Open latest revision'), branch);
+      recovery.hidden = false;
+      error(failure.message);
+    } else if (!failure.status || failure.status >= 500) {
+      error('Staging was not confirmed. Review Revisions before retrying.');
+    } else {
+      error(failure.message);
+    }
+  }
+
+  async function stage(remove, allowBranch = false) {
     if (studioOperation || conflict || dialog.firstChild) return;
     if (remove && studioPendingDrafts(account).some(entry => entry.slot === slot)) return;
-    if (remove && !await ask('Stage a new revision without ' + slot + '?', 'Stage slot removal', removeSlot)) return;
+    if (remove && !allowBranch && !await ask('Stage a new revision without ' + slot + '?', 'Stage slot removal', removeSlot)) return;
     if (studioOperation || !editor.isConnected) return;
     const destination = slot ?? draft.slot.trim();
     if (!destination || (!slot && packs.some(pack => pack.slot === destination))) {
@@ -164,19 +197,20 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
       return;
     }
     error(null);
+    recovery.hidden = true;
     const submitted = studioReadDraft(key);
     studioSetOperation(true);
     stageButton.classList.add('busy');
     try {
       const { revision: next } = await api('POST', crfApi + '/revisions',
-        { parent: revision, slot: destination, manifest: remove ? null : draft.raw, remove });
+        { parent: revision, slot: destination, manifest: remove ? null : draft.raw, remove, allowBranch });
+      if (!Number.isSafeInteger(next) || next <= revision) throw new Error('No valid staging receipt.');
       if (submitted && studioReadDraft(key) === submitted) studioWriteDraft(key, null);
       if (editor.isConnected) navigate(crfRevisionLink(next, remove ? null : destination, remove ? {} :
         { category: position.category, record: position.record }));
       toast('Revision ' + next + ' staged. Validate it before selecting for restart.');
     } catch (failure) {
-      if (editor.isConnected) error(failure.message);
-      else toast('Unable to stage revision. ' + failure.message);
+      stageRefused(failure, remove);
     } finally {
       studioSetOperation(false);
       stageButton.classList.remove('busy');
@@ -211,7 +245,7 @@ function crfEditor(revision, slot, manifest, packs, position, account, pending, 
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Manifest editing mode' }, structured, advanced),
     h('span', { class: 'studio-toolbar-revision', 'aria-label': 'Working ' + crfRevisionLabel(revision) }, crfRevisionLabel(revision)),
     h('div', { class: 'studio-save' }, status, discard, stageButton)),
-  alert, dialog, conflictBox, formBody);
+  alert, dialog, recovery, conflictBox, formBody);
   studioWatchDrafts(editor, syncControls);
   show(position.field ? 'structured' : draft.mode);
   return editor;

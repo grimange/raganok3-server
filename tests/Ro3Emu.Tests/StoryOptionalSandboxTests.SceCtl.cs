@@ -48,6 +48,20 @@ public sealed partial class StoryOptionalSandboxTests
         await RunSceCtl(port, evidence, "restored");
     }
 
+    [SceCtlCampaignFact]
+    public async Task SceCtlAndStudioShareRevisionAdmission()
+    {
+        using var workshop = new WorkshopFixture();
+        using var dungeon = new DungeonFixture(CrossingKeep);
+        using var objective = new ObjectiveFixture();
+        int port = TestPorts.FreePort();
+        await using var host = await StartStudioHost(workshop, dungeon, objective, port);
+        using var editor = await ContentEditorAsync(host, port);
+        var evidence = Path.Combine(Path.GetFullPath(Environment.GetEnvironmentVariable(StudioResults)!), "revision-admission");
+        await RunStudioBrowser(port, "admission", evidence);
+        await AssertManagedSelectionAsync(editor, 0, 0);
+    }
+
     private static Task RunSceCtl(int port, string evidence, string phase)
     {
         var script = Path.Combine(AppContext.BaseDirectory, "Fixtures", "SceCtl", "qualify.cjs");

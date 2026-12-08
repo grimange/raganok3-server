@@ -41,11 +41,8 @@ internal sealed partial class CrfContentService(AccountStore accounts, WorldData
             ? Encoding.UTF8.GetString(body) : null;
     }
 
-    public Task<long> StageAsync(string admin, long parent, string slot, string? manifest)
-    {
-        byte[]? body = ManifestBytes(slot, manifest);
-        return accounts.WriteAsync<long>(new CrfContentStagePlan(parent, slot, body, Digest(body), Now, admin));
-    }
+    public Task<PanelCrfChangeResult> StageDraftAsync(string admin, long parent, string slot, string? manifest, bool allowBranch)
+        => StageAsync(admin, parent, slot, ManifestBytes(slot, manifest), allowBranch, null);
 
     public async Task<PanelCrfValidation> ValidateAsync(long id)
     {
