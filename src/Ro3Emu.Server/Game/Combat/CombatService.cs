@@ -26,6 +26,11 @@ public sealed class AttackLoop
     public DateTime WalkFromUtc { get; init; }
 }
 
+internal readonly record struct PlayerDamageCommit(long Damage, long Hp, long Effective, long ShieldDamage)
+{
+    internal List<ActiveBuff>? DeathBuffs { get; init; }
+}
+
 /// <summary>
 /// Combat: lock (31029), casts (31102) with the server-driven auto-attack loop, swings (31100) and
 /// hits at the template's hit moment (31101), HP through 31048 / 31008, the fight stance bit, monster attacks on players,
@@ -208,6 +213,7 @@ public sealed partial class CombatService : IGameTicker
     internal static bool SkillAreaContains(JsonElement row, Vec3 origin, Vec3 requested, float face, Vec3 point) =>
         PetCombatService.SkillAreaContains(row, origin, requested, face, point);
     internal static bool RaisesDamage(long attribute, int element) => PetCombatService.RaisesDamage(attribute, element);
+
     internal void ClearEventAttack(GameSession s) => _eventAttacks.Remove(s);
 
     // ---- effect, boss, buff-rule, and stealth facades (owned by CombatEffectsService) ----
@@ -252,7 +258,7 @@ public sealed partial class CombatService : IGameTicker
     internal (int Id, int Ms) MovementEffect(long scriptShow) => Effects.MovementEffect(scriptShow);
     internal static (int Id, int Ms, string Curve) FindMovementEffect(GameData data, long show) => CombatEffectsService.FindMovementEffect(data, show);
     internal Vec3 WalkableEnd(long sceneId, Vec3 start, float dx, float dz) => Effects.WalkableEnd(sceneId, start, dx, dz);
-    public Task ClearSkillsAsync(GameSession s) => Effects.ClearSkillsAsync(s);
+    public Task ClearSkillsAsync(GameSession s) => Casting.ClearSkillsAsync(s);
     internal Task<bool> GroundProtectsAsync(GameSession target, JsonElement? skill) => Effects.GroundProtectsAsync(target, skill);
     internal static bool InBossArea(BossSkill skill, Vec3 origin, Vec3 center, float face, float x, float z) =>
         CombatEffectsService.InBossArea(skill, origin, center, face, x, z);
@@ -642,31 +648,29 @@ public sealed partial class CombatService : IGameTicker
     {
         if (m.Dead || m.Hp <= 0 || m.EncounterUnavailable || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || Airborne(p)
             || m.CrfDungeon is { } dungeon && !dungeon.IsMember(p) || !_buffs.CanSeePosition(m, p.Position)) return;
-        var targetRole = p.Role;
-        if (targetRole == null) return;
-        long targetScene = p.WorldScene;
-        long targetGeneration = p.SceneGeneration;
-        var targetLease = p.Attachment;
+        if (p.Role is not { } targetRole) return;
+        var source = new WorldUnit.Membership(m);
+        var target = new GameSession.SceneLifetime(p);
+        if (!source.IsCurrent || !target.IsCurrent || target.Scene != source.Scene) return;
+        bool TargetCurrent() => target.IsCurrent;
+        bool CanImpact() => source.IsCurrent && !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && TargetCurrent()
+            && !p.Dead && (m.CrfDungeon is not { } run || run.IsMember(p));
+
         long session = ++_sessionIds;
         var use = new UseInSkillInfo
         {
-            SrcID = m.Uid, SkillID = m.Template.NormalSkill, TargetId = p.Role!.Id, TargetPos = p.Position.Clone(), Face = m.Face,
+            SrcID = m.Uid, SkillID = m.Template.NormalSkill, TargetId = targetRole.Id, TargetPos = p.Position.Clone(), Face = m.Face,
             SessionId = session, ChantMs = 0, SkillMs = m.Template.SkillMs, StartTime = Now,
         };
-        // Like a player's cast: a row with an _iSkillEffectLevel takes the HIGH_LEVEL route (the Phantom Realm and
-        // Valhalla Maya swings 4340001/5920101 have level 1). A normal attack never starts a boss-panel cooldown
-        // (31125 is for the boss's skills).
-        await SendMonsterTimelineAsync(m, use, highLevel: _data.Row("SkillConfig", m.Template.NormalSkill) is { } swingRow
-            && GameData.Int(swingRow, "_iSkillEffectLevel") > 0);
-        ScheduleRuntime(m.WorldScene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
+        // _iSkillEffectLevel selects HIGH_LEVEL (Phantom Realm and Valhalla Maya swings 4340001/5920101).
+        await Casting.SendMonsterTimelineAsync(m, use, highLevel: _data.Row("SkillConfig", m.Template.NormalSkill) is { } swingRow
+            && GameData.Int(swingRow, "_iSkillEffectLevel") > 0, extra: false, current: CanImpact);
+        if (!CanImpact()) return;
+        ScheduleRuntime(source.Scene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
         {
-            if (m.Dead || m.Hp <= 0 || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p) || p.Dead || p.Role == null || p.SceneLoading || p.WorldScene != m.WorldScene) return;
-            if (m.EncounterUnavailable || !ReferenceEquals(p.Role, targetRole) || p.WorldScene != targetScene
-                || p.SceneGeneration != targetGeneration || !ReferenceEquals(p.Attachment, targetLease)
-                || targetLease?.Cancelled == true) return;
+            if (!CanImpact() || _buffs.UnitForbidden(m, ForbiddenState.NormalAttack) || Stealthed(p)) return;
             if (MonsterService.Distance(m, p) > m.Template.AttackRange + 2f || !_buffs.CanSeePosition(m, p.Position)) return; // stepped away
-            // The hit reads the target's sheet several times (defence, damage commit, totems, cards, pets); like a cast it
-            // may reuse it while nothing it depends on changes (#484: every read was a full rebuild).
+            // Reuse the defender's stats for damage and reactions until an input changes (#484).
             _character.ReuseStatsInThisWork(p);
             var stats = _character.Stats(p);
             var attacker = MonsterFighter(m);
@@ -681,34 +685,62 @@ public sealed partial class CombatService : IGameTicker
             damage = ScaleMonsterDamage(damage, m.DamageRatio);
             damage = MonsterBuffDamage(m, row, damage);
             foreach (var adjust in MonsterDamageAdjusters.Handlers) damage = adjust(m, damage, true);
-            if (damage > 0) foreach (var modifier in IncomingDamageAdjusters.Handlers) damage = Math.Max(0, await modifier(m, p, result, damage));
-            var committed = await CommitPlayerDamageAsync(p, damage, row,
-                () => !m.Dead && m.Hp > 0 && !m.EncounterUnavailable && ReferenceEquals(p.Role, targetRole)
-                    && p.WorldScene == targetScene && m.WorldScene == targetScene
-                    && p.SceneGeneration == targetGeneration && ReferenceEquals(p.Attachment, targetLease)
-                    && targetLease?.Cancelled != true && (m.CrfDungeon is not { } run || run.IsMember(p)),
-                sourceElement: m.Template.Element, directHit: true);
+            if (damage > 0)
+                foreach (var modifier in IncomingDamageAdjusters.Handlers)
+                {
+                    if (!CanImpact()) return;
+                    damage = Math.Max(0, await modifier(m, p, result, damage));
+                }
+            var committed = await CommitPlayerDamageAsync(p, damage, row, CanImpact,
+                sourceElement: m.Template.Element, directHit: true, ordinaryTargetCurrent: TargetCurrent);
             if (committed == null) return;
-            (damage, long hp, _, long shieldDamage) = committed.Value;
-            try
+            await PublishOrdinarySwingAsync(m, p, source, targetRole.Id, target, row, session, result, committed.Value);
+        });
+    }
+
+    private async Task PublishOrdinarySwingAsync(MonsterUnit m, GameSession p, WorldUnit.Membership source,
+        long targetId, GameSession.SceneLifetime target, JsonElement? row, long session, DamageHitResult result,
+        PlayerDamageCommit committed)
+    {
+        var (damage, hp, _, shieldDamage) = committed;
+        bool TargetCurrent() => target.IsCurrent;
+        bool ReactionCurrent() => source.IsCurrent && TargetCurrent();
+        try
+        {
+            if (!TargetCurrent()) return;
+            if (ReactionCurrent())
             {
                 Taken.Invoke(m, p, damage, hp == 0);
-                await ReactToHitAsync(p, m, null, row, damage);
-                var hit = new SkillHitInfo
-                {
-                    SrcID = m.Uid, SkillId = m.Template.NormalSkill, ShowPoint = 1000002, SessionId = session, SrcElement = m.Template.Element,
-                    Dsts = { new DamageInfo { DstID = p.Role.Id, Damage = damage, SheildDamage = shieldDamage, HitResult = result, DstElement = ArmorElement(p), IsDead = hp == 0 } },
-                };
-                await _world.ToUnitViewersAsync(m, SkillHit, hit);
-                if (!m.Viewers.Contains(p)) await p.SendGameAsync(SkillHit, hit);
-                await _character.SetHpSpAsync(p, null, null); // publish the reserved/current HP; never undo a later hit
-                await TakenAsync.InvokeAsync(m, p, damage);
-                await FightingAsync(p);
-                await FightingAsync(m);
-                if (hp == 0) await PlayerDiesAsync(p);
+                await ReactToHitAsync(p, m, null, row, damage, ReactionCurrent);
             }
-            finally { if (hp == 0) ReleaseDeathPublication(p); }
-        });
+            if (!TargetCurrent()) return;
+            var hit = new SkillHitInfo
+            {
+                SrcID = m.Uid, SkillId = m.Template.NormalSkill, ShowPoint = 1000002, SessionId = session, SrcElement = m.Template.Element,
+                Dsts = { new DamageInfo { DstID = targetId, Damage = damage, SheildDamage = shieldDamage, HitResult = result,
+                    DstElement = ArmorElement(p), IsDead = hp == 0 } },
+            };
+            bool targetInBroadcast = m.Viewers.Contains(p);
+            var recipient = new GameSession.SceneRecipient(p);
+            await _world.ToUnitViewersAsync(m, SkillHit, hit, ReactionCurrent);
+            if (!targetInBroadcast)
+                await p.SendPreparedAsync(new PreparedMessage(SkillHit, hit), () => ReactionCurrent() && recipient.IsCurrent);
+            if (!TargetCurrent()) return;
+            await _character.SetHpSpAsync(p, null, null, TargetCurrent); // publish the reserved/current HP; never undo a later hit
+            await TakenAsync.InvokeAsync(m, p, damage, ReactionCurrent);
+            if (TargetCurrent()) await FightingAsync(p, TargetCurrent);
+            if (source.IsCurrent) await FightingAsync(m, () => source.IsCurrent);
+            if (hp == 0) await PlayerDiesAsync(p, TargetCurrent, committed.DeathBuffs);
+        }
+        finally
+        {
+            if (hp == 0)
+            {
+                ReleaseDeathPublication(p);
+                if (target.IsAttached && !TargetCurrent() && committed.DeathBuffs is { } cleared)
+                    _buffs.RefreshDeathBuffState(p, cleared);
+            }
+        }
     }
 
     /// <summary>PetFloorConfig attribute 215/per_dmg applies after the ordinary damage formula (inferred application).</summary>
@@ -716,8 +748,8 @@ public sealed partial class CombatService : IGameTicker
         : Math.Max(1, (long)Math.Round((decimal)damage * ratio / 10000m, MidpointRounding.AwayFromZero));
 
     /// <summary>One protected HP transition for monster and event hits; reserve lethal state before publication.</summary>
-    internal async Task<(long Damage, long Hp, long Effective, long ShieldDamage)?> CommitPlayerDamageAsync(GameSession target, long damage, JsonElement? row,
-        Func<bool>? valid = null, int sourceElement = 1, bool directHit = false, bool shared = false)
+    internal async Task<PlayerDamageCommit?> CommitPlayerDamageAsync(GameSession target, long damage, JsonElement? row,
+        Func<bool>? valid = null, int sourceElement = 1, bool directHit = false, bool shared = false, Func<bool>? ordinaryTargetCurrent = null)
     {
         var targetRole = target.Role;
         using var held = await CharacterService.Lock(target);
@@ -727,30 +759,47 @@ public sealed partial class CombatService : IGameTicker
         if (damage > 0 && target.Activities.InCutScene && target.Activities.CutSceneSinceMs > 0 && Now - target.Activities.CutSceneSinceMs <= CutSceneProtectionMs) damage = 0;
         if (damage > 0) foreach (var adjust in PlayerDamageAdjusters.Handlers) damage = adjust(target, row, directHit, damage);
         if (!shared) damage = ShareDevotedDamage(target, damage); // a share a guardian takes is not passed on again
-        // A missed/fully absorbed hit must not spend a finite Safety Wall charge.
-        // GmUnlimit's invincibility (inferred): the hit lands as 0, like a Safety Wall.
+        // Only damaging hits spend a Safety Wall charge. GmUnlimit also produces a zero hit (inferred).
         if (damage > 0 && ((target.GmCombat & GmCombatSwitches.Unlimited) != 0 || _buffs.HasForbidden(target, ForbiddenState.Damage)
             || await GroundProtectsAsync(target, row))) damage = 0;
+        var effectCurrent = ordinaryTargetCurrent != null ? valid : null;
+        if (effectCurrent?.Invoke() == false) return null;
         if (row is { } incomingSkill) damage = PetCombat.GuardianNormalAttackResistance(target, incomingSkill, damage);
         // (inferred) Support damage reductions precede the finite shield and lethal-hit handling.
         damage = PetCombatService.ApplyPetSupportResistance(damage, target.Buffs.Where(b => b.ExpireMs > Now
                 && (b.SourceId is >= TowerPetUnit.UidBase and < TowerPetUnit.UidLimit || b.IsGuardianOwned))
             .SelectMany(b => b.Changes).Select(c => (c.Attr, c.Value)), row, sourceElement);
         long beforeShield = damage;
-        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row));
+        List<Func<Task>>? publication = effectCurrent != null && damage > 0 && target.Buffs.Any(b => b.ShieldRemaining > 0) ? [] : null;
+        damage = await _buffs.AbsorbAsync(target, damage, SkillShieldRules.IsMagic(row), ordinaryTargetCurrent, publication);
         long shieldDamage = beforeShield - damage;
         if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
-        long before = _character.Stats(target)[2000];
+        var stats = _character.Stats(target);
+        long before = stats[AttributeId.Hp];
         long floor = PetCombat.GuardianHpFloor(target, before);
         if (floor > 0) damage = Math.Min(damage, Math.Max(0, before - floor));
         long hp = Math.Max(0, before - damage);
-        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target);
+        if (hp == 0 && effectCurrent != null) publication ??= [];
+        bool prevented = hp == 0 && await _buffs.TryPreventLethalAsync(target, effectCurrent, ordinaryTargetCurrent, publication);
+        if (ordinaryTargetCurrent?.Invoke() == false) return null;
         if (prevented) hp = _character.Stats(target)[2000];
-        if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || valid?.Invoke() == false) return null;
-        target.CurrentHp = hp;
-        if (hp == 0) ReserveDeathPublication(target);
+        if (!ReferenceEquals(target.Role, targetRole) || target.SceneLoading || !prevented && valid?.Invoke() == false) return null;
+        if (ordinaryTargetCurrent != null) CharacterStatsService.CommitCombatHp(target, hp, stats);
+        else target.CurrentHp = hp;
+        List<ActiveBuff>? deathBuffs = null;
+        if (hp == 0)
+        {
+            ReserveDeathPublication(target);
+            if (ordinaryTargetCurrent != null) deathBuffs = _buffs.RemoveDeathBuffs(target);
+        }
         else if (!prevented) KingsGraceTook(target, Math.Max(0, before - hp));
-        return (damage, hp, Math.Max(0, before - hp), shieldDamage);
+        try { if (publication != null) await BuffService.PublishHitBuffChangesAsync(publication, ordinaryTargetCurrent); }
+        catch
+        {
+            if (hp == 0) ReleaseDeathPublication(target);
+            throw;
+        }
+        return new PlayerDamageCommit(damage, hp, Math.Max(0, before - hp), shieldDamage) { DeathBuffs = deathBuffs };
     }
 
     // ---- damage formula (inferred) ----
@@ -789,37 +838,20 @@ public sealed partial class CombatService : IGameTicker
     internal (long Damage, DamageHitResult Result) Damage(Fighter a, Fighter b, JsonElement skill, int branch = 0,
         double bonusCrit = 0, bool forceCrit = false)
     {
-        if (!NeverMisses(skill) && Rolls.Hit() >= HitRate(a, b, skill)) return (0, DamageHitResult.Miss);
+        if (!NeverMisses(skill) && Rolls.Hit() >= DamageFormula.HitRate(a, b, skill)) return (0, DamageHitResult.Miss);
         double dmg = BaseDamage(a, b, skill, branch, out _);
         if (!a.FixedDamage && !b.FixedDamage) dmg *= 0.97 + Rolls.DamageFloat() * 0.06; // DamageFloat [9700, 10300]
         var result = DamageHitResult.Normal;
         // A magic hit crits as well (owner's decision 2.11): its row's _iSkillCri decides, 1166 of them carry 10000.
-        if (forceCrit || Rolls.Crit() < CritRate(a, b, skill) + bonusCrit)
+        if (forceCrit || Rolls.Crit() < DamageFormula.CritRate(a, b, skill) + bonusCrit)
         {
-            dmg *= CritMultiplier(a, b);
+            dmg *= DamageFormula.CritMultiplier(a, b);
             result = DamageHitResult.Critical;
         }
         return (Math.Max(1, (long)Math.Round(dmg)), result);
     }
 
-    // Hit: dodge = FLEE/(FLEE + ParHit 600), attacker HIT adds back; HitRateRange [0.3, 1]; _iSkillHit 10000 never misses.
-    private static double HitRate(Fighter a, Fighter b, JsonElement skill) => NeverMisses(skill) ? 1
-        : Math.Clamp(1 - b.Flee / (double)(b.Flee + 600) + a.Hit / (double)(a.Hit + 600) * 0.5, 0.3, 1.0);
-
-    /// <summary>
-    /// _iSkillHit 10000 never misses (inferred). The data sets it per row: nearly every damaging skill, physical and
-    /// magic, and 444 monster normal attacks carry 10000; the players' normal attacks and 55 monster ones (MVP swings,
-    /// GvG and Pet Tower monsters) carry 0 and roll against FLEE. So FLEE dodges players and those monsters, not the
-    /// rest, as the data was set up (#bug-reports "163 FLEE, every attack hits" is that rule, not a bug).
-    /// </summary>
-    internal static bool NeverMisses(JsonElement skill) => new Data.Config.SkillConfig(skill).SkillHit >= 10000;
-
-    private static double CritRate(Fighter a, Fighter b, JsonElement skill) =>
-        Math.Max(0, Math.Max(0, a.Cri - b.ResCri) + (a.Attributes?.Invoke(DamageAttributes.CritChance) ?? 0) - (b.Attributes?.Invoke(DamageAttributes.CritChanceTaken) ?? 0))
-            / 10000.0 * GameData.Int(skill, "_iSkillCri") / 10000.0;
-
-    private static double CritMultiplier(Fighter a, Fighter b) => DamageAttributes.CritMultiplier(
-        a.Attributes?.Invoke(DamageAttributes.CritDamage) ?? 0, b.Attributes?.Invoke(DamageAttributes.CritDamageTaken) ?? 0);
+    internal static bool NeverMisses(JsonElement skill) => DamageFormula.NeverMisses(skill);
 
     /// <summary>SkillConfig._iAffectByArrow selects the equipped arrow ItemConfig._kParam1 element.</summary>
     internal int AttackElement(GameSession source, JsonElement row)
@@ -860,35 +892,17 @@ public sealed partial class CombatService : IGameTicker
             a.Race, a.Size, UnitElement(a), b.Race, b.Size, UnitElement(b), a.Kind, b.Kind));
     }
 
-    /// <summary>
-    /// What a hit's ratio multiplies. _iDmgType says it for nearly every row and always says which defense counts, but the text
-    /// names another source on two physical skills: Magic Crasher and Magic Cannon, "Physical damage equal to MATK * 60%+10", and
-    /// both Soul Destroyers, "Physical ATK*41%+Magic ATK*41%+42" (the row's one ratio, its text gives both the same).
-    /// </summary>
-    internal static double DamageSource(JsonElement skill, double atk, double matk, bool magic) => new Data.Config.SkillConfig(skill).SkillId switch
-    {
-        12201 or 14316 => matk, // 14316: Double Holy Light's "Neutral ranged Physical damage equal to your Magic ATK"
-        15210 or 15240 => atk + matk,
-        _ => magic ? matk : atk,
-    };
+    internal static double DamageSource(JsonElement skill, double atk, double matk, bool magic) =>
+        DamageFormula.DamageSource(skill, atk, matk, magic);
 
-    /// <summary>
-    /// ATK * k / (k + DEF), k = ParDef * the attacker's level. PBDubugDamageFormulaEnum names it Formula_AParDef beside
-    /// Formula_BPhysicsDef, A attacking and B hit, and LC_PlayerInfoHelper._doFormulaPhysicalDamageDec has that shape, though the
-    /// panel can only use the player's own level. BaseLvConfig holds ParDef and ParMDef at 20 for all 100 levels. (owner's decision
-    /// 2.11, inferred where the client does not compute it.)
-    /// </summary>
-    internal static double DefenseFactor(long attackerLevel, double defense)
-    {
-        double k = 20.0 * Math.Max(1, attackerLevel);
-        return k / (k + Math.Max(0, defense));
-    }
+    internal static double DefenseFactor(long attackerLevel, double defense) => DamageFormula.DefenseFactor(attackerLevel, defense);
 
     /// <summary>The expected damage of one hit (hit rate, mean float, crit share) from the same formula.</summary>
     internal double ExpectedDamage(Fighter a, Fighter b, JsonElement skill)
     {
         double dmg = Math.Max(1, BaseDamage(a, b, skill, 0, out _));
-        return HitRate(a, b, skill) * dmg * (1 + (CritMultiplier(a, b) - 1) * Math.Min(1, CritRate(a, b, skill)));
+        return DamageFormula.HitRate(a, b, skill) * dmg
+            * (1 + (DamageFormula.CritMultiplier(a, b) - 1) * Math.Min(1, DamageFormula.CritRate(a, b, skill)));
     }
 
     /// <summary>
@@ -932,21 +946,21 @@ public sealed partial class CombatService : IGameTicker
 
     // ---- stance, death, revive, regen ----
 
-    internal async Task FightingAsync(GameSession p)
+    internal async Task FightingAsync(GameSession p, Func<bool>? current = null)
     {
         p.Combat.LastCombatMs = Now;
         if ((p.StatusBits & FightBit) != 0) return;
         p.StatusBits |= FightBit;
-        await ToPlayerAndViewersAsync(p, AoiAttrChange, Status(p.Role!.Id, p.StatusBits));
+        await ToPlayerAndViewersAsync(p, AoiAttrChange, Status(p.Role!.Id, p.StatusBits), current);
     }
 
-    internal async Task FightingAsync(MonsterUnit m)
+    internal async Task FightingAsync(MonsterUnit m, Func<bool>? current = null)
     {
         m.LastCombatMs = Now;
         if ((m.StatusBits & FightBit) != 0) return;
         m.StatusBits |= FightBit;
         _fightingMonsters.Add(m);
-        await _world.ToUnitViewersAsync(m, AoiAttrChange, Status(m.Uid, m.StatusBits));
+        await _world.ToUnitViewersAsync(m, AoiAttrChange, Status(m.Uid, m.StatusBits), current);
     }
 
     /// <summary>31048 state_info: the whole status word in values[0] (one element, even 0).</summary>
@@ -972,22 +986,30 @@ public sealed partial class CombatService : IGameTicker
     }
 
     /// <summary>the Dead state to the player and its viewers, the auto-revive countdown.</summary>
-    internal async Task PlayerDiesAsync(GameSession p)
+    internal Task PlayerDiesAsync(GameSession p) => PlayerDiesAsync(p, null, null);
+
+    private async Task PlayerDiesAsync(GameSession p, Func<bool>? ordinaryCurrent, List<ActiveBuff>? deathBuffs)
     {
+        var lifetime = new GameSession.SceneLifetime(p);
+        bool Current() => lifetime.IsCurrent && ordinaryCurrent?.Invoke() != false && p.Dead;
+        if (!lifetime.IsAttached || ordinaryCurrent?.Invoke() == false) return;
         bool ownsPublication = ReserveDeathPublication(p);
         try
         {
-            _eventAttacks.Remove(p);
-            await ClearSkillsAsync(p);
-            await _buffs.ClearOnDeathAsync(p);
+            await Casting.ClearSkillsAsync(p, Current);
+            if (!Current()) return;
+            if (ordinaryCurrent == null) await _buffs.ClearOnDeathAsync(p, Current);
+            else if (deathBuffs != null) await _buffs.PublishDeathBuffsAsync(p, deathBuffs, Current);
+            if (!Current()) return;
             _log.LogInformation("{Name} died", p.Role?.Name);
-            await PublishLifeStateAsync(p);
+            await PublishLifeStateAsync(p, Current);
+            if (!Current()) return;
             if (!ReviveInfoOwners.Handlers.Any(owns => owns(p)))
-                await p.SendGameAsync(ReviveInfo, new SyncClientPlayerReviveInfoNtf
+                await p.SendSceneAsync(ReviveInfo, new SyncClientPlayerReviveInfoNtf
                 {
                     BDead = true, ReviveTime = _loop.NowSec + 30, SceneEntry = p.SceneEntry,
-                });
-            await PlayerDied.InvokeAsync(p);
+                }, Current);
+            await PlayerDied.InvokeAsync(p, Current);
         }
         finally { if (ownsPublication) ReleaseDeathPublication(p); }
     }
@@ -1037,24 +1059,12 @@ public sealed partial class CombatService : IGameTicker
     /// 42051 with the unit's head info, which only 31024 sets (LC_HeadInfoManager.SetUnitLifeStatusInfo); a party card
     /// update between the two would otherwise put the member back to Alive (or Dead after a revive) on the party frame.
     /// </summary>
-    private async Task PublishLifeStateAsync(GameSession p)
+    private async Task PublishLifeStateAsync(GameSession p, Func<bool> current)
     {
         await ToPlayerAndViewersAsync(p, WorldCoreService.LifeStatus, new PlayerLifeStatusNotify
-        { EntityId = p.Role!.Id, PlayerLifeStatus = p.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive });
-        await ToPlayerAndViewersAsync(p, EntityBaseChange, LifeState(p));
+        { EntityId = p.Role!.Id, PlayerLifeStatus = p.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive }, current);
+        if (current()) await ToPlayerAndViewersAsync(p, EntityBaseChange, GameAoiSink.PlayerLifeState(p), current);
     }
-
-    private static EntityBase LifeState(GameSession p) => new()
-    {
-        Uuid = (ulong)p.Role!.Id,
-        EntityTemplateID = (ulong)p.Role.Career,
-        EntityCamp = p.Instances.EventFaction > 0 ? p.Instances.EventFaction : 1,
-        ElementType = 0,
-        State = p.Dead ? EntityState.Dead : EntityState.Alive,
-        // A same-group unit's status goes to the party frame (LC_Scene_Sync._syncEntityBaseViewChange); unset reads as Alive.
-        PlayerLifeStatus = p.Dead ? EPlayerLifeStatus.Dead : EPlayerLifeStatus.Alive,
-        NotifyType = EntityBase.Types.NotifyType.Base,
-    };
 
     private readonly HashSet<GameSession> _reviveClaims = [];
     private readonly HashSet<GameSession> _deathPublications = [];
@@ -1138,15 +1148,20 @@ public sealed partial class CombatService : IGameTicker
     /// <summary>Use after TryClaimRevive, including the dungeon path that must validate its own quota first.</summary>
     public async Task<bool> ReviveClaimedAsync(GameSession p, Action? onCommitted = null)
     {
+        var lifetime = new GameSession.SceneLifetime(p);
         try
         {
             bool committed = CommitReviveClaim(p);
             if (committed) onCommitted?.Invoke();
-            await p.SendGameAsync(Relive, new EntityReliveAck { Result = committed ? 0 : ErrorCodes.TargetAlive, EntityID = (ulong)p.Role!.Id });
-            if (!committed) return false;
-            var map = _worldData.Map(p.SceneEntry);
-            await PublishReviveAsync(p, map?.Revive ?? map?.Born);
-            return true;
+            if (!lifetime.IsCurrent) return committed;
+            await p.SendSceneAsync(Relive, new EntityReliveAck { Result = committed ? 0 : ErrorCodes.TargetAlive, EntityID = (ulong)p.Role!.Id },
+                () => lifetime.IsCurrent);
+            if (committed && lifetime.IsCurrent)
+            {
+                var map = _worldData.Map(p.SceneEntry);
+                await PublishReviveAsync(p, map?.Revive ?? map?.Born, lifetime);
+            }
+            return committed;
         }
         finally { ReleaseReviveClaim(p); }
     }
@@ -1154,22 +1169,22 @@ public sealed partial class CombatService : IGameTicker
     /// <summary>Test seam: runs after the first revive packet so a role handover can detach the session mid-publication.</summary>
     internal Func<GameSession, Task>? ReviveBroadcastedForTest;
 
-    /// <summary>Publish an already committed resurrection; never changes the dead/alive state. A role handover can
-    /// detach the session (Role = null, RoleHandover.cs:100) at any await; the reconnect reloads the committed state,
-    /// so each step first checks that the role is still attached.</summary>
-    public async Task PublishReviveAsync(GameSession p, MapPoint? point)
+    /// <summary>Publish a committed resurrection within its loaded scene.</summary>
+    public Task PublishReviveAsync(GameSession p, MapPoint? point) => PublishReviveAsync(p, point, new(p));
+
+    internal async Task PublishReviveAsync(GameSession p, MapPoint? point, GameSession.SceneLifetime lifetime)
     {
-        if (p.Role == null) return;
-        await PublishLifeStateAsync(p);
-        if (ReviveBroadcastedForTest is { } seam) await seam(p);
-        if (p.Role == null) return;
-        if (point is { } at) await _scene.TeleportInMapAsync(p, at);
-        if (p.Role == null) return;
-        await _character.SetHpSpAsync(p, null, null); // send committed/current health; never overwrite later damage
-        if (p.Role == null) return;
-        await p.SendGameAsync(ReviveInfo, new SyncClientPlayerReviveInfoNtf { BDead = p.Dead, SceneEntry = p.SceneEntry });
-        if (p.Role == null) return;
-        await RefreshRevivedAsync(p);
+        bool Current() => lifetime.IsCurrent && !p.Dead;
+        if (!Current()) return;
+        await PublishLifeStateAsync(p, Current);
+        if (Current() && ReviveBroadcastedForTest is { } seam) await seam(p);
+        if (!Current()) return;
+        if (point is { } at) await _scene.TeleportInMapAsync(p, at, Current);
+        if (!Current()) return;
+        await _character.SetHpSpAsync(p, null, null, Current);
+        if (!Current()) return;
+        await p.SendSceneAsync(ReviveInfo, new SyncClientPlayerReviveInfoNtf { SceneEntry = p.SceneEntry }, Current);
+        await PlayerRevived.InvokeAsync(p, Current);
     }
 
     /// <summary>Restore revive-dependent effects, including totem passives. Scene-return revival calls this before
@@ -1282,13 +1297,6 @@ public sealed partial class CombatService : IGameTicker
             && s.Social.Emote is { State: ObjectState.EObjectStateSmemojiPlay, EmojiId: EmojiService.Meditate }
             ? _options.MeditationRecoveryPercent : 100;
 
-    internal async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, IMessage body)
-    {
-        var viewers = _world.Viewers(p);
-        bool own = !p.HoldsOwn(msgId);
-        if (viewers.Count == 0) { if (own) await p.SendGameAsync(msgId, body); return; }
-        var prepared = new PreparedMessage(msgId, body);
-        if (own) await p.SendPreparedAsync(prepared);
-        foreach (var viewer in viewers) await viewer.SendPreparedAsync(prepared);
-    }
+    internal Task ToPlayerAndViewersAsync(GameSession p, uint msgId, IMessage body, Func<bool>? current = null) =>
+        _world.ToPlayerAndViewersAsync(p, msgId, body, current);
 }

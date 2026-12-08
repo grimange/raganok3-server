@@ -1096,16 +1096,15 @@ public sealed partial class CombatEffectsService
         await _world.RemoveUnitAsync(unit);
     }
 
-    /// <summary>Scene/role/disconnect teardown invalidates callbacks before despawning owned skill entities.</summary>
-    public async Task ClearSkillsAsync(GameSession s)
+    public Task ClearSkillsAsync(GameSession s) => _combat.ClearSkillsAsync(s);
+
+    internal async Task ClearSkillObjectsAsync(GameSession s, Func<bool>? current)
     {
-        ClearEventAttack(s);
-        s.WorldState.ResurrectionCastId = 0;
-        s.Attack = null;
-        if (s.SkillCast is { } cast) cast.Cancelled = true;
-        s.SkillCast = null;
-        await _buffs.EndCastHoldAsync(s);
-        foreach (var unit in s.Combat.SkillObjects.ToArray()) await RemoveSkillObjectAsync(unit);
+        foreach (var unit in s.Combat.SkillObjects.ToArray())
+        {
+            if (current?.Invoke() == false) return;
+            await RemoveSkillObjectAsync(unit);
+        }
     }
 
     /// <summary>Safety Wall: "protecting up to ${3} allies within the area from incoming melee Physical" hits, logic[0] allies; Pneuma likewise, ranged

@@ -108,24 +108,32 @@ public sealed partial class BuffService
 
     /// <summary>Consume only live support shields before HP damage; nonpositive damage consumes nothing. A magic hit
     /// passes the shields that absorb Physical damage only (<see cref="SkillShieldRules.AbsorbsPhysicalOnly"/>).</summary>
-    public async Task<long> AbsorbAsync(GameSession target, long damage, bool magic = false)
+    public Task<long> AbsorbAsync(GameSession target, long damage, bool magic = false, Func<bool>? valid = null) =>
+        AbsorbAsync(target, damage, magic, valid, null);
+
+    internal async Task<long> AbsorbAsync(GameSession target, long damage, bool magic, Func<bool>? current, List<Func<Task>>? publication)
     {
         if (damage <= 0) return 0;
         if (target.Role == null) return damage;
         foreach (var expired in target.Buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs <= _loop.NowMs).ToArray())
-            await RemoveAsync(target, expired);
+        {
+            if (current?.Invoke() == false) return damage;
+            await RemoveAsync(target, expired, null, current, publication);
+        }
         // (inferred) Older buffs absorb first. BuffConfig does not identify an order for independent shields.
         foreach (var buff in target.Buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs > _loop.NowMs
                          && !(magic && PhysicalOnly(b)))
                      .OrderBy(b => b.Guid).ToArray())
         {
+            if (current?.Invoke() == false) return damage;
             long absorbed = Math.Min(damage, buff.ShieldRemaining);
             damage -= absorbed;
-            if (absorbed == buff.ShieldRemaining) await RemoveAsync(target, buff);
+            if (absorbed == buff.ShieldRemaining) await RemoveAsync(target, buff, null, current, publication);
             else
             {
                 target.Buffs[target.Buffs.IndexOf(buff)] = buff with { ShieldRemaining = buff.ShieldRemaining - absorbed };
-                await _character.RefreshStatsAsync(target);
+                if (publication != null) publication.Add(() => _character.RefreshStatsAsync(target, current));
+                else await _character.RefreshStatsAsync(target, current);
             }
             if (damage == 0) break;
         }
@@ -135,55 +143,97 @@ public sealed partial class BuffService
     private bool PhysicalOnly(ActiveBuff buff) =>
         BuffConfig.Get(_data, buff.ConfigId) is { } row && SkillShieldRules.AbsorbsPhysicalOnly(row);
 
-    /// <summary>Consume only live unit support shields; fully spent buffs are removed and published.</summary>
-    public async Task<long> AbsorbAsync(WorldUnit target, long damage)
+    internal static async Task PublishHitBuffChangesAsync(List<Func<Task>> publication, Func<bool>? current)
     {
-        if (damage <= 0) return 0;
-        if (!_unitBuffs.TryGetValue(target.Uid, out var buffs)) return damage;
+        foreach (var publish in publication)
+        {
+            if (current?.Invoke() == false) return;
+            await publish();
+        }
+    }
+
+    /// <summary>Consume only live unit support shields; fully spent buffs are removed and published.</summary>
+    public Task<long> AbsorbAsync(WorldUnit target, long damage, Func<bool>? valid = null) => AbsorbAsync(target, damage, valid, null);
+
+    internal async Task<long> AbsorbAsync(WorldUnit target, long damage, Func<bool>? valid, Action<long>? commitHp)
+    {
+        damage = Math.Max(0, damage);
+        if (damage == 0 || !_unitBuffs.TryGetValue(target.Uid, out var buffs))
+        {
+            commitHp?.Invoke(damage);
+            return damage;
+        }
+        // An ordinary hit commits shield and HP state before awaited publications can interleave.
+        List<Func<Task>>? publication = commitHp != null ? [] : null;
         foreach (var expired in buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs <= _loop.NowMs).ToArray())
-            await RemoveUnitBuffAsync(target, expired);
+        {
+            if (valid?.Invoke() == false) return damage;
+            await RemoveUnitBuffAsync(target, expired, valid, publication);
+        }
         // (inferred) Older buffs absorb first, matching the player path.
         foreach (var buff in buffs.Where(b => b.ShieldRemaining > 0 && b.ExpireMs > _loop.NowMs)
                      .OrderBy(b => b.Guid).ToArray())
         {
+            if (valid?.Invoke() == false) return damage;
             long absorbed = Math.Min(damage, buff.ShieldRemaining);
             damage -= absorbed;
-            if (absorbed == buff.ShieldRemaining) await RemoveUnitBuffAsync(target, buff);
+            if (absorbed == buff.ShieldRemaining) await RemoveUnitBuffAsync(target, buff, valid, publication);
             else
             {
                 buffs[buffs.IndexOf(buff)] = buff with { ShieldRemaining = buff.ShieldRemaining - absorbed };
-                await _world.ToUnitViewersAsync(target, AoiAttrChange, new AOIAttrChange
+                var shield = new AOIAttrChange
                 {
                     EntityUuid = (ulong)target.Uid,
                     Property = { new AoIProperty { Idx = 2003, Data = ShieldAmount(target) } },
-                });
+                };
+                if (publication != null) publication.Add(() => _world.ToUnitViewersAsync(target, AoiAttrChange, shield, valid));
+                else await _world.ToUnitViewersAsync(target, AoiAttrChange, shield, valid);
             }
             if (damage == 0) break;
         }
+        commitHp?.Invoke(damage);
+        if (publication != null) await PublishHitBuffChangesAsync(publication, valid);
         return damage;
     }
 
     /// <summary>Clear all buff lifetimes on a dead unit; removal from World also clears state.</summary>
-    public async Task ClearUnitAsync(WorldUnit unit)
+    public async Task ClearUnitAsync(WorldUnit unit, Func<bool>? valid = null)
     {
         if (!_unitBuffs.TryGetValue(unit.Uid, out var buffs)) return;
-        foreach (var buff in buffs.ToArray()) await RemoveUnitBuffAsync(unit, buff);
+        foreach (var buff in buffs.ToArray())
+        {
+            if (valid?.Invoke() == false) break;
+            await RemoveUnitBuffAsync(unit, buff, valid);
+        }
     }
 
-    private async Task RemoveUnitBuffAsync(WorldUnit unit, ActiveBuff buff)
+    private Task RemoveUnitBuffAsync(WorldUnit unit, ActiveBuff buff, Func<bool>? valid = null, List<Func<Task>>? publication = null)
     {
-        if (!_unitBuffs.TryGetValue(unit.Uid, out var buffs) || !buffs.Remove(buff)) return;
+        if (!_unitBuffs.TryGetValue(unit.Uid, out var buffs) || !buffs.Remove(buff)) return Task.CompletedTask;
         if (buffs.Count == 0) ForgetUnit(unit.Uid);
+        if (publication == null) return PublishUnitBuffRemovalAsync(unit, buff, valid);
+        long shield = buff.ShieldRemaining > 0 ? ShieldAmount(unit) : 0;
+        publication.Add(() => PublishUnitBuffRemovalAsync(unit, buff, valid, shield));
+        return Task.CompletedTask;
+    }
+
+    private async Task PublishUnitBuffRemovalAsync(WorldUnit unit, ActiveBuff buff, Func<bool>? valid, long? shield = null)
+    {
         await _world.ToUnitViewersAsync(unit, BuffRemove,
-            new BuffRemoveNotify { UnitId = unit.Uid, BuffGuids = { buff.Guid } });
+            new BuffRemoveNotify { UnitId = unit.Uid, BuffGuids = { buff.Guid } }, valid);
+        if (valid?.Invoke() == false) return;
         var changed = new AOIAttrChange
         {
             EntityUuid = (ulong)unit.Uid, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
         };
         if (buff.ShieldRemaining > 0)
-            changed.Property.Add(new AoIProperty { Idx = 2003, Data = ShieldAmount(unit) });
-        await _world.ToUnitViewersAsync(unit, AoiAttrChange, changed);
+            changed.Property.Add(new AoIProperty { Idx = 2003, Data = shield ?? ShieldAmount(unit) });
+        await _world.ToUnitViewersAsync(unit, AoiAttrChange, changed, valid);
         if (buff.Changes.Count > 0 || buff.StateOrdinal > 0)
-            foreach (var handler in UnitChanged.Handlers) await handler(unit);
+            foreach (var handler in UnitChanged.Handlers)
+            {
+                if (valid?.Invoke() == false) return;
+                await handler(unit);
+            }
     }
 }

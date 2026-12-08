@@ -217,6 +217,45 @@ Keep the same effect adapters and retire per-target admission and cadence writer
 boss, MVP, raid and siege regression paths remain gates. Record parity checks, invalid-lifetime outcomes and matched
 baseline and candidate measurements against the applicable runtime execution budgets.
 
+### Ordinary swing ownership
+
+On a map tick, `Fight`, `FightPet` and `FightsCompanion` retain their target selection, reach, line-of-fire,
+positioning and chase rules. In-reach branches converge on `MonsterService.AdmitOrdinarySwing`. It stops movement,
+checks the existing cast hold and due time, spends one cadence interval, sets facing and dispatches to the target's
+existing combat executor. `PrimeOrdinarySwing` retains the inferred first-swing delay on each target's existing
+engagement transition. Cadence advances on admission, including when the executor declines the swing. The player
+surround logic reads the due time to decide whether to move. The existing special-cast code still owns its holds.
+[Ordinary admission](../../src/Ro3Emu.Server/Game/Combat/MonsterService.cs) ·
+[Companion targeting](../../src/Ro3Emu.Server/Game/Combat/MonsterService.Companions.cs)
+
+The executor captures the source's world membership and the target lifetime when it starts the timeline. Player
+identity uses the role, attachment and scene generation. Unit victims use world membership, and tower pets also
+require the same loaded, unsettled attempt. World membership includes a generation incremented on insertion,
+so removing and re-adding the same object invalidates an old capture. The timer remains in the starting map
+runtime and retains its own timeline session ID. A valid impact can overlap a later swing or hit its original
+victim after a threat change. The executors keep their existing impact checks and recheck lifetime before modifying
+HP after asynchronous work. Ordinary player and tower-pet hits commit HP and finite shield changes before
+publishing those changes. Automatic lethal protection commits recovery with the spent charge. Timed protection
+commits the offer, cooldown and held HP together. An ordinary lethal hit removes death-cleared buffs with the
+committed HP transition. The scene owns cleanup on exit. Death presentation checks the captured victim through
+skill and buff notices, life status, revive information and ordered hooks. An already committed resurrection
+keeps its restored HP and SP. Its combat notices and any in-map reposition apply within the captured scene.
+
+Ordinary timelines and hit broadcasts recheck both actors. Each guarded world broadcast captures recipient
+attachments, loaded scene generations and channels before its first send. At each send it uses the current
+AOI membership, and ownership-deferred sends repeat the check when released. Player HP and staged buff
+updates follow the victim lifetime. Reactions and ordered taken hooks check both actors between handlers.
+[World membership](../../src/Ro3Emu.Server/Maps/WorldUnit.cs) ·
+[Player executor](../../src/Ro3Emu.Server/Game/Combat/CombatService.cs) ·
+[Tower-pet executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.TowerPets.cs) ·
+[Companion executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.Companions.cs)
+
+The invented-fixture map-tick tests compare cadence, moving holds, hit range, threat switches and overlapping impacts
+with stock. They also cover stale lifetimes and compare HP and protocol results after delayed callbacks. The structural
+guards constrain executor dispatch and cadence writes to their existing owners. Review the pinned desktop runs on the
+CRF-27 ticket for workload and runtime-budget results. [Map-tick regressions](../../tests/Ro3Emu.Tests/OrdinaryMonsterSwingTests.cs) ·
+[Ownership guards](../../tests/Ro3Emu.Tests/CodeShapeTests.cs)
+
 ### Existing regression anchors
 
 | Area | Existing evidence to carry forward |

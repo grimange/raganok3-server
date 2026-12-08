@@ -16,16 +16,18 @@ public sealed partial class BuffService
     public Func<GameSession, Task>? ImmuneDeathDeclined { get; set; }
 
     /// <summary>A learned passive's lethal-hit survival (PassiveSkills: Wood Spirit's Blessing), after the buffs'.</summary>
-    internal Func<GameSession, Task<bool>>? PassiveLethalSave { get; set; }
+    internal Func<GameSession, Func<bool>?, List<Func<Task>>?, Task<bool>>? PassiveLethalSave { get; set; }
 
     /// <summary>
     /// Apply an active buff's lethal-hit protection before HP reaches zero. BuffConfig 1430501 and 16340401
     /// explicitly grant immediate survival; 20520/20521 explicitly offer a revive choice (Localization_en
     /// 10220300143-145). The identity and exact ordering of hit/life-state packets are inferred.
     /// </summary>
-    public async Task<bool> TryPreventLethalAsync(GameSession p)
+    public Task<bool> TryPreventLethalAsync(GameSession p) => TryPreventLethalAsync(p, null, null);
+
+    internal async Task<bool> TryPreventLethalAsync(GameSession p, Func<bool>? valid, Func<bool>? targetCurrent, List<Func<Task>>? publication = null)
     {
-        if (p.Role == null || p.Dead) return false;
+        if (p.Role == null || p.Dead || valid?.Invoke() == false) return false;
         long now = _loop.NowMs;
         if (p.Combat.ImmuneDeathOffer is { } pending)
         {
@@ -38,6 +40,15 @@ public sealed partial class BuffService
         if (automatic != null)
         {
             int percent = automatic.ConfigId == 16340401 ? 100 : 30;
+            if (targetCurrent != null)
+            {
+                // The charge and recovery commit in the same turn, before removal publication can suspend.
+                await RemoveAsync(p, automatic, () =>
+                    p.CurrentHp = Math.Max(1, _character.Stats(p)[AttributeId.MaxHp] * percent / 100), targetCurrent, publication);
+                if (publication != null) publication.Add(() => _character.SetHpSpAsync(p, null, null, targetCurrent));
+                else await _character.SetHpSpAsync(p, null, null, targetCurrent);
+                return true;
+            }
             await RemoveAsync(p, automatic); // one fatal hit uses one charge (inferred from descriptions).
             var stats = _character.Stats(p);
             await _character.SetHpSpAsync(p, Math.Max(1, stats[AttributeId.MaxHp] * percent / 100), null);
@@ -47,26 +58,38 @@ public sealed partial class BuffService
         var choice = live.FirstOrDefault(b => _data.Row("BuffConfig", b.ConfigId) is { } row
             && GameData.Int(row, "_iBuffID") is 20520 or 20521
             && p.Combat.BuffEffectCds.GetValueOrDefault(b.Guid) <= now);
-        if (choice == null) return PassiveLethalSave != null && await PassiveLethalSave(p);
+        if (choice == null) return PassiveLethalSave != null && await PassiveLethalSave(p, targetCurrent, publication);
         long window = Data.Config.PublicParams.Of(_data).ImmuneDeadConfirmTimeMs ?? 5000;
         window = Math.Clamp(window, 1000, 30000);
-        p.Combat.ImmuneDeathOffer = new ImmuneDeathOffer(choice.Guid, choice.ConfigId, now + window);
+        var offer = new ImmuneDeathOffer(choice.Guid, choice.ConfigId, now + window);
+        p.Combat.ImmuneDeathOffer = offer;
+        if (targetCurrent != null) p.CurrentHp = 1;
         long cd = InternalCooldownMs(choice.ConfigId);
+        if (cd > 0) p.Combat.BuffEffectCds[choice.Guid] = now + cd;
+        if (publication != null) publication.Add(() => PublishImmuneDeathOfferAsync(p, offer, now, cd, targetCurrent));
+        else await PublishImmuneDeathOfferAsync(p, offer, now, cd, targetCurrent);
+        return true;
+    }
+
+    private async Task PublishImmuneDeathOfferAsync(GameSession p, ImmuneDeathOffer offer, long now, long cd, Func<bool>? targetCurrent)
+    {
+        if (targetCurrent?.Invoke() == false) return;
         if (cd > 0)
         {
-            p.Combat.BuffEffectCds[choice.Guid] = now + cd;
             await p.SendGameAsync(BuffEffectCd, new BuffEffectCdNotify
             {
-                BuffGuid = choice.Guid, StartTimestampMs = now, EndTimestampMs = now + cd,
+                BuffGuid = offer.BuffGuid, StartTimestampMs = now, EndTimestampMs = now + cd,
             });
         }
-        await _character.SetHpSpAsync(p, 1, null);
-        await RefreshControlAsync(p);
+        if (targetCurrent?.Invoke() == false) return;
+        await _character.SetHpSpAsync(p, targetCurrent == null ? 1 : null, null, targetCurrent);
+        if (targetCurrent?.Invoke() == false) return;
+        await RefreshControlAsync(p, targetCurrent);
+        if (targetCurrent?.Invoke() == false) return;
         await p.SendGameAsync(ImmuneDeathNotify, new PlayerOnEnterImmuneDeadNotify
         {
-            BuffConfigId = choice.ConfigId, ExpireTimestampMs = p.Combat.ImmuneDeathOffer.ExpiresMs,
+            BuffConfigId = offer.BuffConfigId, ExpireTimestampMs = offer.ExpiresMs,
         });
-        return true;
     }
 
     /// <summary>31135 accepts a live 31134 offer; false or timeout resumes ordinary death.</summary>

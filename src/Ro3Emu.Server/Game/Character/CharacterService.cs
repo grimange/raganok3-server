@@ -232,6 +232,8 @@ public sealed partial class CharacterService(RoleStore roles, ItemStore itemStor
     public StatSheet Stats(GameSession session) => _stats.Stats(session);
     public Task RefreshStatsAsync(GameSession session) => _stats.RefreshStatsAsync(session);
     public Task SetHpSpAsync(GameSession session, long? hp, long? sp) => _stats.SetHpSpAsync(session, hp, sp);
+    internal Task RefreshStatsAsync(GameSession session, Func<bool>? current) => _stats.SendStatsAsync(session, current: current);
+    internal Task SetHpSpAsync(GameSession session, long? hp, long? sp, Func<bool>? current) => _stats.SetHpSpAsync(session, hp, sp, current);
     internal static void AddGroupedConversion(Dictionary<int, double> raw, int grouped, Data.Config.AttributeConversionConfig conversion) =>
         CharacterStatsService.AddGroupedConversion(raw, grouped, conversion);
     internal StatSheet ApplySpeedOverflow(Dictionary<int, double> raw, StatSheet sheet) => _stats.ApplySpeedOverflow(raw, sheet);

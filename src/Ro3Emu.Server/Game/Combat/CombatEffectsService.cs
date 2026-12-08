@@ -170,7 +170,7 @@ public sealed partial class CombatEffectsService
     private bool IsSameParty(GameSession a, GameSession b) => _combat.IsSameParty(a, b);
     private bool IsMonsterTargetAllowed(GameSession s, MonsterUnit m) => _combat.IsMonsterTargetAllowed(s, m);
     private (ICombatRule Rule, int Result)? TryAdmitOwnSkill(GameSession session, int skillId) => _combat.TryAdmitOwnSkill(session, skillId);
-    private Task<(long Damage, long Hp, long Effective, long ShieldDamage)?> CommitPlayerDamageAsync(GameSession target, long damage,
+    private Task<PlayerDamageCommit?> CommitPlayerDamageAsync(GameSession target, long damage,
         JsonElement? row, Func<bool>? valid = null, int sourceElement = 1, bool directHit = false) =>
         _combat.CommitPlayerDamageAsync(target, damage, row, valid, sourceElement, directHit);
     private Task PlayerDiesAsync(GameSession p) => _combat.PlayerDiesAsync(p);
@@ -203,7 +203,6 @@ public sealed partial class CombatEffectsService
     private Task DamageCompanionAsync(MonsterUnit monster, CompanionUnit companion, JsonElement? row, int skillId,
         long castId, int showPoint, int damagePercent = 100) =>
         PetCombat.DamageCompanionAsync(monster, companion, row, skillId, castId, showPoint, damagePercent);
-    private void ClearEventAttack(GameSession s) => _combat.ClearEventAttack(s);
     private static bool SkillAreaContains(JsonElement row, Vec3 origin, Vec3 requested, float face, Vec3 point) =>
         PetCombatService.SkillAreaContains(row, origin, requested, face, point);
     private void ReleaseDeathPublication(GameSession target) => _combat.ReleaseDeathPublication(target);

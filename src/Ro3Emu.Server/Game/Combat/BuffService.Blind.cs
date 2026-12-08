@@ -31,10 +31,10 @@ public sealed partial class BuffService
         yield return (DarkSelectRadius, BlindRadiusCm);
     }
 
-    private Task PublishBlindAsync(GameSession player) => player.Role == null ? Task.CompletedTask
+    private Task PublishBlindAsync(GameSession player, Func<bool>? current = null) => player.Role == null ? Task.CompletedTask
         : ToPlayerAndViewersAsync(player, AoiAttrChange, new AOIAttrChange
         {
             EntityUuid = (ulong)player.Role.Id,
             Property = { BlindProperties(player).Select(p => new AoIProperty { Idx = p.Id, Data = p.Value }) },
-        });
+        }, current);
 }

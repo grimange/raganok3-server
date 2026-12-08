@@ -85,6 +85,9 @@ public sealed partial class WorldCoreService
     {
         var state = s.WorldState;
         var source = Player(req.SourceEntityID);
+        var lifetime = new GameSession.SceneLifetime(s);
+        var sourceRecipient = source == null ? default : new GameSession.SceneRecipient(source);
+        bool Current() => lifetime.IsCurrent;
         int error = !s.Dead ? ErrorCodes.TargetAlive : state.ReviveSource != req.SourceEntityID || state.ReviveSource == 0 ? ErrorCodes.ReviveNotAwaited
             : state.ReviveExpiresMs <= Now ? ErrorCodes.ReviveInvitationExpired
             : source == null || source.Dead || !Ready(source) || !Ready(s) || source.WorldScene != s.WorldScene
@@ -102,14 +105,16 @@ public sealed partial class WorldCoreService
         {
             await s.SendGameAsync(ReliveAccept, new EntityReliveInviteAcceptResp
             { Result = error, SourceEntityID = req.SourceEntityID, TargetEntityID = s.Role!.Id });
-            if (error != 0) return;
+            if (error != 0 || !Current()) return;
             var notify = new EntityReliveInviteInfoNotify { SourceEntityID = req.SourceEntityID, TargetEntityID = s.Role.Id, IsAccept = req.IsAccept };
-            await ToSelfAndViewersAsync(s, ReliveAccepted, notify);
-            if (source != s && !_world.Viewers(s).Contains(source!)) await source!.SendGameAsync(ReliveAccepted, notify);
+            bool sourceViewsTarget = source != null && _world.IsViewing(source, s);
+            await _world.ToPlayerAndViewersAsync(s, ReliveAccepted, notify, Current);
+            if (source != null && source != s && !sourceViewsTarget)
+                await source.SendSceneAsync(ReliveAccepted, notify, () => Current() && sourceRecipient.IsCurrent);
             if (req.IsAccept)
             {
-                await _combat.PublishReviveAsync(s, null);
-                if (_dungeons != null) await _dungeons.PublishExternalReviveAsync(s);
+                await _combat.PublishReviveAsync(s, null, lifetime);
+                if (_dungeons != null && Current()) await _dungeons.PublishExternalReviveAsync(s);
             }
         }
         finally { if (claimed) _combat.ReleaseReviveClaim(s); }
@@ -125,7 +130,7 @@ public sealed partial class WorldCoreService
         { item = (int)(GameData.Number(cost[0]) ?? 0); count = (long)(GameData.Number(cost[1]) ?? 0); }
         if (error == 0 && (item <= 0 || count <= 0 || count > int.MaxValue)) error = ErrorCodes.ItemReviveNotAllowed;
         bool claimed = false, committed = false;
-        var (role, attachment) = (s.Role, s.Attachment);
+        var lifetime = new GameSession.SceneLifetime(s);
         if (error == 0 && !(claimed = _combat.TryClaimRevive(s))) error = s.Dead ? ErrorCodes.FeatureUnavailable : ErrorCodes.TargetAlive;
         string source = error == 0
             ? $"world-revive/{_character.RewardRealmId}/{s.Role!.Id}/{s.ReviveDeathSource ??= RewardSourceId.ProcessRun + "/" + Guid.NewGuid().ToString("N")}" : "";
@@ -176,13 +181,14 @@ public sealed partial class WorldCoreService
             }
             // The payment's commit can yield the loop: a role detached meanwhile has its durable revive restored on
             // reconnect, and there is no attached role to project it to now.
-            if (!ReferenceEquals(s.Role, role) || !ReferenceEquals(s.Attachment, attachment)) return;
+            if (!lifetime.IsAttached) return;
             if (committed) await _character.ItemsChangedAsync(s, stats: false);
+            if (!lifetime.IsAttached) return;
             await s.SendGameAsync(ReliveItem, new EntityReliveCostItemResp { Result = error });
-            if (committed && s.Role != null)
+            if (committed && lifetime.IsCurrent)
             {
-                await _combat.PublishReviveAsync(s, null);
-                if (_dungeons != null) await _dungeons.PublishExternalReviveAsync(s);
+                await _combat.PublishReviveAsync(s, null, lifetime);
+                if (_dungeons != null && lifetime.IsCurrent) await _dungeons.PublishExternalReviveAsync(s);
             }
         }
         finally { if (claimed) _combat.ReleaseReviveClaim(s); }

@@ -367,10 +367,27 @@ public sealed partial class BuffService : IGameTicker
             foreach (var handler in UnitChanged.Handlers) await handler(unit);
     }
 
-    public async Task RemoveAsync(GameSession p, ActiveBuff buff)
+    public Task RemoveAsync(GameSession p, ActiveBuff buff) => RemoveAsync(p, buff, null);
+
+    private Task RemoveAsync(GameSession p, ActiveBuff buff, Action? onRemoved, Func<bool>? current = null, List<Func<Task>>? publication = null)
     {
-        if (p.Role == null || !p.Buffs.Remove(buff)) return;
+        if (!RemovePlayerBuff(p, buff)) return Task.CompletedTask;
+        onRemoved?.Invoke();
+        if (publication == null) return PublishPlayerBuffRemovalAsync(p, buff, current);
+        publication.Add(() => PublishPlayerBuffRemovalAsync(p, buff, current));
+        return Task.CompletedTask;
+    }
+
+    private bool RemovePlayerBuff(GameSession p, ActiveBuff buff)
+    {
+        if (p.Role == null || !p.Buffs.Remove(buff)) return false;
         _immunityCharges.Remove((ulong)buff.Guid);
+        return true;
+    }
+
+    private async Task PublishPlayerBuffRemovalAsync(GameSession p, ActiveBuff buff, Func<bool>? current)
+    {
+        if (p.Role is not { } role || current?.Invoke() == false) return;
         // Totem reconciliation during role loading rebuilds the snapshot before the new unit exists.
         if (buff.IsTotemOwned && p.SceneLoading)
         {
@@ -378,15 +395,23 @@ public sealed partial class BuffService : IGameTicker
             if (buff.Changes.Count > 0) _character.Refresh(p);
             return;
         }
-        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = p.Role.Id, BuffGuids = { buff.Guid } });
+        if (Visible(buff)) await ToPlayerAndViewersAsync(p, BuffRemove, new BuffRemoveNotify { UnitId = role.Id, BuffGuids = { buff.Guid } }, current);
+        if (current?.Invoke() == false) return;
         if (Visible(buff)) await ToPlayerAndViewersAsync(p, AoiAttrChange, new AOIAttrChange
         {
-            EntityUuid = (ulong)p.Role.Id, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
-        });
-        if (buff.StateOrdinal != 0) await RefreshControlAsync(p);
-        if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p);
-        if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p);
-        foreach (var handler in Changed.Handlers) await handler(p);
+            EntityUuid = (ulong)role.Id, BuffInfo = new AoIBuffInfo { RemoveBuffs = { buff.Guid } },
+        }, current);
+        if (current?.Invoke() == false) return;
+        if (buff.StateOrdinal != 0) await RefreshControlAsync(p, current);
+        if (current?.Invoke() == false) return;
+        if (buff.IsGuardianOwned && buff.ConfigId / 100 == BlindGroup) await PublishBlindAsync(p, current);
+        if (current?.Invoke() == false) return;
+        if (buff.Changes.Count > 0 || buff.ShieldRemaining > 0) await _character.RefreshStatsAsync(p, current);
+        foreach (var handler in Changed.Handlers)
+        {
+            if (current?.Invoke() == false) return;
+            await handler(p);
+        }
     }
 
     /// <summary>31332: only a current own GUID with BuffConfig._iHandRemove may be removed (inferred server rule).</summary>
@@ -478,20 +503,52 @@ public sealed partial class BuffService : IGameTicker
         return true;
     }
 
-    public Task ClearOnDeathAsync(GameSession p) => ClearWhereAsync(p, "_iDeadClear");
+    private bool ClearsOnDeath(ActiveBuff buff) => BuffConfig.Get(_data, buff.ConfigId) is not { } row || row.DeadClear == 1;
+
+    public Task ClearOnDeathAsync(GameSession p, Func<bool>? current = null) => ClearWhereAsync(p, ClearsOnDeath, current);
+
+    // Commit all removals with the lethal hit; a scene change can cancel the resulting notices.
+    internal List<ActiveBuff>? RemoveDeathBuffs(GameSession p)
+    {
+        List<ActiveBuff>? removed = null;
+        foreach (var buff in p.Buffs.ToArray())
+        {
+            if (!ClearsOnDeath(buff)) continue;
+            if (RemovePlayerBuff(p, buff)) (removed ??= []).Add(buff);
+        }
+        return removed;
+    }
+
+    internal async Task PublishDeathBuffsAsync(GameSession p, List<ActiveBuff> removed, Func<bool> current)
+    {
+        foreach (var buff in removed)
+        {
+            if (!current()) return;
+            await PublishPlayerBuffRemovalAsync(p, buff, current);
+        }
+    }
+
+    internal void RefreshDeathBuffState(GameSession p, List<ActiveBuff> removed)
+    {
+        if (removed.Exists(b => b.StateOrdinal != 0)) RecomputeControl(p);
+        if (removed.Exists(b => b.Changes.Count > 0 || b.ShieldRemaining > 0)) _character.Refresh(p);
+    }
+
     public async Task ClearOnSceneAsync(GameSession p)
     {
         // A scene change must not turn a pending lethal-hit decision into free survival.
         // The offer/recovery keep their original deadline; role selection resets them separately.
-        await ClearWhereAsync(p, "_iSceneClear");
+        await ClearWhereAsync(p, buff => BuffConfig.Get(_data, buff.ConfigId) is not { } row || row.SceneClear == 1);
         await RefreshControlAsync(p);
     }
 
-    private async Task ClearWhereAsync(GameSession p, string field)
+    private async Task ClearWhereAsync(GameSession p, Func<ActiveBuff, bool> clears, Func<bool>? current = null)
     {
         foreach (var b in p.Buffs.ToList())
-            if (_data.Row("BuffConfig", b.ConfigId) is not { } row || GameData.Int(row, field) == 1)
-                await RemoveAsync(p, b);
+        {
+            if (current?.Invoke() == false) return;
+            if (clears(b)) await RemoveAsync(p, b, onRemoved: null, current);
+        }
     }
 
     /// <summary>Resend only a nonempty list: LC_Buff_Component.lua takes # of the decoded list without a nil guard.</summary>
@@ -541,12 +598,11 @@ public sealed partial class BuffService : IGameTicker
 
     /// <summary>Death, a scene change or a role switch ends a Lock skill's hold with the caster's skills; a loading scene
     /// is refreshed on arrival.</summary>
-    internal Task EndCastHoldAsync(GameSession p)
+    internal Task EndCastHoldAsync(GameSession p, Func<bool>? current = null)
     {
         if (p.Combat.CastWalkLockUntilMs == 0) return Task.CompletedTask;
-        if (!p.SceneLoading) return HoldWalkForCastAsync(p, 0);
         p.Combat.CastWalkLockUntilMs = 0;
-        return Task.CompletedTask;
+        return p.SceneLoading ? Task.CompletedTask : RefreshControlAsync(p, current);
     }
 
     public bool HasForbidden(GameSession p, int ordinal) => p.Combat.ForbiddenOrdinals.Contains(ordinal)
@@ -554,9 +610,9 @@ public sealed partial class BuffService : IGameTicker
         || (p.Combat.ImmuneRecoveryUntilMs > _loop.NowMs
             && ordinal is ForbiddenState.Walk or ForbiddenState.CastSkill or ForbiddenState.NormalAttack or ForbiddenState.Damage);
 
-    private async Task RefreshControlAsync(GameSession p)
+    private async Task RefreshControlAsync(GameSession p, Func<bool>? current = null)
     {
-        if (p.Role == null) return;
+        if (p.Role == null || current?.Invoke() == false) return;
         ulong oldStatus = (ulong)p.StatusBits, oldForbidden = p.Combat.ForbiddenBits, oldStagger = p.Combat.StaggerBits;
         RecomputeControl(p);
         if ((ulong)p.StatusBits == oldStatus && p.Combat.ForbiddenBits == oldForbidden && p.Combat.StaggerBits == oldStagger) return;
@@ -566,8 +622,8 @@ public sealed partial class BuffService : IGameTicker
             StateInfo = new AoiObjStateInfo { Data = Mask((ulong)p.StatusBits) },
             ForbidInfo = new AoiObjForbidInfo { Data = Mask(p.Combat.ForbiddenBits) },
             StaggerInfo = new AoiObjStaggerInfo { StaggerMask = p.Combat.StaggerBits },
-        });
-        if (ControlChanged is { } changed) await changed(p);
+        }, current);
+        if (current?.Invoke() != false && ControlChanged is { } changed) await changed(p);
     }
 
     private void RecomputeControl(GameSession p)
@@ -709,8 +765,13 @@ public sealed partial class BuffService : IGameTicker
         else _loop.TrackLegacyDetached(name, work);
     }
 
-    private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body)
+    private async Task ToPlayerAndViewersAsync(GameSession p, uint msgId, Google.Protobuf.IMessage body, Func<bool>? current = null)
     {
+        if (current != null)
+        {
+            await _world.ToPlayerAndViewersAsync(p, msgId, body, current);
+            return;
+        }
         var viewers = _world.Viewers(p);
         bool own = !p.HoldsOwn(msgId);
         if (viewers.Count == 0) { if (own) await p.SendGameAsync(msgId, body); return; }

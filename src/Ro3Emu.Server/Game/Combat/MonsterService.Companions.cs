@@ -13,9 +13,9 @@ namespace Ro3Emu.Server.Game;
 /// </summary>
 public sealed partial class MonsterService
 {
-    // (inferred) The tower pets' timings (FightPet): the first swing's delay, how often a chase re-aims, the reach slack
-    // and how deep into its attack range a monster walks.
-    private const int CompanionFirstSwingMs = 300, CompanionChaseMs = 400;
+    // (inferred) The tower pets' timings (FightPet): how often a chase re-aims, the reach slack and how deep into its attack range a
+    // monster walks.
+    private const int CompanionChaseMs = 400;
     private const float CompanionReachSlack = 0.5f, CompanionApproachShare = 0.8f;
 
     private readonly Dictionary<MonsterUnit, CompanionUnit> _companionTargets = [];
@@ -28,7 +28,7 @@ public sealed partial class MonsterService
     {
         if (m.Dead || m.Hp <= 0 || companion.Dead || companion.Hp <= 0 || m.WorldScene != companion.WorldScene) return;
         if (_companionTargets.TryGetValue(m, out var held) && !held.Dead) return;
-        if (m.Target == null) m.NextSwingMs = NowMs + CompanionFirstSwingMs;
+        if (m.Target == null) PrimeOrdinarySwing(m);
         _companionTargets[m] = companion;
     }
 
@@ -66,12 +66,7 @@ public sealed partial class MonsterService
         m.Returning = false;
         if (inReach)
         {
-            if (m.Moving)
-            {
-                m.Moving = false;
-                SendStop(m, now);
-            }
-            if (m.BusyUntilMs <= now && now >= m.NextSwingMs && AttackCompanion != null) SwingAtCompanion(m, target, now);
+            AdmitOrdinarySwing(m, target, target.X, target.Z, now, AttackCompanion, "monster companion attack");
             return true;
         }
         if (!m.Moving || now >= m.NextChaseMs)
@@ -89,13 +84,5 @@ public sealed partial class MonsterService
         if (m.Viewers.Count == 0 || m.Returning || !AttacksOnSight(m) || NearestTarget(m) is not { } near) return false;
         Engage(m, near);
         return ReferenceEquals(m.Target, near);
-    }
-
-    // The lambda lives here, not in FightsCompanion, so a tick that does not swing allocates no closure.
-    private void SwingAtCompanion(MonsterUnit m, CompanionUnit target, long now)
-    {
-        m.NextSwingMs = now + m.SwingIntervalMs;
-        m.Face = Angle(m.X, m.Z, target.X, target.Z);
-        _loop.TrackRuntimeDetached("monster companion attack", () => AttackCompanion!(m, target));
     }
 }

@@ -59,6 +59,18 @@ public sealed partial class SkillCastingService
         CastResolved.Subscribe(ClassLoopsOnCastAsync);
     }
 
+    /// <summary>Invalidate player actions before releasing the walk hold and despawning the owned skill objects.</summary>
+    internal async Task ClearSkillsAsync(GameSession s, Func<bool>? current = null)
+    {
+        _combat.ClearEventAttack(s);
+        s.WorldState.ResurrectionCastId = 0;
+        s.Attack = null;
+        if (s.SkillCast is { } cast) cast.Cancelled = true;
+        s.SkillCast = null;
+        await _buffs.EndCastHoldAsync(s, current);
+        if (current?.Invoke() != false) await Effects.ClearSkillObjectsAsync(s, current);
+    }
+
     private long Now => _loop.NowMs;
     private long NextSessionId() => _combat.NextSessionId();
     private CombatRolls Rolls => _combat.Rolls;

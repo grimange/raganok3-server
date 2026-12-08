@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Ro3Emu.Server.Data;
 using Ro3Emu.Server.Data.Config;
 
 namespace Ro3Emu.Server.Game;
@@ -17,6 +19,49 @@ internal static class DamageFormula
     private const long Caster = 1, FactorMode = 1, AspdShare = 114;
     private const int Aspd = 115;
     private const double BasisPoints = 10000.0;
+
+    // Hit: dodge = FLEE/(FLEE + ParHit 600), attacker HIT adds back; HitRateRange [0.3, 1]; _iSkillHit 10000 never misses.
+    internal static double HitRate(CombatService.Fighter a, CombatService.Fighter b, JsonElement skill) => NeverMisses(skill) ? 1
+        : Math.Clamp(1 - b.Flee / (double)(b.Flee + 600) + a.Hit / (double)(a.Hit + 600) * 0.5, 0.3, 1.0);
+
+    /// <summary>
+    /// _iSkillHit 10000 never misses (inferred). The data sets it per row: nearly every damaging skill, physical and
+    /// magic, and 444 monster normal attacks carry 10000; the players' normal attacks and 55 monster ones (MVP swings,
+    /// GvG and Pet Tower monsters) carry 0 and roll against FLEE. So FLEE dodges players and those monsters, not the
+    /// rest, as the data was set up (#bug-reports "163 FLEE, every attack hits" is that rule, not a bug).
+    /// </summary>
+    internal static bool NeverMisses(JsonElement skill) => new Data.Config.SkillConfig(skill).SkillHit >= 10000;
+
+    internal static double CritRate(CombatService.Fighter a, CombatService.Fighter b, JsonElement skill) =>
+        Math.Max(0, Math.Max(0, a.Cri - b.ResCri) + (a.Attributes?.Invoke(DamageAttributes.CritChance) ?? 0) - (b.Attributes?.Invoke(DamageAttributes.CritChanceTaken) ?? 0))
+            / 10000.0 * GameData.Int(skill, "_iSkillCri") / 10000.0;
+
+    internal static double CritMultiplier(CombatService.Fighter a, CombatService.Fighter b) => DamageAttributes.CritMultiplier(
+        a.Attributes?.Invoke(DamageAttributes.CritDamage) ?? 0, b.Attributes?.Invoke(DamageAttributes.CritDamageTaken) ?? 0);
+
+    /// <summary>
+    /// What a hit's ratio multiplies. _iDmgType says it for nearly every row and always says which defense counts, but the text
+    /// names another source on two physical skills: Magic Crasher and Magic Cannon, "Physical damage equal to MATK * 60%+10", and
+    /// both Soul Destroyers, "Physical ATK*41%+Magic ATK*41%+42" (the row's one ratio, its text gives both the same).
+    /// </summary>
+    internal static double DamageSource(JsonElement skill, double atk, double matk, bool magic) => new Data.Config.SkillConfig(skill).SkillId switch
+    {
+        12201 or 14316 => matk, // 14316: Double Holy Light's "Neutral ranged Physical damage equal to your Magic ATK"
+        15210 or 15240 => atk + matk,
+        _ => magic ? matk : atk,
+    };
+
+    /// <summary>
+    /// ATK * k / (k + DEF), k = ParDef * the attacker's level. PBDubugDamageFormulaEnum names it Formula_AParDef beside
+    /// Formula_BPhysicsDef, A attacking and B hit, and LC_PlayerInfoHelper._doFormulaPhysicalDamageDec has that shape, though the
+    /// panel can only use the player's own level. BaseLvConfig holds ParDef and ParMDef at 20 for all 100 levels. (owner's decision
+    /// 2.11, inferred where the client does not compute it.)
+    /// </summary>
+    internal static double DefenseFactor(long attackerLevel, double defense)
+    {
+        double k = 20.0 * Math.Max(1, attackerLevel);
+        return k / (k + Math.Max(0, defense));
+    }
 
     /// <param name="branch">Which damage value the hit takes: a row with one formula per value (Pinpoint Attack) reads the same one.</param>
     internal static double Factor(SkillConfig skill, int branch, Func<int, long> stat)
