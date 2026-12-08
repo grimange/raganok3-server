@@ -127,7 +127,7 @@ public sealed partial class StallsService
         var pins = new List<StallRow>();
         var verified = new List<string>();
         long week = 0;
-        int code = await _market.RunMaintenanceAsync(tx =>
+        int code = await _market.RunMaintenanceAsync(Kind, tx =>
         {
             changed.Clear();
             restore.Clear();

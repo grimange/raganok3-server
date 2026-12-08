@@ -11,13 +11,16 @@ public sealed partial class AuctionService
 {
     // Each attempt discovers the complete participant set before admission. A conflicting attempt
     // holds nothing while it waits; a changed set is restaged from current rows on wake-up.
-    private async Task<LegacyOwnerScope> EnterAuctionAsync(string origin, Func<ReservationKey[]> stage)
+    private Task<LegacyOwnerScope> EnterAuctionAsync(string origin, Func<ReservationKey[]> stage) =>
+        EnterAuctionAsync(origin, () => ValueTask.FromResult(stage()));
+
+    private async Task<LegacyOwnerScope> EnterAuctionAsync(string origin, Func<ValueTask<ReservationKey[]>> stage)
     {
         var owners = loop.Owners ?? throw new InvalidOperationException("Auction owner registry is unavailable.");
         long queuedAt = 0;
         while (true)
         {
-            var keys = stage().Distinct().ToArray();
+            var keys = (await stage()).Distinct().ToArray();
             var scope = owners.TryEnter(origin, keys);
             if (scope == null)
             {
@@ -27,7 +30,7 @@ public sealed partial class AuctionService
             }
             try
             {
-                var current = stage().Distinct().ToArray();
+                var current = (await stage()).Distinct().ToArray();
                 if (!keys.ToHashSet().SetEquals(current))
                 {
                     scope.Dispose();
@@ -51,8 +54,12 @@ public sealed partial class AuctionService
         && lease?.Cancelled != true && ReferenceEquals(session.Owner, owner)
         && (owner == null || ReferenceEquals(owner.Attachment, lease));
 
+    private Task<LegacyOwnerScope> EnterSessionAuctionAsync(GameSession session, string origin,
+        Func<long, ReservationKey[]> stage) =>
+        EnterSessionAuctionAsync(session, origin, role => ValueTask.FromResult(stage(role)));
+
     private async Task<LegacyOwnerScope> EnterSessionAuctionAsync(GameSession session, string origin,
-        Func<long, ReservationKey[]> stage)
+        Func<long, ValueTask<ReservationKey[]>> stage)
     {
         var role = session.Role ?? throw new OperationCanceledException("Auction request has no role.");
         var lease = session.Attachment;

@@ -70,39 +70,92 @@ public sealed partial class MarketStore(AccountStore accounts, ItemStore items, 
         Func<MarketTransaction, Task>? afterCommit = null, [CallerMemberName] string command = "maintenance")
         => RunCoreAsync(null, action, afterCommit, command);
 
-    /// <summary>Refresh a post-commit projection while its caller holds the market's Realm scope.</summary>
-    internal T? ReadCurrent<T>(string kind, string key)
+    internal Task<int> RunTradeMaintenanceAsync(Func<long> nowMs,
+        Func<MarketTransaction, long, TradeListingDueSnapshot, int> action,
+        Func<MarketTransaction, Task> afterCommit, [CallerMemberName] string command = "maintenance")
     {
-        var rows = ReadCachedSnapshot(kind, key).Rows;
-        return rows.Count == 0 ? default : JsonSerializer.Deserialize<T>(rows[0].Data);
+        TradeListingDueSnapshot? snapshot = null;
+        long capturedAt = 0;
+        return RunCoreAsync(null, tx =>
+        {
+            var due = snapshot ?? throw new InvalidOperationException("Trade maintenance needs a durable due-listing snapshot.");
+            tx.BindTradeDue(due);
+            return action(tx, capturedAt, due);
+        }, afterCommit, command, async () =>
+        {
+            capturedAt = nowMs();
+            snapshot = await _accounts.ReadAsync<TradeListingDueSnapshot>(new TradeListingDueReadPlan(capturedAt));
+        });
     }
+
+    internal Task<int> RunMaintenanceAsync(string kind, Func<MarketTransaction, int> action,
+        [CallerMemberName] string command = "maintenance")
+    {
+        MarketRecordSnapshot? snapshot = null;
+        return RunCoreAsync(null, tx =>
+        {
+            tx.BindRecords(kind, snapshot ?? throw new InvalidOperationException("Missing market maintenance snapshot."));
+            return action(tx);
+        }, null, command, async () => snapshot = await ReadCachedSnapshotAsync(kind, includeRecordRevisions: true));
+    }
+
+    internal long RecordGeneration => _accounts.Caches.Current(WrittenCache.Market);
+
+    // Synchronous callers outside the projection continue to use the same cache.
+    internal T? ReadCurrent<T>(string kind, string key) => CurrentValue<T>(ReadCachedSnapshot(kind, key));
+
+    internal async Task<T?> ReadCurrentAsync<T>(string kind, string key) =>
+        CurrentValue<T>(await ReadCachedSnapshotAsync(kind, key));
+
+    private static T? CurrentValue<T>(MarketRecordSnapshot snapshot) =>
+        snapshot.Rows.Count == 0 ? default : JsonSerializer.Deserialize<T>(snapshot.Rows[0].Data);
 
     private readonly object _cacheLock = new();
     private long _cachedGeneration = -1;
-    private readonly Dictionary<(string Kind, string? Key), MarketRecordSnapshot> _recordCache = [];
+    private readonly Dictionary<(string Kind, string? Key, bool IncludeRecordRevisions), MarketRecordSnapshot> _recordCache = [];
 
-    internal MarketRecordSnapshot ReadCachedSnapshot(string kind, string? key = null)
+    private MarketRecordSnapshot? FindCachedSnapshot((string Kind, string? Key, bool IncludeRecordRevisions) cacheKey, long generation)
     {
-        long generation = _accounts.Caches.Current(WrittenCache.Market);
         lock (_cacheLock)
         {
             if (_cachedGeneration != generation) { _recordCache.Clear(); _cachedGeneration = generation; }
-            if (_recordCache.TryGetValue((kind, key), out var hit)) return hit;
+            return _recordCache.GetValueOrDefault(cacheKey);
         }
-        var snapshot = _accounts.ReadSync<MarketRecordSnapshot>(new MarketRecordSnapshotReadPlan(kind, key));
+    }
+
+    private MarketRecordSnapshot RememberSnapshot((string Kind, string? Key, bool IncludeRecordRevisions) cacheKey,
+        long generation, MarketRecordSnapshot snapshot)
+    {
         lock (_cacheLock)
         {
-            if (_accounts.Caches.Current(WrittenCache.Market) == generation)
+            if (RecordGeneration == generation)
             {
                 if (_cachedGeneration != generation) { _recordCache.Clear(); _cachedGeneration = generation; }
-                _recordCache[(kind, key)] = snapshot;
+                _recordCache[cacheKey] = snapshot;
             }
         }
         return snapshot;
     }
 
+    internal MarketRecordSnapshot ReadCachedSnapshot(string kind, string? key = null)
+    {
+        long generation = RecordGeneration;
+        var cacheKey = (kind, key, false);
+        return FindCachedSnapshot(cacheKey, generation) ?? RememberSnapshot(cacheKey, generation,
+            _accounts.ReadSync<MarketRecordSnapshot>(new MarketRecordSnapshotReadPlan(kind, key)));
+    }
+
+    private async Task<MarketRecordSnapshot> ReadCachedSnapshotAsync(string kind, string? key = null,
+        bool includeRecordRevisions = false)
+    {
+        long generation = RecordGeneration;
+        var cacheKey = (kind, key, includeRecordRevisions);
+        return FindCachedSnapshot(cacheKey, generation) ?? RememberSnapshot(cacheKey, generation,
+            await _accounts.ReadAsync<MarketRecordSnapshot>(new MarketRecordSnapshotReadPlan(kind, key, includeRecordRevisions)));
+    }
+
     private async Task<int> RunCoreAsync(GameSession? requester, Func<MarketTransaction, int> action,
-        Func<MarketTransaction, Task>? afterCommit, string command)
+        Func<MarketTransaction, Task>? afterCommit, string command, Func<Task>? prepare = null)
     {
         LegacyOwnerScope? scope = null;
         bool committed = false;
@@ -118,6 +171,13 @@ public sealed partial class MarketStore(AccountStore accounts, ItemStore items, 
             while (true)
             {
                 if (!currentRequest()) return ErrorCodes.Unknown;
+                if (prepare != null)
+                {
+                    long generation = RecordGeneration;
+                    await prepare();
+                    // Prepare reads only durable rows. A writer publishing during the read invalidates that input.
+                    if (RecordGeneration != generation) continue;
+                }
                 // A refused reservation held no participants. Discard the detached candidate and
                 // capture from current state after its predecessor has published every live Apply.
                 var live = (requester == null ? _sessions.All() : _sessions.All().Append(requester)).Distinct()
@@ -245,6 +305,7 @@ public sealed class MarketTransaction
     private readonly Dictionary<long, MarketParticipant> _participants = [];
     private readonly Dictionary<(string Kind, string Key), string?> _records = [];
     private readonly HashSet<string> _completeKinds = new(StringComparer.Ordinal);
+    private (string Kind, IReadOnlyDictionary<string, long> Revisions)? _preparedRecords;
     private readonly Dictionary<(long Role, string Column), byte[]> _blobs = [];
     private bool _writes;
     private readonly bool _economicCommand;
@@ -341,9 +402,7 @@ public sealed class MarketTransaction
             var snapshot = _store != null
                 ? _store.ReadCachedSnapshot(kind)
                 : _accounts.ReadSync<MarketRecordSnapshot>(new MarketRecordSnapshotReadPlan(kind));
-            var rows = snapshot.Rows;
-            _plan.Guard(new MarketRecordGuardPlan(kind, null, snapshot));
-            foreach (var row in rows) _records.TryAdd((kind, row.Id), row.Data);
+            LoadRecords(kind, snapshot);
         }
         var result = new List<T>();
         foreach (var entry in _records.Where(x => x.Key.Kind == kind && x.Value is not null).OrderBy(x => x.Key.Key, StringComparer.Ordinal))
@@ -351,21 +410,44 @@ public sealed class MarketTransaction
         return result;
     }
 
+    private void LoadRecords(string kind, MarketRecordSnapshot snapshot)
+    {
+        _plan.Guard(new MarketRecordGuardPlan(kind, null, snapshot));
+        foreach (var row in snapshot.Rows) _records.TryAdd((kind, row.Id), row.Data);
+    }
+
+    internal void BindRecords(string kind, MarketRecordSnapshot snapshot)
+    {
+        _preparedRecords = (kind, snapshot.RecordRevisions ?? throw new InvalidOperationException("Missing market record revisions."));
+        _completeKinds.Add(kind);
+        LoadRecords(kind, snapshot);
+    }
+
+    private void StageRecordWrite(string kind, string key, string? data)
+    {
+        if (_preparedRecords is { } prepared && prepared.Kind == kind)
+        {
+            var revisionKey = RevisionStore.Entity("market_record:" + kind, key);
+            bool exists = prepared.Revisions.TryGetValue(key, out long revision);
+            _plan.CaptureEntity(revisionKey, new OwnerRevisionValue(revisionKey, revision, exists));
+        }
+        _plan.Add(new MarketRecordWritePlan(kind, key, data));
+        _writes = true;
+    }
+
     public void Put<T>(string kind, string key, T value)
     {
         ReadRecord(kind, key);
         string captured = JsonSerializer.Serialize(value);
         _records[(kind, key)] = captured;
-        _plan.Add(new MarketRecordWritePlan(kind, key, captured));
-        _writes = true;
+        StageRecordWrite(kind, key, captured);
     }
 
     public void Delete(string kind, string key)
     {
         ReadRecord(kind, key);
         _records[(kind, key)] = null;
-        _plan.Add(new MarketRecordWritePlan(kind, key, null));
-        _writes = true;
+        StageRecordWrite(kind, key, null);
     }
 
     public int SellerListingCount(long sellerId)
@@ -400,10 +482,10 @@ public sealed class MarketTransaction
         _accounts.ReadSync<Dictionary<(int Entry, int SpecialType), TradeListingSummary>>(
             new TradeListingInventoryReadPlan(entries, specialType, publicity, nowMs));
 
-    public (List<TradeService.Listing> Matured, List<TradeService.Listing> Expired, long NextDueMs) QueryDueListings(long nowMs)
+    internal void BindTradeDue(TradeListingDueSnapshot snapshot)
     {
-        var snap = _accounts.ReadSync<TradeListingDueSnapshot>(new TradeListingDueReadPlan(nowMs));
-        return (DeserializeListings(snap.Matured), DeserializeListings(snap.Expired), snap.NextDueMs);
+        if (snapshot.Matured.Count > 0 || snapshot.Expired.Count > 0)
+            _plan.CaptureEntity(snapshot.KindRevision.Key, snapshot.KindRevision);
     }
 
     public List<TradeService.Sale> QueryHistoryPage(long? buyerId, long? sellerId, int[] entries, int pageNo, int pageSize)
@@ -415,7 +497,7 @@ public sealed class MarketTransaction
         return list;
     }
 
-    private static List<TradeService.Listing> DeserializeListings(List<(string Sku, string Data)> rows)
+    internal static List<TradeService.Listing> DeserializeListings(List<(string Sku, string Data)> rows)
     {
         var list = new List<TradeService.Listing>(rows.Count);
         foreach (var (_, json) in rows)

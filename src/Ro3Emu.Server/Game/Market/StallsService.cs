@@ -318,20 +318,25 @@ public sealed partial class StallsService
     /// <summary>Post-commit delivery; AOI actor and both UI views always reflect the same durable escrow.</summary>
     private async Task PublishAsync(StallRow row, bool notify = true, Func<StallRow, Task>? beforeProjection = null)
     {
-        // The world projection retains its conservative bridge until the world family is converted.
-        // Reload after admission: an older response may have waited behind a newer committed stall.
-        Ownership.OwnerNotices? notices = null;
-        using (var scope = _loop.Owners is { } owners
-            ? await owners.EnterAsync("stall projection", Ownership.ReservationKey.Realm) : null)
+        // Load on a reader, then validate the snapshot under the existing world projection reservation.
+        while (true)
         {
-            using var capture = scope == null ? null : notices = new(scope.Context);
-            row = _market.ReadCurrent<StallRow>(Kind, row.Key)
-                ?? throw new InvalidOperationException("Committed stall is missing before actor publication.");
-            Pin(row);
-            if (beforeProjection != null) await beforeProjection(row);
-            await PublishCoreAsync(row, notify);
+            long generation = _market.RecordGeneration;
+            var current = await _market.ReadCurrentAsync<StallRow>(Kind, row.Key);
+            Ownership.OwnerNotices? notices = null;
+            using (var scope = _loop.Owners is { } owners
+                ? await owners.EnterAsync("stall projection", Ownership.ReservationKey.Realm) : null)
+            {
+                if (_market.RecordGeneration != generation) continue;
+                using var capture = scope == null ? null : notices = new(scope.Context);
+                if (current == null) throw new InvalidOperationException("Committed stall is missing before actor publication.");
+                Pin(current);
+                if (beforeProjection != null) await beforeProjection(current);
+                await PublishCoreAsync(current, notify);
+            }
+            if (notices != null) await notices.FlushAsync();
+            return;
         }
-        if (notices != null) await notices.FlushAsync();
     }
 
     private async Task PublishCoreAsync(StallRow row, bool notify)
