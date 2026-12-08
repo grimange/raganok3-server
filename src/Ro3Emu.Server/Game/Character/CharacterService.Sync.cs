@@ -198,7 +198,7 @@ public sealed partial class CharacterService
         }
     }
 
-    private static async Task<IDisposable?> LockIntentAsync(GameSession session, Func<bool>? stillOwner)
+    internal static async Task<IDisposable?> LockIntentAsync(GameSession session, Func<bool>? stillOwner)
     {
         var cancellation = stillOwner == null ? CancellationToken.None : session.PendingCharacterIntent;
         try { return await LockAsync(session, cancellation: cancellation); }

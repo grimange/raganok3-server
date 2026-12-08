@@ -210,12 +210,8 @@ public sealed class PositionPersistenceTests(ITestOutputHelper output) : IAsyncL
                 barrierObserved.TrySetResult(owner.Detaching ?? throw new InvalidOperationException("cleanup has no handover task"));
                 await releaseBarrier.Task.WaitAsync(Wait);
                 releaseLazy.Set();
-                var until = DateTime.UtcNow + Wait;
-                while ((await roles.ReadRevisionVectorAsync(role)).Revision("public_position") == initialRevision)
-                {
-                    if (DateTime.UtcNow > until) throw new TimeoutException("lazy position commit did not advance the revision");
-                    await Task.Delay(5);
-                }
+                await positions.WhenSettled(s).WaitAsync(Wait);
+                Assert.True((await roles.ReadRevisionVectorAsync(role)).Revision("public_position") > initialRevision);
             };
             await bot.DisposeAsync();
             Task detach = await barrierObserved.Task.WaitAsync(Wait);

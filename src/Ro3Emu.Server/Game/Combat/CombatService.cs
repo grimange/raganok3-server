@@ -1257,9 +1257,10 @@ public sealed partial class CombatService : IGameTicker
     /// </summary>
     internal async Task RegenAsync(GameSession s)
     {
-        if (s.Role == null || s.Progress == null) return;
-        using var held = await CharacterService.Lock(s);
-        if (s.Role == null || s.Progress == null || s.Dead || Now < s.NoRegenUntilMs) return;
+        var current = GameLoop.CurrentFor(s);
+        if (!current() || s.Progress == null) return;
+        using var held = await CharacterService.LockIntentAsync(s, current);
+        if (held == null || !current() || s.Progress == null || s.Dead || Now < s.NoRegenUntilMs) return;
         if (s.CurrentHp == null && s.CurrentSp == null) return; // unset = full (CharacterService.Stats): nothing to restore
         _character.ReuseStatsInThisWork(s); // the sheet here and SetHpSpAsync's two reads before and after: one build
         var st = _character.Stats(s);
