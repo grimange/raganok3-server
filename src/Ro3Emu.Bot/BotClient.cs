@@ -566,7 +566,12 @@ public sealed class BotClient : IAsyncDisposable
                 catch (Exception e)
                 {
                     ready.TrySetException(e);
-                    if (!IsRetired(channel)) _inbox.Fail(e);
+                    if (!IsRetired(channel))
+                    {
+                        if (_loadMode && !_cts.IsCancellationRequested)
+                            _inbox.Add(new BotEvent(BotEventKind.Disconnect) { Name = e.GetType().Name });
+                        _inbox.Fail(e);
+                    }
                 }
             });
             await SendWithDrainAsync(channel, requestToken, new Phonest.Proto.Void());

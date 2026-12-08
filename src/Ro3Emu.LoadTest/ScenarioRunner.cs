@@ -135,8 +135,11 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
             // Freeze before client teardown changes the incoming byte count or disconnect state.
             foreach (var actor in _actors) actor.Freeze();
             report.Wizard = _actors.Where(a => a.Wizard != null).ToDictionary(a => a.Account, a => a.Wizard!.Snapshot());
-            report.Inbound = _actors.GroupBy(x => x.Account).ToDictionary(x => x.Key,
-                x => x.OrderByDescending(a => a.CreatedAt).First().FrozenReducer!);
+            var lifetimes = _actors.GroupBy(x => x.Account).ToDictionary(x => x.Key,
+                x => x.OrderBy(a => a.CreatedAt).Select(a => a.FrozenReducer!).ToArray());
+            report.Inbound = lifetimes.ToDictionary(x => x.Key, x => x.Value[^1]);
+            report.ConnectionLifetimes = lifetimes.ToDictionary(x => x.Key,
+                x => x.Value.Select(ClientLifetimeEvidence.From).ToArray());
             var wireBytes = _actors.GroupBy(x => x.Account).ToDictionary(x => x.Key,
                 x => x.Sum(a => a.FrozenWireBytes));
             foreach (var actor in _actors) try { await actor.DisposeAsync(); } catch { }
@@ -176,7 +179,7 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
                 if (pair.Seconds > 0)
                 {
                     report.InboundBytesPerSecond = wireBytes.ToDictionary(x => x.Key, x => x.Value / pair.Seconds);
-                    report.DecodedPayloadBytesPerSecond = report.Inbound.ToDictionary(x => x.Key, x => x.Value.Bytes / pair.Seconds);
+                    report.DecodedPayloadBytesPerSecond = lifetimes.ToDictionary(x => x.Key, x => x.Value.Sum(a => a.Bytes) / pair.Seconds);
                 }
                 report.Admissions = pair.ServerAdmissions();
                 foreach (var (id, value) in report.Messages.ToArray())
@@ -473,12 +476,17 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         await RunTrafficAsync([.. _actors], options.DurationSeconds, chat: true, ct);
     }
 
+    internal static (int MapHops, int Relogs) S4Cohort(int bots)
+    {
+        int mapHops = Math.Min(100, bots / 2);
+        return (mapHops, Math.Min(100, bots - mapHops));
+    }
+
     private async Task RunS4Async(RunReport report, CancellationToken ct)
     {
         var duration = Stopwatch.StartNew();
         var actors = _actors.OrderBy(x => x.Account).ToArray();
-        int mapCount = Math.Min(100, options.Bots / 2);
-        int relogCount = Math.Min(100, options.Bots - mapCount);
+        var (mapCount, relogCount) = S4Cohort(options.Bots);
         var kafra = _world.Map(10100)?.Npcs.FirstOrDefault(x => x.Kind == WorldNpcKind.Kafra && x.NpcId == 100001)
             ?? throw new InvalidOperationException("Prontera Kafra 100001 missing; map spike NOT RUN");
         // Positioning is setup, outside the measured spike.
@@ -675,25 +683,18 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
                         using var reply = cast.Reply;
                         using var hit = cast.Hit;
                         using var loot = actor.Bot.Inbox.Expect(e => e.IsGame(CharacterService.ItemsSync));
-                        // Another fighter may kill the target before this cast's hit moment; the server then (rightly)
-                        // leaves it out of the hit. That is a refused swing, not a bot failure.
+                        // Another fighter can remove this target while this cast is awaiting impact.
                         using var died = actor.Bot.Inbox.Expect(e => e.IsGame(CombatService.SkillHit) &&
                             SkillHitInfo.Parser.ParseFrom(e.Body).Dsts.Any(x => x.DstID == (long)target.Uuid && x.IsDead));
                         var sw = Stopwatch.StartNew();
                         await actor.Sender.SendAsync(() => actor.Bot.SendGameAsync(CombatService.UseSkill,
                             new CastSkillReq { SkillId = FighterNormalSkill, TargetId = (long)target.Uuid }), stop.Token);
                         var response = CastSkillRsp.Parser.ParseFrom((await reply.WaitAsync(TimeSpan.FromSeconds(4), stop.Token)).Body);
-                        if (response.Result != 0) { attempt.Refuse(); continue; }
-                        SkillHitInfo strike;
-                        try { strike = SkillHitInfo.Parser.ParseFrom((await hit.WaitAsync(TimeSpan.FromSeconds(4), stop.Token)).Body); }
-                        catch (TimeoutException) when (died.IsCompleted ||
-                            actor.Reducer.Monsters().All(m => m.Uuid != target.Uuid))
-                        { attempt.Refuse(); continue; }
-                        catch (TimeoutException e)
-                        {
-                            throw new TimeoutException(
-                                $"fighter {actor.RoleId} skill {FighterNormalSkill} target {target.Uuid} session {response.SessionId} hit timed out", e);
-                        }
+                        if (response.Result != 0) { Count("fighter-cast-rejected"); attempt.Refuse(); continue; }
+
+                        Count("fighter-cast-accepted");
+                        var strike = await ObserveFighterHitAsync(actor, target, response.SessionId, hit, died, stop.Token);
+                        if (strike == null) { attempt.Refuse(); continue; }
                         if (strike.Dsts.Any(x => x.DstID == (long)target.Uuid && x.Damage > 0)) attempt.Complete();
                         else attempt.Refuse();
                         // A received item sync proves observation only, not item/currency conservation.
@@ -715,6 +716,34 @@ public sealed partial class ScenarioRunner(RunnerOptions options)
         await Task.WhenAll(tasks);
         var remaining = TimeSpan.FromSeconds(seconds) - clock.Elapsed;
         if (remaining > TimeSpan.Zero) await Task.Delay(remaining, ct);
+    }
+
+    private async Task<SkillHitInfo?> ObserveFighterHitAsync(BotActor actor, EntityBase target, long sessionId,
+        BotExpectation hit, BotExpectation death, CancellationToken ct)
+    {
+        try
+        {
+            var packet = await hit.WaitAsync(TimeSpan.FromSeconds(4), ct);
+            Count("fighter-hit-matched");
+            return SkillHitInfo.Parser.ParseFrom(packet.Body);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Count("fighter-hit-window-ended");
+            throw;
+        }
+        catch (TimeoutException) when (death.IsCompleted || actor.Reducer.Monsters().All(m => m.Uuid != target.Uuid))
+        {
+            // The client saw target loss by the end of the wait. Only server evidence can order invalidation against impact.
+            Count("fighter-hit-target-lost");
+            return null;
+        }
+        catch (TimeoutException e)
+        {
+            Count("fighter-hit-unexplained");
+            throw new TimeoutException(
+                $"fighter {actor.RoleId} skill {FighterNormalSkill} target {target.Uuid} session {sessionId} hit timed out", e);
+        }
     }
 
     internal static (BotExpectation Reply, BotExpectation Hit) WatchFighterCast(BotInbox inbox, long roleId, long targetId)

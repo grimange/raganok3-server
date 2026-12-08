@@ -257,6 +257,7 @@ public sealed partial class RunReport
     public Dictionary<uint, ActionResult> Messages { get; set; } = [];
     public Dictionary<string, long> Admissions { get; set; } = [];
     public Dictionary<string, ReducerSnapshot> Inbound { get; set; } = [];
+    public Dictionary<string, ClientLifetimeEvidence[]> ConnectionLifetimes { get; set; } = [];
     public Dictionary<string, double> InboundBytesPerSecond { get; set; } = [];
     public Dictionary<string, double> DecodedPayloadBytesPerSecond { get; set; } = [];
     public double[] QueueLengthSamples { get; set; } = [];
@@ -420,14 +421,20 @@ public static class TargetEvaluation
             rows[5] = rows[5] with { Status = "NOT MEASURED", Detail = rows[5].Detail + "; incomplete viewer-proof coverage" };
         if (report.Scenario == "S1" && report.Actions.TryGetValue("login", out var login) && login.Latency.Count > 0)
             Set(6, login.Completed == report.RequestedBots && login.Latency.P99 <= 3000, $"{login.Completed}/{report.RequestedBots}; client scene p99≤{login.Latency.P99:F1} ms");
+        var (mapHops, relogs) = ScenarioRunner.S4Cohort(report.RequestedBots);
         if (report.Scenario == "S4" && report.Actions.TryGetValue("map-hop", out var hop) && hop.Latency.Count > 0)
-            Set(7, hop.Completed == Math.Min(100, report.RequestedBots / 2) && hop.Latency.P99 <= 2000,
-                $"{hop.Completed}/{Math.Min(100, report.RequestedBots / 2)}; p99≤{hop.Latency.P99:F1} ms");
+            Set(7, hop.Completed == mapHops && hop.Latency.P99 <= 2000, $"{hop.Completed}/{mapHops}; p99≤{hop.Latency.P99:F1} ms");
+        var lifetimes = report.ConnectionLifetimes.Values.SelectMany(x => x).ToArray();
         bool visibilityCoverage = full &&
-            report.Inbound.Count == report.RequestedBots && report.Inbound.Values.All(x => x.Location.Ready);
+            report.Inbound.Count == report.RequestedBots && report.Inbound.Values.All(x => x.Location.Ready) &&
+            (report.Scenario != "S4" || (report.ConnectionLifetimes.Count == report.RequestedBots &&
+                report.ConnectionLifetimes.Values.Count(x => x.Length == 2) == relogs &&
+                report.ConnectionLifetimes.Values.All(x => x.Length is 1 or 2) &&
+                lifetimes.All(x => x.ReadyScenes > 0 && !x.UnexpectedDisconnect && x.Faults.Length == 0)));
         if (report.Inbound.Count > 0)
         {
-            int peak = report.Inbound.Values.Max(x => x.MaxVisiblePlayers);
+            int peak = lifetimes.Length > 0 ? lifetimes.Max(x => x.MaxVisiblePlayers)
+                : report.Inbound.Values.Max(x => x.MaxVisiblePlayers);
             rows[8] = rows[8] with
             {
                 Status = peak > 149 ? "FAIL" : visibilityCoverage ? "PASS" : "NOT MEASURED",
@@ -470,14 +477,18 @@ public static class TargetEvaluation
         LoopWaitRows(report, m, Set);
         // The ledger can be evaluated independently of 30-minute performance qualification.
         if (report.Scenario == "S3") rows[17] = report.EvaluateLedgerRow();
-        var faults = report.Inbound.Values.Sum(x => x.Faults.Length);
+        int faults = lifetimes.Length > 0 ? lifetimes.Sum(x => x.Faults.Length)
+            : report.Inbound.Values.Sum(x => x.Faults.Length);
+        int disconnects = lifetimes.Length > 0 ? lifetimes.Count(x => x.UnexpectedDisconnect)
+            : report.Inbound.Values.Count(x => x.UnexpectedDisconnect);
         bool hasExceptions = m.TryCounterDelta("errors.exceptions", out double exceptions);
         long failures = report.Actions.Values.Sum(x => x.Failed);
         rows[16] = rows[16] with
         {
-            Status = exceptions > 0 || faults > 0 || failures > 0 ? "FAIL" : "NOT MEASURED",
+            Status = exceptions > 0 || disconnects > 0 || faults > 0 || failures > 0 ? "FAIL" : "NOT MEASURED",
             Detail = $"exceptions={(hasExceptions ? exceptions.ToString("F0") : "UNKNOWN")}; reducer faults={faults}; " +
-                $"action failures={failures}; disconnect proof unavailable"
+                $"action failures={failures}; lifetimes with an unexpected disconnect={disconnects}/{lifetimes.Length}; " +
+                "complete lifecycle proof unavailable"
         };
         return [.. rows];
     }
