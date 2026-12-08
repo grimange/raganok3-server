@@ -98,6 +98,7 @@ public sealed partial class AccountStore : IDisposable
             VerifyStartupIntegrity(db, options.Value.StartupFullIntegrityCheck);
         else if (closedCleanly && _log != null) LogStartupCheckSkipped(_log, _databasePath);
         AppliedMigrations = DatabaseMigrations.Migrate(db, _log);
+        RewardRealmId = ReadRewardRealmId(db);
         _writer = new(() => new DbWriter(_connectionString, AccessMetrics, _metrics, _log)
         {
             RoleWritesCommitted = Snapshots.Committed, Caches = Caches, StandingIssue = ReportStandingEconomyIssue,
@@ -107,6 +108,13 @@ public sealed partial class AccountStore : IDisposable
         });
         _readers = new(() => new DbReadPool(_databasePath, AccessMetrics, _metrics, _log));
         _panelReaders = new(() => new DbReadPool(_databasePath, AccessMetrics, _metrics, _log, workerCount: 2, threadPrefix: "ro3-db-panel"));
+    }
+
+    private static string? ReadRewardRealmId(SqliteConnection db)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT realm_id FROM economy_meta WHERE singleton=1";
+        return command.ExecuteScalar() as string;
     }
 
     private void VerifyStartupIntegrity(SqliteConnection db, bool full)
@@ -143,6 +151,9 @@ public sealed partial class AccountStore : IDisposable
     private static partial void LogStoppingOnWriterFault(ILogger logger, Exception exception);
 
     internal int AppliedMigrations { get; }
+
+    /// <summary>The durable reward-source namespace loaded at bootstrap before gameplay can use it.</summary>
+    internal string? RewardRealmId { get; }
 
     internal string DatabasePath => _databasePath;
     internal EconomyCatalog EconomyCatalog => _economyCatalog.Value;
