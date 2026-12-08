@@ -175,6 +175,7 @@ public sealed class PositionPersistenceTests(ITestOutputHelper output) : IAsyncL
         var start = await OnLoop(() => s.Position.Clone());
         float lazyX = start.X + 0.5f, finalX = start.X + 1.0f;
         var lazyAtCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var barrierObserved = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseLazy = new ManualResetEventSlim();
         int heldLazy = 0, barrierAttempts = 0;
@@ -200,24 +201,26 @@ public sealed class PositionPersistenceTests(ITestOutputHelper output) : IAsyncL
                 positions.MarkDirty(s, urgent: true);
                 return Task.CompletedTask;
             });
-            accounts.WriteSyncPlanObserved = (plan, onLoop) =>
+            accounts.BeforeOwnedCommitForTest = async label =>
             {
-                if (plan.Label != "role/Position") return;
+                if (label != "role/Position") return;
                 int attempt = Interlocked.Increment(ref barrierAttempts);
                 if (attempt != 1) return;
-                barrierObserved.TrySetResult(owner.Detaching ?? Task.FromException(
-                    new InvalidOperationException("cleanup has no handover task")));
-                if (!onLoop) throw new InvalidOperationException("cleanup position barrier left the loop");
+                Assert.True(loop.IsOnLoop);
+                barrierObserved.TrySetResult(owner.Detaching ?? throw new InvalidOperationException("cleanup has no handover task"));
+                await releaseBarrier.Task.WaitAsync(Wait);
                 releaseLazy.Set();
                 var until = DateTime.UtcNow + Wait;
-                while (roles.ReadRevisionVector(role).Revision("public_position") == initialRevision)
+                while ((await roles.ReadRevisionVectorAsync(role)).Revision("public_position") == initialRevision)
                 {
                     if (DateTime.UtcNow > until) throw new TimeoutException("lazy position commit did not advance the revision");
-                    Thread.Sleep(5);
+                    await Task.Delay(5);
                 }
             };
             await bot.DisposeAsync();
             Task detach = await barrierObserved.Task.WaitAsync(Wait);
+            Assert.Equal(RoleOwnerState.Quiescing, await OnLoop(() => owner.State).WaitAsync(Wait));
+            releaseBarrier.TrySetResult();
             await detach.WaitAsync(Wait);
             Assert.Equal(2, Volatile.Read(ref barrierAttempts)); // refused capture, then one fresh retry
             Assert.Equal(RoleOwnerState.Detached, owner.State);
@@ -233,7 +236,8 @@ public sealed class PositionPersistenceTests(ITestOutputHelper output) : IAsyncL
         {
             releaseLazy.Set();
             accounts.BeforeCommitForTest = null;
-            accounts.WriteSyncPlanObserved = null;
+            releaseBarrier.TrySetResult();
+            accounts.BeforeOwnedCommitForTest = null;
             await bot.DisposeAsync();
         }
     }

@@ -85,7 +85,8 @@ public sealed partial class RoleSessionService(
         byte[]? offlineBuffs = session.OfflineBuffsLoaded ? buffs.OfflineState(session, options.Value.StoryOptionalSpawnScene > 0) : null;
         session.SandboxOfflineCheckpoint = null;
         session.OfflineBuffsLoaded = false;
-        await systems.LeaveAsync(session, Step, () =>
+        bool positionSaved = false;
+        await systems.LeaveAsync(session, Step, async () =>
         {
             if (session.IsBot) return; // bots are placed afresh at every start: nothing of theirs is saved
             if (roles.IsWriterFailed)
@@ -94,8 +95,14 @@ public sealed partial class RoleSessionService(
                 LogShutdownSaveSkipped(log, snapshotRole ?? 0, session.Account ?? "", session.SceneEntry, p.X, p.Y, p.Z, offlineBuffs != null);
                 return;
             }
-            SavePosition(session);
-            if (offlineBuffs != null && snapshotRole is { } kept) roles.SaveOfflineBuffs(kept, offlineBuffs);
+            if (snapshotRole is not { } kept) return;
+            var owner = session.Owner ?? throw new InvalidOperationException("Role cleanup lost its owner.");
+            if (!positionSaved)
+            {
+                await SavePositionAsync(session, owner.LifecycleEpoch);
+                positionSaved = true;
+            }
+            if (offlineBuffs != null) await roles.SaveHandoverOfflineBuffsAsync(kept, owner.LifecycleEpoch, offlineBuffs);
         });
         if (snapshotRole is { } released) roles.ReleaseLoginSnapshot(released);
         if (failures.Count != 0) throw new AggregateException("Essential role cleanup failed.", failures);
@@ -242,11 +249,14 @@ public sealed partial class RoleSessionService(
                 if (SelectionPhaseForTest is { } beforeAttach)
                     await beforeAttach("BeforeAttach", session);
                 if (!SelectionAvailable(session)) return;
-                if (!session.IsBot) await roles.TouchLoginAsync(role.Id); // a bot's row is not touched after its creation
+                var version = await roles.ReadRevisionVectorAsync(role.Id);
+                if (!SelectionAvailable(session)) return;
+                var owner = owners.PrepareSelection(version);
+                if (!session.IsBot) await roles.TouchLoginAsync(version); // a bot's row is not touched after its creation
                 if (!SelectionAvailable(session)) return;
                 session.ClearRoleLoadState();
                 session.Role = role;
-                owners.BindLegacySelection(session);
+                owners.BindSelection(session, owner);
                 lease = session.Attachment!;
                 session.InstanceId = 0;
                 if (SelectionPhaseForTest is { } afterBind)
@@ -425,12 +435,12 @@ public sealed partial class RoleSessionService(
     /// <summary>The entity a remote client renders for this player (same shape as ENTITYSELF).</summary>
     public static EntityBase PlayerEntity(GameSession session) => SelfEntity(session);
 
-    private void SavePosition(GameSession session)
+    private async Task SavePositionAsync(GameSession session, long epoch)
     {
         // A private floor is not a persistent world location; entry saved the outside return position.
         if (session.Role is not { } role || session.InstanceId != 0) return;
         var p = session.Position;
-        roles.SavePosition(role.Id, session.SceneEntry, p.X, p.Y, p.Z, session.Face);
+        await roles.SaveHandoverPositionAsync(role.Id, epoch, session.SceneEntry, p.X, p.Y, p.Z, session.Face);
         session.WorldState.PositionSavedUtc = clock.GetUtcNow().UtcDateTime;
         positions.Persisted(session); // a durable barrier: no older lazy capture may follow it
     }

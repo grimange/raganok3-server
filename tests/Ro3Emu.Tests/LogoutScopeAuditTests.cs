@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
+using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Game;
 using Ro3Emu.Server.Game.Ownership;
 using Xunit.Abstractions;
@@ -50,6 +51,42 @@ public sealed class LogoutScopeAuditTests(ITestOutputHelper output) : IAsyncLife
         await bot.DisposeAsync();
         await WaitDetached(id);
         AssertEmpty(audit);
+    }
+
+    [Fact]
+    public async Task LogoutAndRelogKeepPositionAndRevisionIoOffTheLoop()
+    {
+        var (bot, role) = await InWorld("OutRelog");
+        var accounts = _app.Services.GetRequiredService<AccountStore>();
+        var loop = _app.Services.GetRequiredService<GameLoop>();
+        var owners = _app.Services.GetRequiredService<OwnerRegistry>();
+        var blocking = new ConcurrentQueue<string>();
+        accounts.ReadSyncObserved = (label, onLoop) =>
+        {
+            if (onLoop && label == "role/read-revisions") blocking.Enqueue(label);
+        };
+        accounts.WriteSyncObserved = (label, onLoop) =>
+        {
+            if (onLoop && label is "role/Position" or "role/write-blob:offline_buffs") blocking.Enqueue(label);
+        };
+        try
+        {
+            await bot.DisposeAsync();
+            await WaitDetached(role);
+            Assert.Equal(RoleOwnerState.Detached, await loop.InvokeAsync(() => Task.FromResult(owners.Get(role).State)));
+
+            await using var again = Bot();
+            await again.LoginAsync("outrelog", "pw");
+            await again.EnterGateAsync();
+            await again.EnterWorldAsync(role);
+            Assert.Empty(blocking);
+        }
+        finally
+        {
+            accounts.ReadSyncObserved = null;
+            accounts.WriteSyncObserved = null;
+            await bot.DisposeAsync();
+        }
     }
 
     [Fact]

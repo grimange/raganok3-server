@@ -112,16 +112,26 @@ public sealed partial class OwnerRegistry
             && owner.Attachment == null && owner.Detaching == null)
             _rolesById.Remove(roleId);
     }
-    internal void BindLegacySelection(GameSession session)
+    internal RoleOwner PrepareSelection(Accounts.Persistence.RoleRevisionVector vector)
     {
-        AssertLoop();
-        var owner = Get(session.Role!.Id);
+        var owner = GetOrRegister(vector);
+        EnsureSelectable(owner);
+        owner.Revisions = vector.Parts;
+        return owner;
+    }
+
+    private static void EnsureSelectable(RoleOwner owner)
+    {
         if (owner.State != RoleOwnerState.Detached || owner.Attachment != null || owner.Detaching != null)
             throw new InvalidOperationException($"Role {owner.RoleId} still has an attachment or recovery debt.");
-        var vector = _roles.ReadRevisionVector(owner.RoleId);
-        if (vector.Deleted || vector.Epoch != owner.LifecycleEpoch)
-            throw new InvalidOperationException($"Role {owner.RoleId} changed lifecycle during selection.");
-        owner.Revisions = vector.Parts;
+    }
+
+    internal void BindSelection(GameSession session, RoleOwner owner)
+    {
+        AssertLoop();
+        EnsureSelectable(owner);
+        if (session.Role?.Id != owner.RoleId)
+            throw new InvalidOperationException("Selection must bind its prepared role.");
         Current?.Pin(owner);
         session.Owner = owner;
         if (session.Attachment is { } previous) previous.Cancelled = true;
