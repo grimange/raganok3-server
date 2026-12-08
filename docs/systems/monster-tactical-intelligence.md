@@ -157,11 +157,11 @@ unless stock disengagement actually occurs.
 
 ## Proposed migration and acceptance
 
-1. **Unify ordinary swing admission, preserving stock.** Trace and characterize the player, tower-pet and companion
+1. **Unify ordinary swing admission.** Trace and characterize the player, tower-pet and companion
    branches on invented fixture data. Route normal attack start and cadence through one `MonsterService` admission and
    dispatch path. Keep the existing executors and their hit validation. Within the same change, remove superseded
-   per-target start or cadence writes. Scope the first actor lifetime guard to ordinary swings and preserve captured
-   target semantics. Leave movement, boss/raid admission and gameplay content outside this milestone.
+   per-target start or cadence writes. Preserve valid captured hits and apply the ordinary swing lifetime correction
+   defined below. Leave movement, boss/raid admission and gameplay content outside this milestone.
 2. **Migrate actor specials and holds using the same entry point.** Introduce the minimum action identity and ownership
    needed for the generic boss cast, then migrate field MVP actor actions and raid actor actions/holds separately. Verify
    each migration with phase, timing, release, interruption, death, summon cleanup and room/current-runtime tests. Each
@@ -189,14 +189,33 @@ between two implementations of the same migrated action. [Runtime execution budg
 
 ### Recommended first implementation milestone
 
-The first milestone is complete when ordinary swings for players, tower pets and companions use one admission and
-cadence path, call the same effect adapters, and pass a before-and-after stock characterization at the normal map-tick
-entry point. Compare attack cadence, start and hit timing, stop/facing and publication order, and the decision to consume
-an interval when combat rejects the attempted swing. Capture range and line-of-fire behavior by target kind, hidden and
-replaced targets, control before admission and before impact, actor death/removal, target removal or replacement, runtime
-retirement, and harmless stale callbacks. Use a deterministic clock where the harness allows it. Check that the same actor
-cannot start two ordinary swings in one due window and that another host cannot influence the result. Reward, respawn,
-boss, MVP, raid and siege regression paths remain gates. A stock parity result is the deliverable for this milestone.
+**Verified stock lifetime behavior.** A synthetic game-loop probe engaged a player, advanced 400 ms until a normal
+swing with a two-second impact delay was pending, and removed the living monster while the victim stayed in the same
+runtime. Advancing another 2.1 seconds yielded a positive-damage `SkillHitInfo` (`31101`) from the removed source.
+Killing the source at the same point suppressed the hit. The ordinary player callback and its damage-commit guard
+check death and the victim lease and omit source removal. The tower-pet and companion callbacks also omit that source
+check in the assessed code. Their removal outcomes require separate map-tick characterization.
+[World membership](../../src/Ro3Emu.Server/Maps/World.cs) ·
+[Player executor](../../src/Ro3Emu.Server/Game/Combat/CombatService.cs) ·
+[Tower-pet executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.TowerPets.cs) ·
+[Companion executor](../../src/Ro3Emu.Server/Game/Combat/PetCombatService.Companions.cs)
+
+**Proposed acceptance.** Run the same deterministic map-tick scenarios before and after migration for players, tower
+pets and companions. For a valid action, compare initial and recurring cadence, start and hit timing, stopping, facing,
+publication order and interval consumption when an executor refuses a swing. Characterize range, line of fire, hidden
+targets and controls by target kind. Preserve a valid captured hit across a threat switch and preserve overlapping valid
+impacts when the stock timing permits them. A single actor can start at most one ordinary swing per due window.
+
+CRF-27 expressly requires stale callbacks to be harmless. Cancellation across invalid action lifetimes is the intentional
+stock behavior change authorized by that requirement. Replay the removal probe with the same timing and require the
+candidate to drain the callback with no damage or hit message. Keep the stock no-hit death result. Exercise source and
+victim removal and replacement, including removal and re-add of the same unit, and runtime retirement for the applicable
+target paths. Check the effect boundary after any suspension. An old callback must leave the replacement and unrelated
+valid actions untouched. Use a separate host to verify isolation.
+
+Keep the same effect adapters and retire per-target admission and cadence writers in the same change. Reward, respawn,
+boss, MVP, raid and siege regression paths remain gates. Record parity checks, invalid-lifetime outcomes and matched
+baseline and candidate measurements against the applicable runtime execution budgets.
 
 ### Existing regression anchors
 
