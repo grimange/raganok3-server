@@ -31,10 +31,11 @@ internal sealed class MarketSchemaPlan : DbPlan
     }
 }
 
-internal sealed record MarketRecordSnapshot(List<(string Id, string Data)> Rows, OwnerRevisionValue KindRevision);
+internal sealed record MarketRecordSnapshot(List<(string Id, string Data)> Rows, OwnerRevisionValue KindRevision,
+    IReadOnlyDictionary<string, long>? RecordRevisions = null);
 
 /// <summary>Rows and their collection revision are read in one SQLite snapshot.</summary>
-internal sealed class MarketRecordSnapshotReadPlan(string kind, string? key = null) : DbReadPlan
+internal sealed class MarketRecordSnapshotReadPlan(string kind, string? key = null, bool includeRecordRevisions = false) : DbReadPlan
 {
     internal override int Bytes => 128 + kind.Length * 2 + (key?.Length ?? 0) * 2;
     internal override string Label => "market/read-versioned-records";
@@ -42,7 +43,20 @@ internal sealed class MarketRecordSnapshotReadPlan(string kind, string? key = nu
     {
         var revision = (OwnerRevisionValue)new OwnerRevisionReadPlan(RevisionStore.Entity("market_kind", kind))
             .Execute(db, tx);
-        return new MarketRecordSnapshot(MarketRecordReadPlan.Read(db, tx, kind, key), revision);
+        return new MarketRecordSnapshot(MarketRecordReadPlan.Read(db, tx, kind, key), revision,
+            includeRecordRevisions ? ReadRecordRevisions(db, tx) : null);
+    }
+
+    private Dictionary<string, long> ReadRecordRevisions(SqliteConnection db, SqliteTransaction tx)
+    {
+        using var command = DbSql.Command(db, tx, """
+            SELECT id,revision FROM owner_revision WHERE kind=$kind AND part='state'
+            """);
+        command.Parameters.AddWithValue("$kind", "market_record:" + kind);
+        using var reader = command.ExecuteReader();
+        var revisions = new Dictionary<string, long>(StringComparer.Ordinal);
+        while (reader.Read()) revisions.Add(reader.GetString(0), reader.GetInt64(1));
+        return revisions;
     }
 }
 

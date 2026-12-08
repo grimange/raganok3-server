@@ -447,6 +447,31 @@ public sealed partial class StallsTests : IAsyncLifetime
     }
 
     [ClientDataFact]
+    public async Task SystemStallFirstVisitCapturesRecordsAndRevisionsWithoutLoopReads()
+    {
+        var accounts = Service<AccountStore>();
+        int records = 0, revisions = 0;
+        accounts.ReadSyncObserved = (label, onLoop) =>
+        {
+            if (!onLoop) return;
+            if (label == "market/read-versioned-records") Interlocked.Increment(ref records);
+            if (label == "owner/read-revision" && new System.Diagnostics.StackTrace().GetFrames()
+                .Any(frame => frame.GetMethod()?.DeclaringType == typeof(MarketTransaction)))
+                Interlocked.Increment(ref revisions);
+        };
+        try
+        {
+            await using var bot = await InWorld("FirstStall");
+            await Warp(bot, 10111, 251, 2);
+            var row = Service<MarketStore>().ReadCurrent<StallsService.StallRow>("stall", "s:1");
+            Assert.NotNull(row);
+            Assert.Equal(100, row.Stock.Single(stock => stock.SystemConfig == 1).Item.Stack);
+        }
+        finally { accounts.ReadSyncObserved = null; }
+        Assert.Equal((0, 0), (records, revisions));
+    }
+
+    [ClientDataFact]
     public async Task SystemStallStockAndLimitsAreSharedByTwoBuyers()
     {
         await using var alice = await InWorld("Alice"); await using var bob = await InWorld("Bob");
