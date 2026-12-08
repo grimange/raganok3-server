@@ -659,8 +659,8 @@ public sealed partial class CombatService : IGameTicker
             SessionId = session, ChantMs = 0, SkillMs = m.Template.SkillMs, StartTime = Now,
         };
         // _iSkillEffectLevel selects HIGH_LEVEL (Phantom Realm and Valhalla Maya swings 4340001/5920101).
-        await SendMonsterTimelineAsync(m, use, highLevel: _data.Row("SkillConfig", m.Template.NormalSkill) is { } swingRow
-            && GameData.Int(swingRow, "_iSkillEffectLevel") > 0);
+        await Casting.SendMonsterTimelineAsync(m, use, highLevel: _data.Row("SkillConfig", m.Template.NormalSkill) is { } swingRow
+            && GameData.Int(swingRow, "_iSkillEffectLevel") > 0, extra: false, current: CanImpact);
         if (!CanImpact()) return;
         ScheduleRuntime(source.Scene, TimeSpan.FromSeconds(m.Template.HitPointSeconds), async () =>
         {

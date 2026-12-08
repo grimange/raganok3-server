@@ -364,6 +364,29 @@ public sealed class OrdinaryMonsterSwingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CompanionHitPublicationRechecksEachViewer(bool readdSource)
+    {
+        await using var fight = await Fight.StartAsync(Victim.Companion);
+        await using var observer = await fight.JoinPlayerAsync();
+        var (monster, _) = await fight.EngageAsync(Victim.Companion);
+        var pause = await fight.PauseCompanionHitAsync(monster, observer);
+        try
+        {
+            await fight.AdvanceAsync(FirstSwingMs);
+            await fight.SetBusyAsync(monster, long.MaxValue);
+            await fight.AdvanceAsync(ImpactMs);
+            await pause.Entered.Task.WaitAsync(TestServer.DefaultWait);
+            Assert.Equal(LastingHp - SwingDamage, await fight.ReadHpAsync());
+            if (readdSource) await fight.RemoveSourceAsync(monster, readd: true);
+        }
+        finally { pause.Resume.TrySetResult(); }
+        await fight.WaitForImpactsAsync(monster);
+        Assert.Equal(!readdSource, await fight.HasHitAsync(monster, observer));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ExhaustedPlayerShieldCommitsHpBeforeRemovalPublication(bool replaceVictim)
     {
         await using var fight = await Fight.StartAsync(Victim.Player, shield: true);
@@ -697,6 +720,14 @@ public sealed class OrdinaryMonsterSwingTests
         public Task<PausedFrame> PausePlayerHpPublicationAsync() => server.OnLoopAsync(() =>
             Task.FromResult(PauseOnFrame(CharacterService.OnePropertyChange)));
 
+        public Task<PausedFrame> PauseCompanionHitAsync(MonsterUnit monster, BotClient observer) => server.OnLoopAsync(() =>
+        {
+            Assert.Equal(2, monster.Viewers.Count);
+            Assert.Same(player, monster.Viewers.First());
+            Assert.Equal(observer.Account, monster.Viewers.Last().Account);
+            return Task.FromResult(PauseOnFrame(CombatService.SkillHit));
+        });
+
         public async Task<bool> ObserverReceivedHpAsync(BotClient observer, long targetId, long hp)
         {
             var viewer = server.Service<SessionRegistry>().All().Single(session => session.Account == observer.Account);
@@ -757,15 +788,17 @@ public sealed class OrdinaryMonsterSwingTests
                 await poll.WaitForNextTickAsync(timeout.Token);
         }
 
-        public async Task<bool> HasHitAsync(MonsterUnit monster)
+        public async Task<bool> HasHitAsync(MonsterUnit monster, BotClient? observer = null)
         {
             // The game-channel fence arrives after any hit already sent by the loop.
-            var role = player.Role ?? throw new InvalidOperationException();
-            using var fence = bot.Inbox.Expect(e => e.IsGame(CharacterService.AoiAttrChange)
+            var viewer = observer == null ? player : server.Service<SessionRegistry>().All().Single(s => s.Account == observer.Account);
+            var role = viewer.Role ?? throw new InvalidOperationException();
+            var inbox = (observer ?? bot).Inbox;
+            using var fence = inbox.Expect(e => e.IsGame(CharacterService.AoiAttrChange)
                 && AOIAttrChange.Parser.ParseFrom(e.Body).EntityUuid == (ulong)role.Id);
-            await server.OnLoopAsync(() => server.Service<CharacterService>().SetHpSpAsync(player, null, null));
+            await server.OnLoopAsync(() => server.Service<CharacterService>().SetHpSpAsync(viewer, null, null));
             await fence.WaitAsync(TestServer.DefaultWait);
-            return bot.Inbox.Snapshot().Any(e => IsHitFrom(e, monster));
+            return inbox.Snapshot().Any(e => IsHitFrom(e, monster));
         }
 
         public bool HasShieldRemoval(long targetId, long shieldGuid) => bot.Inbox.Snapshot()

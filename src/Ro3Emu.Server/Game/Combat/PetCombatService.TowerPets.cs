@@ -339,7 +339,7 @@ public sealed partial class PetCombatService
             SrcID = monster.Uid, SkillID = monster.Template.NormalSkill, TargetId = pet.Uid, TargetPos = pet.Pos,
             Face = monster.Face, SessionId = castId, SkillMs = monster.Template.SkillMs, StartTime = Now,
         };
-        await _world.ToUnitViewersAsync(monster, UseInSkill, use);
+        await _world.ToUnitViewersAsync(monster, UseInSkill, use, CanImpact);
         if (!CanImpact()) return;
         ScheduleRuntime(source.Scene, TimeSpan.FromSeconds(monster.Template.HitPointSeconds), async () =>
         {

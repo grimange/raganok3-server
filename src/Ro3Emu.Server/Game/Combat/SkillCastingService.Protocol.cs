@@ -266,12 +266,15 @@ public sealed partial class SkillCastingService
                 await _buffs.AddAsync(s, (int)buffId, (int)ms, role.Id);
     }
 
-    public Task SendMonsterTimelineAsync(MonsterUnit monster, UseInSkillInfo info, bool highLevel = false, bool extra = false)
+    public Task SendMonsterTimelineAsync(MonsterUnit monster, UseInSkillInfo info, bool highLevel = false, bool extra = false) =>
+        SendMonsterTimelineAsync(monster, info, highLevel, extra, null);
+
+    internal Task SendMonsterTimelineAsync(MonsterUnit monster, UseInSkillInfo info, bool highLevel, bool extra, Func<bool>? current)
     {
         if (monster.Dead || info.SrcID != monster.Uid || info.SessionId <= 0
             || _data.Row("SkillConfig", info.SkillID) == null) return Task.CompletedTask;
         uint route = extra ? highLevel ? ExtraUseInSkillHigh : ExtraUseInSkill : highLevel ? UseInSkillHigh : UseInSkill;
-        return _world.ToUnitViewersAsync(monster, route, info);
+        return _world.ToUnitViewersAsync(monster, route, info, current);
     }
 
     /// <summary>Standalone presentation only, after the script resolves a real effect; never replaces 31101.</summary>
