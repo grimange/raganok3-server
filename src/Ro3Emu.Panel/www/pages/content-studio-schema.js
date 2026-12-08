@@ -1,6 +1,7 @@
 'use strict';
 
 // Field descriptions for the manifest editor. SCE's loader owns acceptance and cross-reference rules.
+const studioSchemaRange = Object.freeze({ min: 1, max: 8 });
 const studioText = (key, label, options) => ({ key, label, kind: 'text', ...options });
 const studioNumber = (key, label, options) => ({ key, label, kind: 'number', ...options });
 const studioLookup = (key, label, lookup) => ({
@@ -149,3 +150,5 @@ function studioSchema(version) {
     ], 'Link a dungeon to an Enter dungeon action in Dialogue.', 'dungeon')] }] : []),
   ];
 }
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { studioSchema, studioSchemaRange };

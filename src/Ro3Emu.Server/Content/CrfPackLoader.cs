@@ -29,6 +29,7 @@ internal sealed partial class CrfPackLoader(CrfManifestSource source, WorldData 
     private const int LegacySchema = 1, DependencySchema = 2, QuestSchema = 3, DialogueSchema = 4, WorkshopSchema = 6, EncounterSchema = 7, DungeonSchema = 8;
     private const string LegacyObjectiveId = "hunt";
     internal const int MaxManifestBytes = 1024 * 1024;
+    internal const int MinSchemaVersion = LegacySchema, MaxSchemaVersion = DungeonSchema;
     private const int MaxEntries = 64;
     private const int MaxGroupPoints = 32;
     private const int MaxPackPopulation = 128;

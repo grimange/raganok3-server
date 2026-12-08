@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Ro3Emu.Panel;
@@ -28,6 +27,9 @@ internal sealed partial class CrfContentService(AccountStore accounts, WorldData
     public Task<PanelCrfOverview> OverviewAsync() =>
         accounts.ReadPanelAsync<PanelCrfOverview>(new CrfContentOverviewRead(Running));
 
+    public Task<IReadOnlyList<PanelCrfRevisionInfo>> HistoryAsync(long? before) =>
+        accounts.ReadPanelAsync<IReadOnlyList<PanelCrfRevisionInfo>>(new CrfContentHistoryRead(before));
+
     public async Task<PanelCrfRevision?> RevisionAsync(long id) =>
         await accounts.ReadPanelAsync<CrfStoredRevision?>(new CrfContentRevisionRead(id)) is { } revision
             ? new(revision.Info, [.. revision.Packs.Select(Describe)]) : null;
@@ -41,12 +43,8 @@ internal sealed partial class CrfContentService(AccountStore accounts, WorldData
 
     public Task<long> StageAsync(string admin, long parent, string slot, string? manifest)
     {
-        CheckSlot(slot);
-        if (manifest != null && Encoding.UTF8.GetByteCount(manifest) > CrfPackLoader.MaxManifestBytes)
-            throw new PanelRefusalException($"Keep {slot}/manifest.json within {CrfPackLoader.MaxManifestBytes} UTF-8 bytes.");
-        byte[]? body = manifest == null ? null : Encoding.UTF8.GetBytes(manifest);
-        string? digest = body == null ? null : Convert.ToHexStringLower(SHA256.HashData(body));
-        return accounts.WriteAsync<long>(new CrfContentStagePlan(parent, slot, body, digest, Now, admin));
+        byte[]? body = ManifestBytes(slot, manifest);
+        return accounts.WriteAsync<long>(new CrfContentStagePlan(parent, slot, body, Digest(body), Now, admin));
     }
 
     public async Task<PanelCrfValidation> ValidateAsync(long id)

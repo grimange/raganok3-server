@@ -1,7 +1,7 @@
 'use strict';
 
 const studioByteLimit = 1024 * 1024;
-const studioVersion = value => Number.isInteger(value) && value >= 1 && value <= 8;
+const studioVersion = value => Number.isInteger(value) && value >= studioSchemaRange.min && value <= studioSchemaRange.max;
 
 function studioParse(raw) {
   const root = JSON.parse(raw);

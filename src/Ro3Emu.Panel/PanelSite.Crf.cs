@@ -9,22 +9,46 @@ public sealed partial class PanelSite
     private const int CrfBodyLimit = 6 * 1024 * 1024 + MaxBody;
     private const string CrfRoot = "/api/admin/content";
     private sealed record StageContent(long? Parent, string? Slot, string? Manifest, bool Remove);
+    private sealed record ChangeContent(long? Parent, string? Slot, string? Manifest, bool Remove, string? ExpectedDigest, bool AllowBranch);
     private sealed record SelectContent(long? Revision, long? Expected);
 
     private static IEnumerable<Route> CrfRoutes(IPanelCrfContent content) =>
     [
         Get(CrfRoot, Access.Admin, async _ => Reply.Ok(await content.OverviewAsync())),
+        Get(CrfRoot + "/capabilities", Access.Admin, _ => Task.FromResult(Reply.Ok(content.Capabilities()))),
+        Get(CrfRoot + "/history", Access.Admin, async call => Reply.Ok(await content.HistoryAsync(HistoryCursor(call)))),
         Get(CrfRoot + "/revisions/{}", Access.Admin, async call => Found(await content.RevisionAsync(RevisionId(call)), "Revision")),
         Get(CrfRoot + "/revisions/{}/packs/{}", Access.Admin, async call =>
             await content.ManifestAsync(RevisionId(call), call.Args[1]) is { } manifest
                 ? Reply.Ok(new { manifest }) : Found(null, "Pack slot")),
         Get(CrfRoot + "/revisions/{}/validate", Access.Admin, async call => Reply.Ok(await content.ValidateAsync(RevisionId(call)))),
         Post(CrfRoot + "/revisions", Access.Admin, call => StageContentAsync(content, call)),
+        Post(CrfRoot + "/preview", Access.Admin, call => ChangeContentAsync(content, call, stage: false)),
+        Post(CrfRoot + "/stage", Access.Admin, call => ChangeContentAsync(content, call, stage: true)),
         Post(CrfRoot + "/selection", Access.Admin, call => SelectContentAsync(content, call)),
         Get(CrfRoot + "/catalogue", Access.Admin, call => FindContentAssets(content, call)),
         Get(CrfRoot + "/players", Access.Admin, call => FindContentPlayerAsync(content, call)),
         Get(CrfRoot + "/players/{}", Access.Admin, async call => Found(await content.PlayerAsync(RoleId(call)), "Character")),
     ];
+
+    private static long? HistoryCursor(Call call)
+    {
+        string before = call.Query("before");
+        return before.Length == 0 ? null : ParseContentId(before, 0, "history cursor");
+    }
+
+    private static async Task<Reply> ChangeContentAsync(IPanelCrfContent content, Call call, bool stage)
+    {
+        var form = await BodyAsync<ChangeContent>(call, CrfBodyLimit);
+        if (form is not { Parent: >= 0, Slot: { } slot } || form.Remove == (form.Manifest != null))
+            throw new PanelRefusalException("Provide a base revision and slot with a manifest or request removal.");
+        if (form.ExpectedDigest is { } digest && (digest.Length != 64 || digest.Any(c => !char.IsAsciiHexDigitLower(c))))
+            throw new PanelRefusalException("Provide an expected SHA-256 digest in lowercase hexadecimal.");
+        if (form.Remove && form.ExpectedDigest == null)
+            throw new PanelRefusalException("Removing a slot requires the expected SHA-256 digest.");
+        var change = new PanelCrfChange(form.Parent.Value, slot, form.Manifest, form.ExpectedDigest, form.AllowBranch);
+        return Reply.Ok(await content.ChangeAsync(call.Signed, change, stage));
+    }
 
     private static Task<Reply> FindContentAssets(IPanelCrfContent content, Call call)
     {
@@ -66,10 +90,10 @@ public sealed partial class PanelSite
     private static Reply Found(object? data, string label) =>
         data == null ? Reply.Error(StatusCodes.Status404NotFound, $"{label} was not found.") : Reply.Ok(data);
 
-    private static long RevisionId(Call call) => ParseContentId(call, 0, "revision ID");
-    private static long RoleId(Call call) => ParseContentId(call, 1, "character ID");
+    private static long RevisionId(Call call) => ParseContentId(call.Args[0], 0, "revision ID");
+    private static long RoleId(Call call) => ParseContentId(call.Args[0], 1, "character ID");
 
-    private static long ParseContentId(Call call, long min, string label) =>
-        long.TryParse(call.Args[0], NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id >= min
+    private static long ParseContentId(string value, long min, string label) =>
+        long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id >= min
             ? id : throw new PanelRefusalException($"Enter a valid {label}.");
 }

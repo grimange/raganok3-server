@@ -4,7 +4,7 @@ SCE Beta gives a desktop operator a browser-based manifest editor, revision hist
 
 ## Phase 1C closure
 
-The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e` after independent qualification of the managed workflow and RIL-I01–I07. Phase 1C is closed. The same revision is the accepted SCE v1.0 product baseline. CRF-20 retains the independent verdict (`t54oidii55hzolmokf7hhct2`) and operator acceptance (`jhjvkpslalgtd2hqip4cpv3v`). The dedicated authoring CLI is an open vision requirement carried forward by the Phase 1 closure. [Accepted SCE v1.0 scope](custom-rpg-foundation.md#phase-1-closure)
+The operator accepted CRF-20 at `ad99307b8746bc865c795a0d09836f6bcdbe8e9e` after independent qualification of the managed workflow and RIL-I01–I07. Phase 1C is closed. The same revision is the accepted SCE v1.0 product baseline. CRF-20 retains the independent verdict (`t54oidii55hzolmokf7hhct2`) and operator acceptance (`jhjvkpslalgtd2hqip4cpv3v`). The Phase 1 closure carried forward the dedicated authoring CLI requirement, which CRF-29 implements for separate qualification. [Accepted SCE v1.0 scope](custom-rpg-foundation.md#phase-1-closure) · [SCE Authoring CLI](sce-authoring-cli.md)
 
 ## Implementation sequence
 

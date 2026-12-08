@@ -9,6 +9,10 @@ internal sealed partial class CrfContentService
 {
     private const int CatalogueLimit = 24;
 
+    public PanelCrfCapabilities Capabilities() => new(1, CrfPackLoader.MinSchemaVersion, CrfPackLoader.MaxSchemaVersion,
+        CrfPackLoader.MaxManifestBytes, CrfPackLoader.MaxPacks, CatalogueLimit, CrfContentSql.HistoryPageSize,
+        ["scene", "npc", "monster", "boss", "interaction", "item", "bag", "currency", "skill", "commodity"]);
+
     public IReadOnlyList<PanelCrfCatalogueEntry> Catalogue(string kind, string query, int? npcTemplate)
     {
         var candidates = kind switch

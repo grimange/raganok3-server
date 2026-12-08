@@ -280,6 +280,22 @@ async function authorCampaign(page) {
   await compactWorkspace(page);
 }
 
+async function editCliRevision(page) {
+  const d = driver(page);
+  await page.goto(base + '/admin/content?' + new URLSearchParams({ revision, slot: 'trail-crossing' }));
+  await d.button('Advanced JSON').click();
+  const raw = d.at('json');
+  const manifest = JSON.parse(await raw.inputValue());
+  assert.equal(manifest.npcs[0].name, 'CLI Trail Guide');
+  await screenshot(page, 'cli-to-studio', raw);
+  manifest.npcs[0].name = 'Studio Trail Guide';
+  await raw.fill(JSON.stringify(manifest, null, 2) + '\n');
+  await d.button('Stage new revision').click();
+  await page.waitForURL(url => url.searchParams.get('revision') === '9');
+  await page.getByText('Saved revision', { exact: true }).waitFor();
+  await screenshot(page, 'studio-to-cli');
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.RO3EMU_STUDIO_CHROMIUM });
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: 'light' });
@@ -290,6 +306,7 @@ async function run() {
     await signedIn(page);
     if (phase === 'author') await authorCampaign(page);
     else if (phase === 'drafts') await verifyDraftLifecycle(page, { base, revision, driver, screenshot });
+    else if (phase === 'cli-edit') await editCliRevision(page);
     else if (phase === 'rollback') {
       await driver(page).view('Players').click();
       await page.getByLabel('Character', { exact: true }).fill('StudioAuthor');

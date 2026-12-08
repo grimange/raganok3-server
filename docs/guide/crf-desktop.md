@@ -12,11 +12,13 @@ Phase 1A–1D is closed. For reproduction, check out the immutable product commi
 readiness report and operator decisions are indexed in the [Phase 1 closure](../systems/custom-rpg-foundation.md#phase-1-closure).
 
 Use the [managed JSON workflow](../systems/sce-beta.md) to stage, validate and select content, then restart
-the isolated host to activate it. Revalidate older revisions before rollback on the same database. The
-dedicated authoring CLI remains a non-blocking follow-up. Realm-wide economy remains `NotMeasured`.
+the isolated host to activate it. Revalidate older revisions before rollback on the same database.
+Realm-wide economy remains `NotMeasured`.
 
-For structured authoring on a post-v1.0 desktop revision that includes CRF-24, see the
-[Content Studio startup and release workflow](../systems/sce-content-studio.md).
+The accepted CRF-24 baseline adds structured authoring and same-tab draft recovery. CRF-29 adds a
+repository-local headless client for the shared managed store and is submitted for independent QA.
+[Content Studio startup and release workflow](../systems/sce-content-studio.md) ·
+[SCE Authoring CLI installation and commands](../systems/sce-authoring-cli.md)
 
 ## Delivering desktop CRF changes
 

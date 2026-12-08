@@ -577,6 +577,11 @@ Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_floor
 Ro3Emu.Server.Accounts.Persistence.TowerFirstPassWritePlan/_record
 Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<expectedCount>P
 Ro3Emu.Server.Accounts.Persistence.TradeListingSellerCountGuardPlan/<sellerId>P
+Ro3Emu.Server.Content.CrfContentAuthoringGuard/<activation>P
+Ro3Emu.Server.Content.CrfContentAuthoringGuard/<allowBranch>P
+Ro3Emu.Server.Content.CrfContentAuthoringGuard/<parent>P
+Ro3Emu.Server.Content.CrfContentGuardedStagePlan/<guard>P
+Ro3Emu.Server.Content.CrfContentGuardedStagePlan/<stage>P
 Ro3Emu.Server.Content.CrfContentSelectPlan/<activation>P
 Ro3Emu.Server.Content.CrfContentSelectPlan/<admin>P
 Ro3Emu.Server.Content.CrfContentSelectPlan/<expected>P

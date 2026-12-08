@@ -2,6 +2,8 @@
 
 Content Studio is the post-v1.0 structured authoring module for the RO3Emu desktop web panel (CRF-24). It edits the same SCE manifests as the advanced JSON editor. The existing loader checks the whole catalogue, the existing revision store keeps immutable snapshots, and gameplay uses the revision loaded at startup.
 
+The immutable accepted Content Studio baseline is `d3dad118110af05db368d06577a04d0439a704ee`. It includes independent qualification of the same-account, same-tab draft lifecycle below. [Accepted baseline and QA record](custom-rpg-foundation.md#roadmap-after-v10)
+
 ## Start the local panel
 
 Install the SDK in [global.json](../../global.json). Set `CRF_CATALOGUE` to an absolute path to a compatible, read-only local game-data export, `CRF_STATE` to a separate physical directory for desktop state, and `CRF_SPAWN` to a public city, field or cave with a valid born point in that export. Use an empty state directory on the first launch. Keep the same state directory for subsequent launches. See the [desktop host prerequisites](story-optional-sandbox.md#start-an-isolated-desktop-host).
@@ -34,6 +36,8 @@ Managed mode requires both file-backed content-pack options to be unset. Create 
 
 A draft belongs to the signed-in account and browser tab. Its identity records the original revision and pack slot. Its base records the saved manifest it was edited against. The draft keeps the same identity when you open a different revision or deliberately change its base. Use the same tab for recovery after reload. Stage drafts to store them on the server. Drafts do not sync between tabs or devices. If tab storage is full or unavailable, the editor retains the draft in memory and warns before leaving the page.
 
+The authoring CLI can read and validate server revisions after they have been staged. Unstaged browser drafts are visible only in their originating Studio workspace. Use that workspace to resolve its pending drafts before coordinating a release across the two interfaces. [Shared server lifecycle and draft boundary](sce-authoring-cli.md#revision-and-draft-boundary)
+
 | Contract | Workspace behavior |
 | --- | --- |
 | DL-01 · Preservation | Pack switching, workspace navigation, reloads in the same tab and editor mode changes retain pending text. **Advanced JSON** keeps its exact text until you make a structured edit, which serializes the supported manifest fields. |
@@ -55,7 +59,7 @@ A draft belongs to the signed-in account and browser tab. Its identity records t
 | Encounters and dungeons | Dialogue and realm-time scheduled world encounters, spawn points and participation rewards, solo and cooperative rooms, waves, ordinary enemies and bosses, time limits and clear rewards |
 | Revision operations | Stage changes or slot removal, inspect history, validate, select, restart and roll back |
 
-See the [SCE manifest reference](crf-content-packs.md) for schema versions, field constraints and examples. The catalogue picker uses the local compatibility export. The full revision validator checks placement, interaction ownership, item compatibility and recorded quest shapes. Placement uses numeric coordinates on the existing map and navigation grid. Dialogue is edited as entries, nodes and choices without a graph canvas. Activation requires an explicit restart. Client presentation depends on the existing client adapters and the matching export. The authoring CLI remains a separate open requirement. Realm-wide economy measurement remains `NotMeasured`.
+The catalogue picker uses the local compatibility export. The full revision validator checks placement, interaction ownership, item compatibility and recorded quest shapes. Placement uses numeric coordinates on the existing map and navigation grid. Dialogue is edited as entries, nodes and choices without a graph canvas. Activation requires an explicit restart. Client presentation depends on the existing client adapters and the matching export. Realm-wide economy measurement remains `NotMeasured`. [SCE manifest schemas, constraints and examples](crf-content-packs.md)
 
 ## Workspace screenshots
 

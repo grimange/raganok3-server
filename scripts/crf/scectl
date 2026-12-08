@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+script_dir=$(dirname "$(realpath "$0")")
+exec node "$script_dir/../../tools/scectl/scectl.cjs" "$@"

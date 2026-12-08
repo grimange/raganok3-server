@@ -35,6 +35,14 @@ internal sealed record CrfStoredRevision(PanelCrfRevisionInfo Info, CrfStoredPac
 
 internal static class CrfContentSql
 {
+    internal const int HistoryPageSize = 25;
+
+    internal static long Latest(SqliteConnection db, SqliteTransaction tx)
+    {
+        using var command = DbSql.Command(db, tx, "SELECT MAX(id) FROM crf_content_revision");
+        return (long)(command.ExecuteScalar() ?? throw new InvalidDataException("Missing CRF content history."));
+    }
+
     internal static long Selected(SqliteConnection db, SqliteTransaction tx)
     {
         using var command = DbSql.Command(db, tx, "SELECT revision FROM crf_content_selection WHERE singleton=1");
@@ -51,6 +59,27 @@ internal static class CrfContentSql
 
     internal static PanelCrfRevisionInfo ReadInfo(SqliteDataReader reader) =>
         new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
+
+    internal static IReadOnlyList<PanelCrfRevisionInfo> History(SqliteConnection db, SqliteTransaction tx, long? before)
+    {
+        using var command = DbSql.Command(db, tx, """
+            SELECT id,parent,created_utc,author FROM crf_content_revision
+            WHERE $before IS NULL OR id < $before ORDER BY id DESC LIMIT $limit
+            """);
+        command.Parameters.AddWithValue("$before", (object?)before ?? DBNull.Value);
+        command.Parameters.AddWithValue("$limit", HistoryPageSize);
+        using var reader = command.ExecuteReader();
+        List<PanelCrfRevisionInfo> revisions = [];
+        while (reader.Read()) revisions.Add(ReadInfo(reader));
+        return revisions;
+    }
+}
+
+internal sealed class CrfContentHistoryRead(long? before) : DbReadPlan
+{
+    internal override string Label => "crf/content-history";
+    internal override int Bytes => 4096;
+    internal override object Execute(SqliteConnection db, SqliteTransaction tx) => CrfContentSql.History(db, tx, before);
 }
 
 internal sealed class CrfContentOverviewRead(long? running) : DbReadPlan
@@ -58,14 +87,7 @@ internal sealed class CrfContentOverviewRead(long? running) : DbReadPlan
     internal override string Label => "crf/content-overview";
     internal override int Bytes => 4096;
     internal override object Execute(SqliteConnection db, SqliteTransaction tx)
-    {
-        long selected = CrfContentSql.Selected(db, tx);
-        using var command = DbSql.Command(db, tx, "SELECT id,parent,created_utc,author FROM crf_content_revision ORDER BY id DESC LIMIT 25");
-        using var reader = command.ExecuteReader();
-        List<PanelCrfRevisionInfo> revisions = [];
-        while (reader.Read()) revisions.Add(CrfContentSql.ReadInfo(reader));
-        return new PanelCrfOverview(running, selected, revisions);
-    }
+        => new PanelCrfOverview(running, CrfContentSql.Selected(db, tx), CrfContentSql.History(db, tx, null));
 }
 
 internal sealed class CrfContentRevisionRead(long? id = null) : DbReadPlan

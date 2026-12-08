@@ -4,10 +4,13 @@ namespace Ro3Emu.Panel;
 public interface IPanelCrfContent
 {
     Task<PanelCrfOverview> OverviewAsync();
+    PanelCrfCapabilities Capabilities();
+    Task<IReadOnlyList<PanelCrfRevisionInfo>> HistoryAsync(long? before);
     Task<PanelCrfRevision?> RevisionAsync(long id);
     Task<string?> ManifestAsync(long id, string slot);
     Task<long> StageAsync(string admin, long parent, string slot, string? manifest);
     Task<PanelCrfValidation> ValidateAsync(long id);
+    Task<PanelCrfChangeResult> ChangeAsync(string admin, PanelCrfChange change, bool stage);
     Task SelectAsync(string admin, long id, long expected);
     IReadOnlyList<PanelCrfCatalogueEntry> Catalogue(string kind, string query, int? npcTemplate);
     Task<object?> PlayerAsync(long role);
@@ -21,3 +24,7 @@ public sealed record PanelCrfPack(string Slot, string? Id, int? SchemaVersion, I
 public sealed record PanelCrfRevision(PanelCrfRevisionInfo Info, IReadOnlyList<PanelCrfPack> Packs);
 public sealed record PanelCrfValidation(bool Valid, string? Error);
 public sealed record PanelCrfCatalogueEntry(long Id, string Name);
+public sealed record PanelCrfCapabilities(int AuthoringApi, int MinSchema, int MaxSchema, int MaxManifestBytes, int MaxPacks,
+    int CatalogueLimit, int HistoryPageSize, IReadOnlyList<string> CatalogueKinds);
+public sealed record PanelCrfChange(long Parent, string Slot, string? Manifest, string? ExpectedDigest, bool AllowBranch);
+public sealed record PanelCrfChangeResult(bool Valid, string? Code = null, string? Error = null, long? Revision = null);

@@ -29,26 +29,8 @@ public sealed partial class StoryOptionalSandboxTests
         using var workshop = new WorkshopFixture();
         using var dungeon = new DungeonFixture(CrossingKeep);
         using var objective = new ObjectiveFixture();
-        var data = workshop.Merchant.Compatibility;
-        foreach (string table in new[] { "MultiverseGroupConfig", "NPCDropConfig", "DropPoolConfig", "DropGroupConfig" })
-            data.Write($"config/{table}.json", File.ReadAllText(Path.Combine(objective.Base.Compatibility.Root, $"config/{table}.json")));
-        var npcs = ReadTable(data, "NPCConfig");
-        npcs["16320099"]!["_iDrop"] = 9739;
-        npcs["16320002"] = ReadTable(dungeon.Merchant.Compatibility, "NPCConfig")["16320002"]!.DeepClone();
-        npcs["16320002"]!["_iDrop"] = 0;
-        data.Write("config/NPCConfig.json", npcs.ToJsonString());
-
         int port = TestPorts.FreePort();
-        var clock = CreateFakeClock(new DateTimeOffset(2026, 10, 8, 12, 0, 0, TimeSpan.Zero));
-        clock.SetLocalTimeZone(TimeZoneInfo.Utc);
-        await using var host = await StartSyntheticAsync(o =>
-        {
-            Configure(o, data, sandbox: true);
-            o.CrfManageContent = true;
-            o.Panel.Enabled = true;
-            o.Panel.Port = port;
-            o.Panel.Roles = new(StringComparer.Ordinal) { [ContentAdmin] = "admin" };
-        }, clock);
+        await using var host = await StartStudioHost(workshop, dungeon, objective, port);
         using var editor = await ContentEditorAsync(host, port);
         await RunStudioBrowser(port, "author");
         await RunStudioBrowser(port, "drafts");
@@ -66,6 +48,29 @@ public sealed partial class StoryOptionalSandboxTests
         Assert.True((await GeneralBook(host, role))[DialogueQuest].Completed);
         Assert.Equal(1, host.Service<RoleStore>().LoadProgress(role).Skills[FieldSkill]);
         await RunStudioBrowser(port, "restored");
+    }
+
+    private static Task<TestServer> StartStudioHost(WorkshopFixture workshop, DungeonFixture dungeon, ObjectiveFixture objective, int port)
+    {
+        var data = workshop.Merchant.Compatibility;
+        foreach (string table in new[] { "MultiverseGroupConfig", "NPCDropConfig", "DropPoolConfig", "DropGroupConfig" })
+            data.Write($"config/{table}.json", File.ReadAllText(Path.Combine(objective.Base.Compatibility.Root, $"config/{table}.json")));
+        var npcs = ReadTable(data, "NPCConfig");
+        npcs["16320099"]!["_iDrop"] = 9739;
+        npcs["16320002"] = ReadTable(dungeon.Merchant.Compatibility, "NPCConfig")["16320002"]!.DeepClone();
+        npcs["16320002"]!["_iDrop"] = 0;
+        data.Write("config/NPCConfig.json", npcs.ToJsonString());
+
+        var clock = CreateFakeClock(new DateTimeOffset(2026, 10, 8, 12, 0, 0, TimeSpan.Zero));
+        clock.SetLocalTimeZone(TimeZoneInfo.Utc);
+        return StartSyntheticAsync(o =>
+        {
+            Configure(o, data, sandbox: true);
+            o.CrfManageContent = true;
+            o.Panel.Enabled = true;
+            o.Panel.Port = port;
+            o.Panel.Roles = new(StringComparer.Ordinal) { [ContentAdmin] = "admin" };
+        }, clock);
     }
 
     private static async Task<long> PlayStudioCampaign(TestServer host)
@@ -144,14 +149,19 @@ public sealed partial class StoryOptionalSandboxTests
             "both Studio cooperative dungeon rewards committed");
     }
 
-    private static async Task RunStudioBrowser(int port, string phase)
+    private static Task RunStudioBrowser(int port, string phase, string? evidence = null)
     {
-        var output = Path.GetFullPath(Environment.GetEnvironmentVariable(StudioResults)!);
-        Directory.CreateDirectory(output);
+        var output = evidence ?? Path.GetFullPath(Environment.GetEnvironmentVariable(StudioResults)!);
         var script = Path.Combine(AppContext.BaseDirectory, "Fixtures", "ContentStudio", "browser.cjs");
+        return RunAuthoringFixture(script, output, phase, PanelAddress(port), phase, output, FormattableString.Invariant($"{StudioRevision}"));
+    }
+
+    private static async Task RunAuthoringFixture(string script, string output, string phase, params string[] args)
+    {
+        Directory.CreateDirectory(output);
         var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { script, PanelAddress(port), phase, output, FormattableString.Invariant($"{StudioRevision}") })
-            start.ArgumentList.Add(arg);
+        start.ArgumentList.Add(script);
+        foreach (var arg in args) start.ArgumentList.Add(arg);
 
         using var browser = Process.Start(start)!;
         var stdout = browser.StandardOutput.ReadToEndAsync();
