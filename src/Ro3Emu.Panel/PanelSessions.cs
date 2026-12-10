@@ -28,12 +28,13 @@ internal sealed class PanelSessions(TimeProvider clock, TimeSpan idle)
     private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _failures = new(StringComparer.Ordinal);
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
 
-    private sealed class Entry(string account, DateTimeOffset created, string? address, string agent)
+    private sealed class Entry(string account, DateTimeOffset created, string? address, string agent, bool secondFactor)
     {
         public string Account { get; } = account;
         public DateTimeOffset Created { get; } = created;
         public string? Address { get; } = address;
         public string Agent { get; } = agent;
+        public bool SecondFactor { get; } = secondFactor;
         public DateTimeOffset Expires { get; set; }
         public DateTimeOffset LastSeen { get; set; } = created;
     }
@@ -49,14 +50,14 @@ internal sealed class PanelSessions(TimeProvider clock, TimeSpan idle)
     public sealed record Info(string Handle, DateTimeOffset Created, DateTimeOffset LastSeen, string? Address, string Agent, bool Current);
 
     /// <summary>A new session of <paramref name="account"/>; the caller sets its id as the cookie.</summary>
-    public string Create(string account, string? address = null, string agent = "")
+    public string Create(string account, string? address = null, string agent = "", bool secondFactor = false)
     {
         var now = clock.GetUtcNow();
         if (_byId.Count >= PruneAt)
             foreach (var (id, entry) in _byId)
                 if (entry.Expires <= now) _byId.TryRemove(id, out _);
         string sessionId = NewId();
-        _byId[sessionId] = new Entry(account, now, address, agent.Length > 120 ? agent[..120] : agent) { Expires = now + idle };
+        _byId[sessionId] = new Entry(account, now, address, agent.Length > 120 ? agent[..120] : agent, secondFactor) { Expires = now + idle };
         return sessionId;
     }
 
@@ -111,6 +112,9 @@ internal sealed class PanelSessions(TimeProvider clock, TimeSpan idle)
     }
 
     private string Handle(string sessionId) => Csrf("handle", sessionId)[..16].Replace('+', '-').Replace('/', '_');
+
+    public bool SecondFactor(string? id) => id != null && _byId.TryGetValue(id, out var entry) &&
+        entry.SecondFactor && entry.Expires > clock.GetUtcNow();
 
     // ---------------------------------------------------------------- second factor
 

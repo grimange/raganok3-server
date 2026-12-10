@@ -40,7 +40,7 @@ public sealed partial class PanelSite
             return Reply.Error(StatusCodes.Status401Unauthorized, "This login has expired. Enter your password again.");
         if (await CheckCodeAsync(call, account, form?.Code) is { } refused) return refused;
         _sessions.EndChallenge(form!.Challenge!);
-        return await SignInAsync(call, account);
+        return await SignInAsync(call, account, secondFactor: true);
     }
 
     /// <summary>
