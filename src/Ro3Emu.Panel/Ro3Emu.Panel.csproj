@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <!-- The site, embedded: no loose files next to the server binary. The fonts are the launcher's own (OFL). -->
+    <EmbeddedResource Include="$(Rap2NameIndex)" LogicalName="rap2.names.json" Condition="'$(Rap2NameIndex)' != ''" />
     <EmbeddedResource Include="www\**\*" LogicalName="www/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\Ro3Emu.Launcher\ui\assets\fonts\*.woff2" LogicalName="www/fonts/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\Ro3Emu.Launcher\ui\assets\fonts\*-OFL.txt" LogicalName="www/fonts/%(Filename)%(Extension)" />

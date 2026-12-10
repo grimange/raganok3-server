@@ -80,7 +80,7 @@ public sealed partial class PanelSite
                     bool owned = r.StopOwner == call.Signed;
                     return new { roleId = id, report = (object?)new
                     {
-                        r.State, r.UpdatedUtc, r.Intention, r.Observed, r.Events,
+                        r.State, r.UpdatedUtc, r.Intention, observed = Rap2Sample(r.Observed), events = Rap2Events(r.Events),
                         accepted = r.StopRequestedBy != null, pending = File.Exists(command),
                         generation = owned && r.State == "attached" && Recent(r.UpdatedUtc, now, 10) ? r.Generation : null
                     }};
@@ -95,8 +95,8 @@ public sealed partial class PanelSite
                 roles.Add(new { roleId = id, sheet = sheet == null ? null : new
                 {
                     sheet.Name, sheet.Account, sheet.Class, sheet.Level, sheet.JobLevel, sheet.Exp, sheet.JobExp,
-                    sheet.Map, sheet.StatPoints, sheet.Stats, sheet.Skills, sheet.Live,
-                    equipment = sheet.Equipment.Select(e => new { e.Slot, e.Item.Name, e.Strengthen, e.Refine })
+                    sheet.ClassId, sheet.MapId, sheet.Map, sheet.StatPoints, sheet.Stats, sheet.Skills, sheet.Live,
+                    equipment = sheet.Equipment.Select(e => new { e.Grid, e.Slot, e.Item.ItemId, e.Item.Name, e.Strengthen, e.Refine })
                 } });
             }
             return Reply.Ok(new { capturedUtc = _clock.GetUtcNow(), roles });
