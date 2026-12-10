@@ -68,11 +68,11 @@ public sealed partial class PanelSite
     /// A new session for <paramref name="account"/>: a fresh id (never the one sent before the login), recorded in the
     /// account's login history.
     /// </summary>
-    private async Task<Reply> SignInAsync(Call call, string account)
+    private async Task<Reply> SignInAsync(Call call, string account, bool secondFactor = false)
     {
         _sessions.End(call.SessionId);
         string sessionId = _sessions.Create(account, _options.LoginAddresses ? call.Client?.ToString() : null,
-            call.Context.Request.Headers.UserAgent.ToString());
+            call.Context.Request.Headers.UserAgent.ToString(), secondFactor);
         SetCookie(call.Context, SessionCookie, sessionId);
         ClearCookie(call.Context, VisitorCookie);
         await _ops.RecordLoginAsync(account, "panel", call.Client);
