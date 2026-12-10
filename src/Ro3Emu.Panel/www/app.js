@@ -726,7 +726,7 @@ async function adminDashboard() {
       { label: 'Players', num: true, value: m => num(m.players) },
       { label: 'Share', opt: true, value: m => { const bar = h('i'); bar.style.width = Math.round(m.players / most * 100) + '%'; return h('span', { class: 'share' }, bar); } },
     ], d.maps, { short: true })
-    : emptyState('users', online.capturedUtc ? 'No characters connected' : 'Roster unavailable', null);
+    : emptyState('users', 'No characters in the world', null);
   return adminLayout('dashboard',
     pageHead({ crumbs: adminCrumbs({ label: 'Dashboard' }), title: 'Dashboard', subtitle: 'The server\'s own counters since it started or since the last metrics reset.',
       actions: h('button', { type: 'button', class: 'btn secondary sm', onclick: route }, 'Refresh') }),
