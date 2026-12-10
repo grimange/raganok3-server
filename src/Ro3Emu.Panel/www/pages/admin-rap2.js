@@ -128,7 +128,7 @@ function rap2Page(selected) {
       return;
     }
     const party = !seen ? 'Unavailable' : seen.team && seen.team !== '0' ? 'Party ' + seen.team +
-      (seen.leader ? ' · Leader ' + member(seen.leader) : '') + (seen.peer ? ' · Partner ' + member(seen.peer) : '') : 'No observed party';
+      (seen.leader ? ' · Leader ' + (seen.leaderName || member(seen.leader)) : '') + (seen.peer ? ' · Partner ' + (seen.peerName || member(seen.peer)) : '') : 'No observed party';
     function vital(label, value, max) {
       return h('div', { class: 'rap2-vital' }, h('span', { class: 'label' }, label), h('strong', null,
         value == null && max == null ? 'Unavailable' : rap2Number(value) + ' / ' + rap2Number(max)),

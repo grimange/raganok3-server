@@ -64,6 +64,10 @@ public sealed partial class PanelSite
             {
                 if (!string.IsNullOrWhiteSpace(label)) names[key] = label;
             }
+            foreach (var key in new[] { "source", "leader", "peer", "killer", "target" })
+                if (Actor(f, key) is not null && f[key + "Name"] is JsonValue text && text.TryGetValue<string>(out var observedName))
+                    Add(key, observedName);
+
             switch (kind)
             {
                 case "hunt-ended":
