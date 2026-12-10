@@ -411,10 +411,23 @@ The admin's **Economy log** reads the server's ledger (`economy_entry` with its 
 pool, newest first: filter by account, character, item (an id, or part of a name) and a range of UTC days. The totals
 add up everything the filter matches; they only mean something for one item or currency.
 
+## Who's online
+
+The open roster requests the latest census every two seconds. The displayed time is when the game loop captured it.
+At five seconds old it is marked **Stale**. A failed request or a missing first capture shows **Unavailable**.
+The page keeps the last successful rows and their age until another capture arrives.
+
+All registered game connections follow the same path. Connections with no selected character count toward **at login**.
+For a selected character the census copies the runtime map, including the public line, private instance or event ID.
+During a scene transfer the arrow shows the pending destination while it differs from the currently assigned map.
+**Changing scene** lasts through the handoff. **Reconnecting** means the server still holds a role after transport loss.
+Unregistration removes the row on the next capture. Map occupancy counts characters in world. A transfer which starts
+and completes between captures appears directly at its new location.
+
 ## Profiles, guilds, the territory map and the market
 
-These public pages show the realm's own state. They are read from the database on the read pool, from the cached
-online list and, for the territory map, from TerritoryWarsService on the game loop at most once every 5 seconds. Heavy
+These public pages show the realm's own state. They are read from the database on the read pool, from the game loop’s
+session census and, for the territory map, from TerritoryWarsService on the game loop at most once every 5 seconds. Heavy
 traffic on them never reaches the game loop.
 
 **Profiles** (`/profiles/<name>`; the names on *Who's online*, *Rankings* and the guild pages link to them) show what
@@ -577,8 +590,8 @@ bind, `TrustedProxies` or `PublicUrl` set), is counted like any other.
 - **Data.** Who's online shows character names, classes, levels and maps to everyone; the account behind a
   character only to admins. A public profile shows only what the game's details window shows another player, and less
   when the player turned *show detailed info* off.
-- **Load.** The online list is read on the game loop at most once every 5 seconds, the level board from the database
-  at most every 30; the other boards are RankService's own cache. Heavy traffic does not reach the loop.
+- **Load.** The loop publishes its session census once a second. Roster requests read that snapshot in memory.
+  The level board reads the database at most every 30 seconds. The other boards use RankService's cache.
 
 ## Suspicious activity
 

@@ -7,6 +7,7 @@ using Ro3Emu.Server;
 using Ro3Emu.Server.Accounts;
 using Ro3Emu.Server.Diagnostics;
 using Ro3Emu.Server.Game;
+using Ro3Emu.Server.Maps;
 
 namespace Ro3Emu.Tests;
 
@@ -97,6 +98,35 @@ public sealed class HttpStateTests : IAsyncLifetime
 
         census.Tick(new GameTime(SessionCensus.Interval, SessionCensus.Interval / 2));
         Assert.Equal(0, census.Current.Login);
-        Assert.Single(census.Current.Roles);
+        Assert.Equal("entering", Assert.Single(census.Current.Roles).State);
+        session.RolePositionReady = true;
+        session.LineNumber = 2;
+        var previous = Assert.Single(SessionCensus.Take(registry).Roles);
+        Assert.Equal(RuntimeMapKey.Public(10100, 2), previous.Map);
+
+        var dungeon = RuntimeMapKey.Private(20200, 9007199254740993);
+        session.Handoff = new SceneHandoff(1, dungeon, DateTimeOffset.MaxValue, null);
+        var transfer = Assert.Single(SessionCensus.Take(registry).Roles);
+        Assert.Equal(previous.Map, transfer.Map);
+        Assert.Equal(dungeon, transfer.Destination);
+        Assert.Equal("loading", transfer.State);
+
+        session.SceneEntry = dungeon.SceneEntry;
+        session.InstanceId = dungeon.Id;
+        session.Handoff = null;
+        session.SceneLoading = true;
+        Assert.Equal("loading", Assert.Single(SessionCensus.Take(registry).Roles).State);
+        session.SceneLoading = false;
+        var arrived = Assert.Single(SessionCensus.Take(registry).Roles);
+        Assert.Equal(dungeon, arrived.Map);
+        Assert.Equal("inWorld", arrived.State);
+        Assert.Equal(RuntimeMapKey.Public(10100, 2), previous.Map);
+
+        session.RuntimeKind = RuntimeMapKind.Event;
+        Assert.Equal(RuntimeMapKey.Event(20200, dungeon.Id), Assert.Single(SessionCensus.Take(registry).Roles).Map);
+        session.TransportLost = true;
+        Assert.False(Assert.Single(SessionCensus.Take(registry).Roles).Connected);
+        registry.Unregister(session);
+        Assert.Empty(SessionCensus.Take(registry).Roles);
     }
 }

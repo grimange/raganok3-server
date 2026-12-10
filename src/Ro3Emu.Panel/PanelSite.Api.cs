@@ -187,17 +187,20 @@ public sealed partial class PanelSite
     }
 
     /// <summary>Characters in the world; the account behind each one only for an admin.</summary>
-    private async Task<Reply> OnlineAsync(Call call)
+    private Task<Reply> OnlineAsync(Call call)
     {
-        var roles = await _backend.OnlineAsync();
-        return Reply.Ok(new
+        var snapshot = _backend.Online();
+        return Task.FromResult(Reply.Ok(new
         {
-            players = roles.Select(r => new
+            snapshot.CapturedUtc, snapshot.Login,
+            ageMs = (DateTimeOffset.UtcNow - snapshot.CapturedUtc)?.TotalMilliseconds,
+            players = snapshot.Players.Select(r => new
             {
-                name = r.Name, @class = r.Class, classIcon = r.ClassIcon, level = r.Level, map = r.Map, mapId = r.MapId,
+                name = r.Name, @class = r.Class, classIcon = r.ClassIcon, level = r.Level, map = r.Location?.Map ?? "", mapId = r.Location?.MapId ?? 0,
+                r.State, r.Location, r.Destination,
                 account = call.Admin ? r.Account : null,
             }),
-        });
+        }));
     }
 
     private Task<Reply> BoardsAsync(Call call) =>

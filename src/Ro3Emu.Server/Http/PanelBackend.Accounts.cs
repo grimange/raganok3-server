@@ -32,7 +32,7 @@ public sealed partial class PanelBackend
         long now = Now;
         if (await accounts.ReadPanelAsync<PanelAccountRow?>(new PanelAccountRead(account, now)) is not { } row) return null;
         var roles = await accounts.ReadPanelAsync<List<PanelRoleRow>>(new PanelRolesRead(row.Name, 100));
-        var online = (await OnlineRowsAsync()).Select(r => r.RoleId).ToHashSet();
+        var online = census.Current.Roles.Where(r => r.Connected).Select(r => r.RoleId).ToHashSet();
         var ban = await accounts.ReadPanelAsync<AccountBanRow?>(new AccountBanRowRead(row.Name, now));
         return new PanelAccount(row.Name, Created(row.CreatedUtc), Unix(row.LastLogin),
             [.. roles.Select(r => new PanelCharacter(r.Id, r.Name, ClassName(r.Career), r.Level, r.JobLevel, MapName(r.SceneEntry), r.Guild,
@@ -92,9 +92,9 @@ public sealed partial class PanelBackend
         var (accountCount, characterCount) = await accounts.ReadPanelAsync<(int, int)>(new PanelCountsRead());
         var m = metrics.Headline();
         var current = census.Current;
-        var maps = current.Roles.GroupBy(r => r.Map.SceneEntry).OrderByDescending(g => g.Count()).Take(10)
+        var maps = current.Roles.Where(r => r.InWorld).GroupBy(r => r.Map.SceneEntry).OrderByDescending(g => g.Count()).Take(10)
             .Select(g => new PanelMapCount(MapName(g.Key), g.Count()));
-        return new PanelDashboard(m.Phase, current.Roles.Count(r => !r.Loading), current.Roles.Count(r => r.Loading), current.Login,
+        return new PanelDashboard(m.Phase, current.Roles.Count(r => r.InWorld), current.Roles.Count(r => r.State is "entering" or "loading"), current.Login,
             m.Connections, accountCount, characterCount, m.TicksPerSecond, m.Tick.P50, m.Tick.P99, m.Tick.Max, m.Overruns, m.QueueLength,
             m.WorkingSetBytes, m.CpuSeconds, m.Gen2Collections, m.Exceptions, m.ErrorLogs, m.Commits,
             metrics.Owners?.RolesInRecovery ?? 0, [.. maps]);

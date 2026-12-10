@@ -15,7 +15,7 @@ namespace Ro3Emu.Server.Http;
 /// <summary>
 /// The server's side of the web panel (Ro3Emu.Panel, docs/guide/panel.md). Reads go through the stores' read pool or
 /// the loop's census; writes through the store's writer, in one transaction with their audit row; whatever touches a
-/// live session (the ban's kick, the online list) runs on the game loop. Nothing here writes the database directly.
+/// live session (the ban's kick) runs on the game loop. Nothing here writes the database directly.
 /// </summary>
 public sealed partial class PanelBackend(IOptions<ServerOptions> options, AccountStore accounts, RankService ranks, GameData data,
     GameLoop loop, SessionRegistry sessions, ReconnectService reconnect, Diagnostics.SessionCensus census,
@@ -26,9 +26,9 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
     /// <summary>JobConfig 1000, Novice: the root of every class line (TrainingService.RootJob); its children are the classes.</summary>
     private const long Novice = 1000;
     private const int BoardSize = 100;
-    /// <summary>(inferred) How stale the public online list and the level board may be: one loop visit per interval,
+    /// <summary>(inferred) How long territory, timers and level board results may be reused,
     /// whatever the traffic.</summary>
-    private static readonly TimeSpan OnlineTtl = TimeSpan.FromSeconds(5), LevelBoardTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LiveTtl = TimeSpan.FromSeconds(5), LevelBoardTtl = TimeSpan.FromSeconds(30);
 
     /// <summary>The boards on the rankings page: the level board read here, the others RankService's own.</summary>
     private static readonly (PanelBoardInfo Info, int RankBoard)[] BoardList =
@@ -45,8 +45,6 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
     ];
 
     private readonly object _gate = new();
-    private Task<OnlineRow[]>? _online;
-    private DateTimeOffset _onlineAt;
     private Task<List<PanelRoleRow>>? _levels;
     private DateTimeOffset _levelsAt;
     private int _levelsLimit;
@@ -61,7 +59,7 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
 
     public bool IsAdmin(string account) => staff.RoleOf(account) != PanelRole.None;
 
-    public int PlayersOnline() => census.Current.Roles.Count;
+    public int PlayersOnline() => census.Current.Roles.Count(r => r.Connected);
 
     /// <summary>Read at most once per <see cref="LevelBoardTtl"/>: the home page asks on every visit.</summary>
     public async Task<PanelCounts> CountsAsync()
@@ -97,33 +95,19 @@ public sealed partial class PanelBackend(IOptions<ServerOptions> options, Accoun
 
     // ---------------------------------------------------------------- who is online
 
-    private sealed record OnlineRow(long RoleId, string Name, int Career, int Level, long Scene, string Account);
-
-    public async Task<IReadOnlyList<PanelOnlineRole>> OnlineAsync() =>
-        [.. (await OnlineRowsAsync()).OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(r => new PanelOnlineRole(r.Name, ClassName(r.Career), r.Level, MapName(r.Scene), r.Account, ClassIcon(r.Career), r.Scene))];
-
-    /// <summary>The roles in the world, read on the loop where sessions change, at most once per <see cref="OnlineTtl"/>.</summary>
-    private async Task<OnlineRow[]> OnlineRowsAsync()
+    public PanelOnlineSnapshot Online()
     {
-        Task<OnlineRow[]> task;
-        lock (_gate)
-        {
-            var now = clock.GetUtcNow();
-            if (_online == null || _online.IsFaulted || _online.IsCanceled || _online.IsCompleted && now - _onlineAt >= OnlineTtl)
-            {
-                _online = loop.InvokeAsync(() => Task.FromResult(sessions.All()
-                    .Select(s => s.Role is { } role
-                        ? new OnlineRow(role.Id, role.Name, s.Progress?.Career ?? role.Career, s.Progress?.Level ?? role.Level, s.SceneEntry, s.Account ?? "")
-                        : null)
-                    .OfType<OnlineRow>().ToArray()));
-                _onlineAt = now;
-            }
-            task = _online;
-        }
-        try { return await task; }
-        catch (OperationCanceledException) { return []; } // the loop no longer admits work: the server is stopping
+        var snapshot = census.Current;
+        return new(snapshot.CapturedUtc, snapshot.Login, [.. snapshot.Roles.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(r => new PanelOnlineRole(r.Name, ClassName(r.Career), r.Level, r.Account, ClassIcon(r.Career), r.State,
+                r.PositionReady ? Location(r.Map) : null,
+                r.Destination is { } next && next != r.Map ? Location(next) : null))]);
     }
+
+    private PanelLocation Location(Maps.RuntimeMapKey key) => new(key.SceneEntry, MapName(key.SceneEntry),
+        key.Kind == Maps.RuntimeMapKind.PublicLine ? key.LineNumber : null,
+        key.Kind == Maps.RuntimeMapKind.PrivateInstance ? key.Id.ToString(CultureInfo.InvariantCulture) : null,
+        key.Kind == Maps.RuntimeMapKind.Event ? key.Id.ToString(CultureInfo.InvariantCulture) : null);
 
     // ---------------------------------------------------------------- rankings
 

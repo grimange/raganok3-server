@@ -329,7 +329,10 @@ const routes = [
 const titles = { online: "Who's online", rankings: 'Rankings', news: 'News', admin: 'Admin' };
 
 let routeToken = 0;
+let stopOnline;
 async function route() {
+  stopOnline?.();
+  stopOnline = null;
   setMenu(false);
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const match = routes.map(([re, page, section]) => [path.match(re), page, section]).find(([m]) => m);
@@ -387,12 +390,23 @@ function failure(error) {
 const classCol = { label: 'Class', opt: true, value: r => r.class ? h('span', { class: 'named plain' }, thumb(r.classIcon, r.class, 'cls'), h('span', null, r.class)) : '' };
 const levelCol = { label: 'Level', num: true, value: r => num(r.level) };
 
+const presence = { entering: 'Entering world', loading: 'Changing scene', inWorld: 'In world',
+  reconnecting: 'Reconnecting', recovery: 'Awaiting reconnect' };
+
+function placement(location) {
+  if (!location) return 'Awaiting placement';
+  const detail = location.line != null ? 'Line ' + location.line
+    : location.instance != null ? 'Instance ' + location.instance : 'Event ' + location.eventId;
+  return [link('/maps/' + location.mapId, { class: 'text-link' }, location.map), ' · ', detail];
+}
+
 function onlineTable(players, admin, limit) {
   const rows = limit ? players.slice(0, limit) : players;
   return table([
     { label: 'Name', grow: true, value: p => link('/profiles/' + encodeURIComponent(p.name), { class: 'row-link' }, p.name) },
     classCol, levelCol,
-    { label: 'Map', opt: !limit, value: p => p.mapId ? link('/maps/' + p.mapId, { class: 'text-link' }, p.map) : p.map },
+    { label: 'Map', value: p => [placement(p.location), p.destination && [' → ', placement(p.destination)]] },
+    !limit && { label: 'Status', value: p => presence[p.state] },
     admin && !limit && { label: 'Account', opt: true, value: p => link('/admin/accounts/' + encodeURIComponent(p.account), { class: 'text-link mono' }, p.account) },
   ].filter(Boolean), rows, { short: !!limit });
 }
@@ -422,7 +436,7 @@ async function homePage() {
     meta: [['Area', status.area], ['Version', mono(status.version || '-')], ['Started', stamp(status.startedUtc)]],
   });
   const kpis = h('section', { class: 'kpis', 'aria-label': 'Server figures' },
-    kpi('Online now', 'users', num(status.players), status.players === 1 ? 'player' : 'players', 'characters in the world'),
+    kpi('Online now', 'users', num(status.players), status.players === 1 ? 'player' : 'players', 'connected characters'),
     kpi('Uptime', 'clock', duration(status.uptimeSeconds), null, ['since ', stamp(status.startedUtc)]),
     kpi('Accounts', 'user', num(status.accounts), null, 'registered on this realm'),
     kpi('Characters', 'trophy', num(status.characters), null, 'created in the game'));
@@ -432,8 +446,8 @@ async function homePage() {
         h('span', { class: 'm' }, n.pinned && chip('info', 'Pinned'), chip(n.tag, n.tag), n.author && ['by ', n.author]))))
       : emptyState('book', 'No news yet', 'Announcements from the team will show up here.'));
   const onlineCard = card("Who's online", link('/online', { class: 'more' }, 'All', icon('arrow')),
-    online.players.length ? onlineTable(online.players, false, 6) : emptyState('users', 'Nobody is in the world', null),
-    online.players.length > 6 ? `${num(online.players.length - 6)} more in the world` : null);
+    online.players.length ? onlineTable(online.players, false, 6) : emptyState('users', online.capturedUtc ? 'No characters connected' : 'Roster unavailable', null),
+    online.players.length > 6 ? `${num(online.players.length - 6)} more on the roster` : null);
   const levelCard = card('Top 5 by level', link('/rankings', { class: 'more' }, 'Rankings', icon('arrow')),
     level.rows.length ? boardTable(level, 5) : emptyState('trophy', 'Nobody is ranked yet', null));
   const meCard = card('Your characters', mine && link('/account', { class: 'more' }, 'Account', icon('arrow')),
@@ -452,12 +466,55 @@ async function homePage() {
 
 // ---------------------------------------------------------------- public pages
 
-async function onlinePage() {
-  const { players } = await api('GET', '/api/online');
+function onlinePage() {
+  const freshness = h('span', null, 'Waiting for the first snapshot…');
+  const roster = h('div');
+  const lifetime = new AbortController();
+  let snapshot, started, renderedRows, unavailable = false, pending = false;
+  function showAge() {
+    if (!snapshot) {
+      if (unavailable) freshness.textContent = 'Roster unavailable · retrying automatically';
+      return;
+    }
+    const age = Math.max(0, performance.now() - started + snapshot.ageMs);
+    const label = unavailable ? 'Unavailable · last snapshot' : age >= 5000 ? 'Stale' : 'Fresh';
+    freshness.textContent = `${label} · ${new Date(snapshot.capturedUtc).toLocaleTimeString()} · ${Math.floor(age / 1000)}s ago · ` +
+      `${num(snapshot.players.length)} on roster · ${num(snapshot.login)} at login`;
+  }
+  async function refresh() {
+    if (pending) return;
+    pending = true;
+    const requestStart = performance.now();
+    try {
+      const response = await fetch('/api/online', { cache: 'no-store',
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]) });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!data.capturedUtc || !Number.isFinite(data.ageMs) || !Array.isArray(data.players)) throw new Error();
+      if (lifetime.signal.aborted) return;
+      const rows = JSON.stringify(data.players);
+      if (rows !== renderedRows) {
+        roster.replaceChildren(data.players.length ? onlineTable(data.players, state.session?.admin)
+          : emptyState('users', 'No characters on the roster', null));
+        renderedRows = rows;
+      }
+      snapshot = data;
+      started = requestStart;
+      unavailable = false;
+    } catch {
+      unavailable = true;
+    } finally {
+      pending = false;
+      if (!lifetime.signal.aborted) showAge();
+    }
+  }
+  const polling = setInterval(refresh, 2000);
+  const aging = setInterval(showAge, 1000);
+  stopOnline = () => { clearInterval(polling); clearInterval(aging); lifetime.abort(); };
+  refresh();
   return [pageHead({ crumbs: [{ href: '/', label: 'Home' }, { label: "Who's online" }], title: "Who's online",
-    subtitle: `${num(players.length)} ${players.length === 1 ? 'character is' : 'characters are'} in the world. Refreshed every 5 seconds at most.`,
-    actions: [densityToggle(), h('button', { type: 'button', class: 'btn secondary sm', onclick: route }, 'Refresh')] }),
-  card(null, null, players.length ? onlineTable(players, state.session?.admin) : emptyState('users', 'Nobody is in the world right now', 'Characters show up here while they play.'))];
+    subtitle: freshness, actions: [densityToggle(), h('button', { type: 'button', class: 'btn secondary sm', onclick: refresh }, 'Refresh')] }),
+    card(null, null, roster)];
 }
 
 async function rankingsPage() {
@@ -669,7 +726,7 @@ async function adminDashboard() {
       { label: 'Players', num: true, value: m => num(m.players) },
       { label: 'Share', opt: true, value: m => { const bar = h('i'); bar.style.width = Math.round(m.players / most * 100) + '%'; return h('span', { class: 'share' }, bar); } },
     ], d.maps, { short: true })
-    : emptyState('users', 'Nobody is in the world', null);
+    : emptyState('users', online.capturedUtc ? 'No characters connected' : 'Roster unavailable', null);
   return adminLayout('dashboard',
     pageHead({ crumbs: adminCrumbs({ label: 'Dashboard' }), title: 'Dashboard', subtitle: 'The server\'s own counters since it started or since the last metrics reset.',
       actions: h('button', { type: 'button', class: 'btn secondary sm', onclick: route }, 'Refresh') }),

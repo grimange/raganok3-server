@@ -9,7 +9,7 @@ namespace Ro3Emu.Server.Http;
 
 /// <summary>
 /// The territory and siege map: TerritoryWarsService's committed state copied on the game loop at most once per
-/// <see cref="OnlineTtl"/> (TerritoryWarsService.PanelSnapshot), named from GVGWarZoneConfig, SiegeConfig and the guilds.
+/// <see cref="LiveTtl"/> (TerritoryWarsService.PanelSnapshot), named from GVGWarZoneConfig, SiegeConfig and the guilds.
 /// </summary>
 public sealed partial class PanelBackend
 {
@@ -28,7 +28,7 @@ public sealed partial class PanelBackend
         lock (_gate)
         {
             var now = clock.GetUtcNow();
-            if (_territory == null || _territory.IsFaulted || _territory.IsCanceled || _territory.IsCompleted && now - _territoryAt >= OnlineTtl)
+            if (_territory == null || _territory.IsFaulted || _territory.IsCanceled || _territory.IsCompleted && now - _territoryAt >= LiveTtl)
             {
                 _territory = TerritoryMapAsync();
                 _territoryAt = now;

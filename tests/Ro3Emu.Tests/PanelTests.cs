@@ -440,14 +440,16 @@ public sealed class PanelTests : IAsyncLifetime
         Assert.Equal(0, await SdkLoginAsync(_host, Admin, "pw-admin"));
         await using var bot = await _host.InWorldAsync("Walker");
         using var anonymous = new PanelBrowser(_panel);
-        var online = Assert.Single((await anonymous.GetJsonAsync("/api/online")).GetProperty("players").EnumerateArray());
-        Assert.Equal("Walker", online.GetProperty("name").GetString());
-        Assert.Equal(JsonValueKind.Null, online.GetProperty("account").ValueKind);
         // The status counts from the loop's census, taken once a second.
         var deadline = DateTime.UtcNow + Wait;
         while ((await anonymous.GetJsonAsync("/api/status")).GetProperty("players").GetInt32() == 0 && DateTime.UtcNow < deadline)
             await Task.Delay(100);
         Assert.Equal(1, (await anonymous.GetJsonAsync("/api/status")).GetProperty("players").GetInt32());
+        var online = Assert.Single((await anonymous.GetJsonAsync("/api/online")).GetProperty("players").EnumerateArray());
+        Assert.Equal("Walker", online.GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, online.GetProperty("account").ValueKind);
+        Assert.Equal("inWorld", online.GetProperty("state").GetString());
+        Assert.Equal(1, online.GetProperty("location").GetProperty("line").GetInt32());
         using var admin = new PanelBrowser(_panel);
         await admin.LoginAsync(Admin, "pw-admin");
         Assert.Equal("walker", Assert.Single((await admin.GetJsonAsync("/api/online")).GetProperty("players").EnumerateArray())

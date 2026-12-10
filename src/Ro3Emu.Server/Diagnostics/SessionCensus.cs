@@ -32,8 +32,10 @@ public sealed class SessionCensus(SessionRegistry sessions) : IGameTicker
         List<Placement> roles = [];
         foreach (var session in sessions.All())
         {
-            if (session.Role == null) login++;
-            else roles.Add(new Placement(session.RuntimeMap, session.SceneLoading));
+            if (session.Role is not { } role) login++;
+            else roles.Add(new Placement(session.RuntimeMap, session.SceneLoading, session.RolePositionReady, role.Id, role.Name, session.Account ?? "",
+                session.Progress?.Career ?? role.Career, session.Progress?.Level ?? role.Level, StateOf(session),
+                session.Handoff?.Destination));
         }
         return new Snapshot(DateTimeOffset.UtcNow, login, roles);
     }
@@ -45,5 +47,18 @@ public sealed class SessionCensus(SessionRegistry sessions) : IGameTicker
         public static readonly Snapshot Empty = new(null, 0, []);
     }
 
-    public readonly record struct Placement(RuntimeMapKey Map, bool Loading);
+    private static string StateOf(GameSession session)
+    {
+        if (session.TransportLost) return "reconnecting";
+        if (session.WorldState.SceneRecoveryRequired) return "recovery";
+        if (!session.RolePositionReady) return "entering";
+        return session.SceneLoading || session.Handoff != null ? "loading" : "inWorld";
+    }
+
+    public sealed record Placement(RuntimeMapKey Map, bool Loading, bool PositionReady, long RoleId, string Name, string Account,
+        int Career, int Level, string State, RuntimeMapKey? Destination)
+    {
+        public bool InWorld => State == "inWorld";
+        public bool Connected => State != "reconnecting";
+    }
 }

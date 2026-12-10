@@ -7,7 +7,7 @@ namespace Ro3Emu.Server.Http;
 /// <summary>
 /// The event calendar and the MVP timers, answered by the server's own clocks on the game loop (where the testing
 /// switches and the MVP states change) and kept for a short while: the calendar for a minute, the timers for
-/// <see cref="OnlineTtl"/>, whatever the traffic.
+/// <see cref="LiveTtl"/>, whatever the traffic.
 /// </summary>
 public sealed partial class PanelBackend
 {
@@ -53,7 +53,7 @@ public sealed partial class PanelBackend
 
     public async Task<IReadOnlyList<PanelMvpTimer>> MvpTimersAsync()
     {
-        var timers = await Fresh(ref _mvpTimers, ref _mvpTimersAt, OnlineTtl, () => loop.InvokeAsync(() => Task.FromResult(mvp.Timers())));
+        var timers = await Fresh(ref _mvpTimers, ref _mvpTimersAt, LiveTtl, () => loop.InvokeAsync(() => Task.FromResult(mvp.Timers())));
         var catalog = await CatalogAsync();
         return [.. timers.Select(t =>
         {

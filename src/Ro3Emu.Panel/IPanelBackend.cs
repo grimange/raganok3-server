@@ -49,7 +49,7 @@ public partial interface IPanelBackend
     Task<IReadOnlyList<PanelNewsItem>> NewsAsync(int limit);
 
     /// <summary>Characters in the world, with their account (the panel shows it to admins only).</summary>
-    Task<IReadOnlyList<PanelOnlineRole>> OnlineAsync();
+    PanelOnlineSnapshot Online();
 
     IReadOnlyList<PanelBoardInfo> Boards();
 
@@ -87,7 +87,10 @@ public sealed record PanelNewsItem(long Id, string Title, string Body, string Ta
     bool Pinned = false);
 
 /// <param name="ClassIcon">The class emblem's /img/ address; empty when the server has no pictures.</param>
-public sealed record PanelOnlineRole(string Name, string Class, int Level, string Map, string Account, string ClassIcon = "", long MapId = 0);
+public sealed record PanelOnlineSnapshot(DateTimeOffset? CapturedUtc, int Login, IReadOnlyList<PanelOnlineRole> Players);
+public sealed record PanelLocation(long MapId, string Map, int? Line, string? Instance, string? EventId);
+public sealed record PanelOnlineRole(string Name, string Class, int Level, string Account, string ClassIcon, string State,
+    PanelLocation? Location, PanelLocation? Destination);
 
 /// <param name="Id">The board's key in the URL.</param>
 /// <param name="Score">What the score column counts.</param>

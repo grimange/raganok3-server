@@ -30,7 +30,7 @@ public sealed partial class PanelBackend
         if ((await accounts.ReadPanelAsync<List<Role>>(new RoleProjectionRead(RoleProjectionKind.ByName, name))).FirstOrDefault() is not { } role) return null;
         var blobs = await accounts.ReadPanelAsync<Dictionary<string, byte[]?>>(new PanelRoleBlobsRead(role.Id, ProfileBlobs));
         var progress = await accounts.ReadPanelAsync<RoleProgress>(new RoleProgressReadPlan(role.Id));
-        var online = (await OnlineRowsAsync()).FirstOrDefault(r => r.RoleId == role.Id);
+        var online = census.Current.Roles.FirstOrDefault(r => r.Connected && r.RoleId == role.Id);
         int career = online?.Career ?? progress.Career, level = Math.Max(online?.Level ?? 0, progress.Level);
         var guild = await accounts.ReadPanelAsync<GuildStore.State?>(new GuildReadPlan(GuildReadKind.ForRole, role.Id));
         string position = guild?.Members.GetValueOrDefault(role.Id) is { } member ? PositionName(member.Official) : "";
@@ -137,7 +137,7 @@ public sealed partial class PanelBackend
     {
         if (await accounts.ReadPanelAsync<GuildStore.State?>(new GuildReadPlan(GuildReadKind.Guild, id)) is not { } guild) return null;
         var (map, league) = (await TerritoryAsync(), await LeagueAsync());
-        var online = (await OnlineRowsAsync()).Select(r => r.RoleId).ToHashSet();
+        var online = census.Current.Roles.Where(r => r.Connected).Select(r => r.RoleId).ToHashSet();
         var current = await accounts.ReadPanelAsync<Dictionary<long, (string Name, int Career, int Level)>>(new PanelRoleNamesRead([.. guild.Members.Keys]));
         var merit = (await ranks.TopAsync(RankService.BattleGlory, MeritBoardRows)).ToDictionary(r => r.Id, r => r.Score);
         var members = guild.Members.Values

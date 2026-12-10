@@ -33,8 +33,9 @@ public sealed partial class PanelBackend
 
     public async Task<IReadOnlyList<PanelMapSummary>> MapsAsync()
     {
-        var (spawns, online) = (await MapSpawnsAsync(), await OnlineRowsAsync());
-        var players = online.GroupBy(r => r.Scene).ToDictionary(g => g.Key, g => g.Count());
+        var spawns = await MapSpawnsAsync();
+        var online = census.Current.Roles.Where(r => r.InWorld);
+        var players = online.GroupBy(r => r.Map.SceneEntry).ToDictionary(g => g.Key, g => g.Count());
         return [.. MapConfig.All(data).Select(map => (map, name: data.MapName(map.Id))).Where(m => m.name.Length > 0)
             .Select(m => MapSummary(m.map.Id, m.name, spawns.GetValueOrDefault(m.map.Id) ?? [], players.GetValueOrDefault(m.map.Id)))
             .OrderBy(m => m.Monsters == 0).ThenBy(m => m.MinLevel).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)];
@@ -45,7 +46,7 @@ public sealed partial class PanelBackend
         string name = data.MapName(id);
         if (MapConfig.Get(data, id) == null || name.Length == 0) return null;
         var monsters = (await MapSpawnsAsync()).GetValueOrDefault(id) ?? [];
-        var players = (await OnlineRowsAsync()).Where(r => r.Scene == id).OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+        var players = census.Current.Roles.Where(r => r.InWorld && r.Map.SceneEntry == id).OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .Select(r => new PanelMapPlayer(r.Name, ClassName(r.Career), ClassIcon(r.Career), r.Level)).ToList();
         return new PanelMapDetail(MapSummary(id, name, monsters, players.Count), monsters, players);
     }
