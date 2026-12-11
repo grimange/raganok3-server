@@ -30,14 +30,42 @@ function rap2Category(kind) {
 
 function rap2Page(selected) {
   requireRole('admin');
-  const content = h('div', { class: 'rap2-page' }), status = h('span', { role: 'status' }, 'Loading roster…');
+  const content = h('div', { class: 'rap2-page vstack gap-3' }), status = h('span', { role: 'status' }, 'Loading roster…');
   const lifetime = new AbortController();
   let roster, reports, census, sampleStart, lastSheet = -Infinity, pending = false, failed = false;
   let filter = 'All', sending = false;
   const sections = new Map();
+  let workspace;
+
+  function characterWorkspace() {
+    const roster = h('aside', { class: 'g-col-12 g-col-xl-3' });
+    const details = h('div', { class: 'g-col-12 g-col-xl-9 vstack gap-3' });
+    const tabs = [['overview', 'Overview', 'activity'], ['loadout', 'Skills & gear', 'sword'], ['sheet', 'Native sheet', 'report']];
+    const panes = {};
+    const tabList = h('div', { class: 'nav nav-tabs card-header-tabs', role: 'tablist', 'aria-label': 'Character details' },
+      tabs.map(([id, label, glyph], i) => {
+        const active = i === 0;
+        panes[id] = h('div', { id: 'rap2-pane-' + id, class: 'tab-pane' + (active ? ' active' : ''),
+          role: 'tabpanel', 'aria-labelledby': 'rap2-tab-' + id, tabindex: '0' }, h('div', { class: 'vstack gap-3' }));
+        return h('button', { class: 'nav-link' + (active ? ' active' : ''), id: 'rap2-tab-' + id,
+          type: 'button', role: 'tab', 'data-bs-toggle': 'tab', 'data-bs-target': '#rap2-pane-' + id,
+          'aria-controls': 'rap2-pane-' + id, 'aria-selected': String(active), tabindex: active ? null : '-1' },
+        icon(glyph), label);
+      }));
+    const header = h('div', { class: 'vstack gap-3' });
+    const activity = h('div', { class: 'g-col-12 g-col-xl-8' });
+    const management = h('div', { class: 'g-col-12 g-col-xl-4 order-first order-xl-last rap2-management' });
+    panes.overview.firstChild.append(h('div', { class: 'grid align-items-start' }, activity, management));
+    const tabbed = h('div', { class: 'vstack gap-3' },
+      h('div', { class: 'card' }, h('div', { class: 'card-header' }, tabList)),
+      h('div', { class: 'tab-content' }, Object.values(panes)));
+    details.append(header, tabbed);
+    content.append(h('div', { class: 'grid align-items-start' }, roster, details));
+    return { roster, header, tabbed, activity, management, loadout: panes.loadout.firstChild, sheet: panes.sheet.firstChild };
+  }
 
   // Poll each source at its own cadence. Keep an unchanged card and its interaction state in the DOM.
-  function section(key, values, build) {
+  function section(key, values, build, host = content) {
     const signature = JSON.stringify(values);
     const previous = sections.get(key);
     if (previous?.signature === signature && content.contains(previous.node)) return;
@@ -54,12 +82,13 @@ function rap2Page(selected) {
       if (scrollTop != null && newScroll) newScroll.scrollTop = scrollTop;
       if (focusKey) [...node.querySelectorAll('[data-key],a[href]')].find(el =>
         (el.dataset.key || el.getAttribute('href')) === focusKey)?.focus({ preventScroll: true });
-    } else content.append(node);
+    } else host.append(node);
     sections.set(key, { signature, node });
   }
 
   function clear() {
     sections.clear();
+    workspace = null;
     content.replaceChildren();
   }
 
@@ -71,7 +100,8 @@ function rap2Page(selected) {
   }
 
   function badge(row) {
-    return chip(row.status === 'In world' ? 'online' : row.status === 'Offline' ? '' : 'event', row.status);
+    const tone = row.status === 'In world' ? 'success' : row.status === 'Offline' ? 'secondary' : 'warning';
+    return h('span', { class: 'badge bg-' + tone + '-lt' }, row.status);
   }
   const roleName = r => r.sheet?.name || 'Unresolved character #' + r.roleId;
   const roleLink = r => link('/admin/rap2/' + r.roleId, { class: 'text-link' }, roleName(r));
@@ -120,11 +150,22 @@ function rap2Page(selected) {
 
   function detail(r, rows, fresh) {
     const s = r.sheet, report = r.report, seen = report?.observed;
-    section('navigation', rows.map(row => [row.roleId, roleName(row)]), () =>
-      h('nav', { class: 'rap2-nav', 'aria-label': 'Enrolled players' }, link('/admin/rap2', {class:'text-link'}, 'All players'),
-        rows.map(row => link('/admin/rap2/' + row.roleId, { 'aria-current': row.roleId === selected ? 'page' : null }, roleName(row)))));
+    workspace ??= characterWorkspace();
+    workspace.tabbed.hidden = !s;
+    section('navigation', rows.map(row => [row.roleId, roleName(row), row.status]), () =>
+      card('Characters', link('/admin/rap2', { class: 'more' }, 'All'), [
+        h('div', { class: 'card-body d-xl-none' }, h('label', { class: 'visually-hidden', for: 'rap2-character' }, 'Select character'),
+          h('select', { class: 'form-select', id: 'rap2-character', 'data-key': 'character-selector',
+            onchange: e => navigate('/admin/rap2/' + e.target.value) },
+          rows.map(row => h('option', { value: row.roleId, selected: row.roleId === selected }, roleName(row))))),
+        h('nav', { class: 'list-group list-group-flush d-none d-xl-flex', 'aria-label': 'Enrolled characters' },
+          rows.map(row => link('/admin/rap2/' + row.roleId, {
+            class: 'list-group-item list-group-item-action' + (row.roleId === selected ? ' bg-primary-lt' : ''),
+            'aria-current': row.roleId === selected ? 'page' : null
+          }, h('div', { class: 'fw-semibold' }, roleName(row)), h('div', { class: 'text-secondary small' }, row.status))))
+      ]), workspace.roster);
     if (!s) {
-      section('character', [null], () => card(roleName(r), badge(r), body('Native character sheet unavailable.')));
+      section('character', [null], () => card(roleName(r), badge(r), body('Native character sheet unavailable.')), workspace.header);
       return;
     }
     const party = !seen ? 'Unavailable' : seen.team && seen.team !== '0' ? 'Party ' + seen.team +
@@ -152,13 +193,12 @@ function rap2Page(selected) {
             facts([['Observed map', rap2Label(seen.names?.scene, seen.scene, 'Map')],
               ['Observed class', rap2Label(seen.names?.career, seen.career, 'Class')],
               ['Main hand', rap2Label(seen.names?.mainHand, seen.mainHand, 'Item')]]),
-            h('pre', null, JSON.stringify(seen, null, 2)))))));
+            h('pre', null, JSON.stringify(seen, null, 2)))))), workspace.header);
     const events = report?.events || [];
-    section('activity', [events, filter, events.map(eventText)], () => activityCard(events));
     section('loadout', [s.equipment, s.skills], () => h('div', { class: 'rap2-pair' },
       card('Learned skills', mono(num(s.skills.length)), loadout(s.skills, k => [rap2Label(k.name, k.id, 'Skill'), 'Rank ' + num(k.level), k.id])),
       card('Equipment', mono(num(s.equipment.length)), loadout(s.equipment, e => [rap2Label(e.name, e.itemId, 'Item'),
-        [rap2Label(e.slot, e.grid, 'Slot'), e.strengthen ? '+' + e.strengthen + ' strengthen' : '', e.refine ? '+' + e.refine + ' refine' : ''].filter(Boolean).join(' · '), e.itemId]))));
+        [rap2Label(e.slot, e.grid, 'Slot'), e.strengthen ? '+' + e.strengthen + ' strengthen' : '', e.refine ? '+' + e.refine + ' refine' : ''].filter(Boolean).join(' · '), e.itemId]))), workspace.loadout);
     section('sheet', [s, r.roleId, roster.capturedUtc, seen?.team, seen?.leader, seen?.peer], () => card('Native character sheet',
       link('/characters/' + r.roleId, { class: 'more' }, 'Full sheet'), body(facts([
         ['Sheet read', [s.live ? 'Live session · ' : 'Saved character · ', rap2Time(roster.capturedUtc)]],
@@ -169,24 +209,25 @@ function rap2Page(selected) {
             ...(seen?.team ? [['Observed party', seen.team], ['Leader', seen.leader ?? 'Unavailable'], ['Partner', seen.peer ?? 'Unavailable']] : []),
             ...s.skills.map(k => [k.name, k.id ?? 'Unavailable']),
             ...s.equipment.map(e => [e.name, 'Item ' + (e.itemId ?? 'unavailable') + ' · Slot ' + (e.grid ?? 'unavailable')])]))]
-      ]))));
+      ]))), workspace.sheet);
+    section('activity', [events, filter, events.map(eventText)], () => activityCard(events), workspace.activity);
     section('management', [r.active, report?.state, report?.generation, report?.accepted, report?.pending, report?.updatedUtc, sending], () =>
-      card('Runtime management', null, body(facts([['Attachment', !report ? 'Unavailable' : r.active ? 'Current' :
+      card('Runtime controls', null, body(facts([['Attachment', !report ? 'Unavailable' : r.active ? 'Current' :
         report.state === 'detached' ? 'Detached' : 'Unconfirmed or stale'], ['Runtime report', rap2Time(report?.updatedUtc)]]),
         report?.accepted ? 'The runtime acknowledged the stop request.' : report?.pending ? 'Stop requested · awaiting runtime acknowledgement.' :
-        r.active && report.generation ? h('button', { type: 'button', 'data-key':'end-run', class: 'btn secondary sm', disabled: sending,
+        r.active && report.generation ? h('button', { type: 'button', 'data-key':'end-run', class: 'btn btn-outline-danger btn-sm mt-2', disabled: sending,
           onclick: async () => {
             if (sending || !window.confirm('End this supervised attachment for ' + s.name + '?')) return;
             sending = true; render();
             try { await api('POST', '/api/admin/rap2/' + r.roleId + '/stop', { generation: report.generation }); toast('Stop requested.'); }
             catch (e) { toast(e.message); } finally { await refresh(); sending = false; if (!lifetime.signal.aborted) render(); }
-          } }, 'End supervised run') : 'No delegated control is available for this attachment.')));
+          } }, 'End supervised run') : 'No delegated control is available for this attachment.')), workspace.management);
   }
 
   function loadout(items, describe) {
-    return items.length ? h('ul', { class:'rap2-loadout' }, items.map(item => {
+    return items.length ? h('ul', { class:'rap2-loadout list-group list-group-flush' }, items.map(item => {
       const [name, detail, id] = describe(item);
-      return h('li', null, h('span', {title: id == null ? null : 'ID ' + id}, name), h('small', null, detail));
+      return h('li', { class: 'list-group-item' }, h('span', {title: id == null ? null : 'ID ' + id}, name), h('small', null, detail));
     })) : body('None recorded on the native sheet.');
   }
 
@@ -196,12 +237,13 @@ function rap2Page(selected) {
     return card('Recent activity', null, [
       h('div', { class: 'rap2-controls' }, h('p', null, plural(events.length, 'retained event'),
         hits.length > 0 && ' · ' + plural(hits.length, 'hit') + ' · ' + num(hits.reduce((sum, e) => sum + (e.facts.damage || 0), 0)) + ' hit damage'),
-        h('div', { class: 'seg', role: 'group', 'aria-label': 'Activity filter' }, ['All','Combat','Development','Travel & party'].map(label =>
-          h('button', { type: 'button', 'data-key': 'filter-' + label, 'aria-pressed': String(filter === label),
+        h('div', { class: 'btn-list', role: 'group', 'aria-label': 'Activity filter' }, ['All','Combat','Development','Travel & party'].map(label =>
+          h('button', { type: 'button', class: 'btn btn-sm ' + (filter === label ? 'btn-primary' : 'btn-outline-secondary'),
+            'data-key': 'filter-' + label, 'aria-pressed': String(filter === label),
             onclick: () => { filter = label; render(); } }, label)))),
-      filtered.length ? h('ol', { class:'rap2-feed' }, [...filtered].reverse().map(e => {
+      filtered.length ? h('ol', { class:'rap2-feed list-group list-group-flush' }, [...filtered].reverse().map(e => {
         const key = e.utc + '-' + e.kind + '-' + JSON.stringify(e.facts);
-        return h('li', null, h('details', { 'data-key':key }, h('summary', { 'data-key':'show-' + key },
+        return h('li', { class: 'list-group-item p-0' }, h('details', { 'data-key':key }, h('summary', { 'data-key':'show-' + key },
           rap2Time(e.utc), h('span', null, eventText(e))), h('pre', null, JSON.stringify(e, null, 2))));
       })) : body(events.length ? 'No retained events match this filter.' : 'No retained observations for this attachment.')
     ]);
@@ -243,7 +285,7 @@ function rap2Page(selected) {
   stopOnline = () => { clearInterval(polling); clearInterval(aging); lifetime.abort(); };
   refresh();
   return adminLayout('rap2', pageHead({ crumbs: adminCrumbs({ label: 'RAP 2.0 players' }), title: 'RAP 2.0 players',
-    subtitle: status, actions: h('button', { type: 'button', class: 'btn secondary sm', onclick: () => { lastSheet = -Infinity; refresh(); } }, 'Refresh') }), content);
+    subtitle: status, actions: h('button', { type: 'button', class: 'btn secondary sm', onclick: () => { lastSheet = -Infinity; refresh(); } }, icon('refresh'), 'Refresh') }), content);
 }
 
 function rap2Event(event, memberName) {

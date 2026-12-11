@@ -11,7 +11,7 @@ function h(tag, attrs, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value == null || value === false) continue;
-    if (key === 'class') node.className = value;
+    if (key === 'class') node.className = panelClasses(tag, value);
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
     else node.setAttribute(key, value === true ? '' : value);
   }
@@ -22,10 +22,28 @@ function h(tag, attrs, ...children) {
   return node;
 }
 
+const buttonVariants = { primary: 'btn-primary', secondary: 'btn-outline-secondary',
+  accent: 'btn-primary', danger: 'btn-danger' };
+
+// Keep existing page modifiers as hooks while using Tabler for the shared form and action styles.
+function panelClasses(tag, classes) {
+  const tokens = String(classes).split(/\s+/);
+  if (tokens.includes('btn')) {
+    const variant = tokens.find(token => Object.hasOwn(buttonVariants, token));
+    if (variant) tokens.push(buttonVariants[variant]);
+    if (tokens.includes('sm')) tokens.push('btn-sm');
+  }
+  if (tokens.includes('input')) tokens.push(tag === 'select' ? 'form-select' : 'form-control');
+  if (tokens.includes('row')) tokens.push('panel-actions');
+  if (tokens.includes('card-head')) tokens.push('card-header');
+  if (tokens.includes('card-foot')) tokens.push('card-footer');
+  return tokens.join(' ');
+}
+
 const SVG = 'http://www.w3.org/2000/svg';
 function icon(name) {
   const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('class', 'i');
+  svg.setAttribute('class', 'i icon');
   svg.setAttribute('aria-hidden', 'true');
   const use = document.createElementNS(SVG, 'use');
   use.setAttribute('href', '#i-' + name);
@@ -43,8 +61,8 @@ function render(...children) {
 
 let toastTimer = 0;
 function toast(text) {
-  let node = document.querySelector('.toast');
-  if (!node) { node = h('div', { class: 'toast', role: 'status' }); document.body.append(node); }
+  let node = document.querySelector('.panel-toast');
+  if (!node) { node = h('div', { class: 'panel-toast', role: 'status' }); document.body.append(node); }
   node.textContent = text;
   node.classList.add('show');
   clearTimeout(toastTimer);
@@ -94,11 +112,11 @@ const megabytes = n => Math.round(n / (1 << 20));
 // ---------------------------------------------------------------- components
 
 /** A status chip: online, active, banned, info, event, admin, or plain grey. */
-const chip = (kind, text) => h('span', { class: 'chip ' + kind }, text);
+const chip = (kind, text) => h('span', { class: 'badge chip ' + kind }, text);
 
 function card(title, actions, body, foot) {
   return h('section', { class: 'card' },
-    title || actions ? h('div', { class: 'card-head' }, title && h('h2', null, title), actions && h('div', { class: 'actions' }, actions)) : null,
+    title || actions ? h('div', { class: 'card-head' }, title && h('h2', { class: 'card-title' }, title), actions && h('div', { class: 'actions' }, actions)) : null,
     body, foot && h('div', { class: 'card-foot' }, foot));
 }
 
@@ -124,7 +142,7 @@ function kpi(label, iconName, value, unit, detail, opts = {}) {
  *  its long text to three lines (the full text is on the row's own page). */
 function table(columns, rows, opts = {}) {
   const stack = columns.some(c => c.wrap);
-  return h('div', { class: 'table-wrap' + (opts.short ? ' short' : '') }, h('table', { class: 'data' + (stack ? ' stack' : '') },
+  return h('div', { class: 'table-responsive table-wrap' + (opts.short ? ' short' : '') }, h('table', { class: 'table table-vcenter card-table data' + (stack ? ' stack' : '') },
     h('thead', null, h('tr', null, columns.map(c => h('th', { class: cls(c), scope: 'col' }, c.label)))),
     h('tbody', null, rows.map(row => h('tr', opts.onrow ? { class: 'clickable', onclick: e => { if (!e.target.closest('a')) opts.onrow(row); } } : null,
       columns.map(c => h('td', { class: cls(c), 'data-label': c.label }, c.wrap ? h('div', { class: 'clamp' }, c.value(row)) : c.value(row))))))));
@@ -148,12 +166,12 @@ try { document.body.dataset.density = localStorage.getItem('ro3p-density') || 'c
 
 /** Breadcrumb, page title (after a picture, art) and the actions row: the top of every page. */
 function pageHead({ crumbs, title, big, art, after, subtitle, meta, actions }) {
-  return h('header', { class: 'page-head' },
+  return h('header', { class: 'page-header page-head' },
     h('div', { class: 'titles' },
       crumbs && h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, crumbs.map((c, i) => [
         i > 0 && h('span', { class: 'sep', 'aria-hidden': 'true' }, '/'),
         c.href ? link(c.href, null, c.label) : h('span', { 'aria-current': 'page' }, c.label)])),
-      h('div', { class: 'title-row' }, art, h('h1', { class: 'title' + (big ? ' big' : '') }, title), after),
+      h('div', { class: 'title-row' }, art, h('h1', { class: 'page-title title' + (big ? ' big' : '') }, title), after),
       subtitle && h('p', { class: 'subtitle' }, subtitle),
       meta && h('dl', { class: 'meta' }, meta.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))))),
     actions && h('div', { class: 'actions' }, actions));
@@ -249,7 +267,10 @@ function drawBrand(server) {
   document.getElementById('brand-star').style.display = server?.logo ? 'none' : '';
   if (server?.footer) document.getElementById('foot-text').textContent = server.footer;
   // CSSOM, not a style attribute: the page's policy allows no inline style.
-  if (server?.accent) for (const token of ['--blue', '--blue-ink']) document.documentElement.style.setProperty(token, server.accent);
+  if (server?.accent) {
+    const style = document.documentElement.style;
+    for (const token of ['--blue', '--blue-ink', '--tblr-primary']) style.setProperty(token, server.accent);
+  }
 }
 
 function drawChrome() {
@@ -279,7 +300,11 @@ function setMenu(open) {
   nav.classList.toggle('open', open);
   menuButton.setAttribute('aria-expanded', String(open));
 }
-menuButton.addEventListener('click', () => setMenu(!nav.classList.contains('open')));
+menuButton.addEventListener('click', () => {
+  const open = !nav.classList.contains('open');
+  setMenu(open);
+  if (open) nav.querySelector('a[href]')?.focus();
+});
 
 /**
  * The full menu only where it fits beside the account and the theme button: with its icons, else without them
@@ -567,7 +592,7 @@ function form(fields, submitLabel, onsubmit, look = 'primary') {
 
 function field(label, name, type, extra) {
   const id = 'f-' + name;
-  return h('div', { class: 'field' }, h('label', { class: 'label', for: id }, label),
+  return h('div', { class: 'field' }, h('label', { class: 'form-label', for: id }, label),
     h('input', { class: 'input', id, name, type, required: true, spellcheck: 'false', autocapitalize: 'off', ...extra }));
 }
 
@@ -686,14 +711,20 @@ function registerAdminPage({ id, label, icon: iconName, path, pattern, page, rol
 }
 
 function adminLayout(current, ...content) {
-  const side = h('nav', { class: 'card side', 'aria-label': 'Admin' },
+  const navigation = h('nav', { id: 'staff-navigation', class: 'nav nav-pills flex-column', 'aria-label': 'Admin' },
     h('span', { class: 'label' }, 'Admin'),
     // The roles' own pages first: moderation, then the GM tools, then the Admin's (a stable sort keeps each group's order).
     adminSections.filter(([id]) => mayUse(sectionRoles[id]))
       .sort((a, b) => roleRank[sectionRoles[a[0]] || 'gm'] - roleRank[sectionRoles[b[0]] || 'gm']).map(([id, href, label, name]) =>
-      link(href, { 'aria-current': id === current ? 'page' : null }, icon(name), label)),
+      link(href, { class: 'nav-link', 'aria-current': id === current ? 'page' : null }, icon(name), label)),
     laterSections.length > 0 && [h('hr'), h('span', { class: 'label' }, 'Coming later')],
     laterSections.map(([, label, name]) => h('span', { class: 'later', 'aria-disabled': 'true' }, icon(name), label)));
+  const side = h('div', { class: 'card side' }, h('button', {
+    type: 'button', class: 'btn btn-outline-secondary side-toggle', 'aria-controls': 'staff-navigation',
+    'aria-expanded': 'false', onclick: e => {
+      e.currentTarget.setAttribute('aria-expanded', String(side.classList.toggle('open')));
+    }
+  }, 'Admin menu', icon('menu')), navigation);
   return h('div', { class: 'admin' }, side, h('div', { class: 'admin-main' }, content));
 }
 

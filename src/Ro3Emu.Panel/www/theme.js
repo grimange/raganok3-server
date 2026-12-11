@@ -4,7 +4,12 @@ function setTheme(theme) {
   try { if (theme) localStorage.setItem('theme', theme); } catch { /* private window: the choice lasts for this page */ }
   const dark = document.documentElement.dataset.theme === 'dark'
     || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.bsTheme = dark ? 'dark' : 'light';
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = dark ? '#141641' : '#dfe4fc';
+  if (meta) meta.content = dark ? '#151f2c' : '#f6f8fb';
 }
 try { setTheme(localStorage.getItem('theme')); } catch { /* no storage: follow the system */ }
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (!document.documentElement.dataset.theme) setTheme(null);
+});

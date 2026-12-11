@@ -1,6 +1,6 @@
 # Web panel
 
-The server has a website built in: a player portal and an admin area, in the launcher's look. It runs inside the
+The server has a website built in: a player portal and an admin area. It runs inside the
 server process on a port of its own, and every change it makes goes through the running server: a ban disconnects
 the player at once, and the panel never writes the database behind the server's back.
 
@@ -15,6 +15,18 @@ the player at once, and the panel never writes the database behind the server's 
 Players log in with the same account name and password as in the game. An account the game created logs in here,
 and an account made on the panel's sign-up page logs in to the game: both paths write the same record
 (`AccountStore.RegisterAsync`, the code of the game's first login).
+
+## Frontend design standard
+
+The fork uses official [Tabler UI](https://docs.tabler.io/) and [Tabler Icons](https://tabler.io/icons) for
+shared layout, navigation, forms, cards, tables, status indicators and responsive behavior. The existing
+client-side router and JSON API serve the same pages and operations. RAP's roster and character views
+use the same panel components.
+
+Tabler UI 1.8.2 is served from the embedded `www/vendor/tabler` assets. The inline icon symbols in
+`www/index.html` use the required outlines from Tabler Icons 3.49.0 alongside the existing RO3Emu
+brand mark. The distribution and license notices travel with the panel. Updating the assets requires
+no changes to the panel build or runtime infrastructure.
 
 ## Turning it on
 
