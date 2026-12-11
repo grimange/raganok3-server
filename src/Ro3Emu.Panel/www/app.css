@@ -329,6 +329,12 @@ select.input{padding-right:var(--s6)}
   flex-direction:column;align-items:stretch;gap:var(--s2);padding:var(--s2);border:1px solid var(--line);border-radius:var(--r3);
   background:var(--surface);box-shadow:var(--shadow-2);visibility:hidden;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity .15s,transform .15s}
 .top.compact .nav.open{visibility:visible;opacity:1;transform:none;pointer-events:auto}
+.top .nav.open{
+  max-height:calc(100vh - var(--bar) - 2 * var(--s2));
+  max-height:calc(100dvh - var(--bar) - 2 * var(--s2));
+  overflow-y:auto;overscroll-behavior-y:contain;
+  scroll-padding-block:var(--s2);
+}
 .top.settling .nav{transition:none}
 .top.compact .nav-links{flex-direction:column}
 .top.compact .nav .link{height:40px}

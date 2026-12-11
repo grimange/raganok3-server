@@ -300,7 +300,11 @@ function setMenu(open) {
   nav.classList.toggle('open', open);
   menuButton.setAttribute('aria-expanded', String(open));
 }
-menuButton.addEventListener('click', () => setMenu(!nav.classList.contains('open')));
+menuButton.addEventListener('click', () => {
+  const open = !nav.classList.contains('open');
+  setMenu(open);
+  if (open) nav.querySelector('a[href]')?.focus();
+});
 
 /**
  * The full menu only where it fits beside the account and the theme button: with its icons, else without them
