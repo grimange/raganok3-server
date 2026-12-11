@@ -279,6 +279,7 @@ function drawChrome() {
   document.getElementById('nav-admin').hidden = !s?.admin;
   document.getElementById('auth').replaceChildren(...authControls(false).filter(Boolean));
   document.getElementById('menu-auth').replaceChildren(...authControls(true).filter(Boolean));
+  if (document.body.classList.contains('rap-workspace')) drawRapNavigation();
   fitNav();
 }
 
@@ -312,6 +313,44 @@ menuButton.addEventListener('click', () => {
  * name and the Admin link change the width it needs.
  */
 const topBar = document.getElementById('top');
+const rapDesktop = matchMedia('(min-width: 1024px)');
+const rapNavToggle = document.getElementById('rap-nav-toggle');
+const rapStaffNav = document.getElementById('rap-staff-navigation');
+let rapNavCollapsed = false;
+let rapTooltips = [];
+function updateRapTooltips() {
+  for (const tooltip of rapTooltips) {
+    tooltip.hide();
+    tooltip.dispose();
+  }
+  rapTooltips = [];
+  if (!rapDesktop.matches || !rapNavCollapsed || !document.body.classList.contains('rap-workspace')) return;
+  for (const anchor of nav.querySelectorAll('.nav-link:not([hidden])')) {
+    rapTooltips.push(new tabler.Tooltip(anchor, { title: anchor.textContent.trim(), placement: 'right',
+      container: 'body', trigger: 'hover focus', delay: { show: 0, hide: 100 }, animation: false }));
+  }
+}
+function drawRapNavigation() {
+  rapStaffNav.replaceChildren(...staffLinks('rap2', 'link'));
+  updateRapTooltips();
+}
+function setRapNavigation(active) {
+  if (document.body.classList.contains('rap-workspace') === active) return;
+  document.body.classList.toggle('rap-workspace', active);
+  rapStaffNav.hidden = !active;
+  rapNavToggle.hidden = !active;
+  if (active) drawRapNavigation(); else updateRapTooltips();
+  fitNav();
+}
+rapNavToggle.addEventListener('click', () => {
+  rapNavCollapsed = !rapNavCollapsed;
+  document.body.classList.toggle('rap-nav-collapsed', rapNavCollapsed);
+  rapNavToggle.setAttribute('aria-expanded', String(!rapNavCollapsed));
+  rapNavToggle.setAttribute('aria-label', rapNavCollapsed ? 'Expand application navigation' : 'Collapse application navigation');
+  updateRapTooltips();
+});
+rapDesktop.addEventListener('change', () => { fitNav(); updateRapTooltips(); });
+
 const phoneWidth = matchMedia('(max-width:860px)');
 function fitNav() {
   const was = topBar.classList.contains('compact');
@@ -319,6 +358,11 @@ function fitNav() {
   topBar.classList.add('settling');
   requestAnimationFrame(() => requestAnimationFrame(() => topBar.classList.remove('settling')));
   topBar.classList.remove('compact', 'bare');
+  if (document.body.classList.contains('rap-workspace')) {
+    if (rapDesktop.matches) setMenu(false);
+    else topBar.classList.add('compact');
+    return;
+  }
   const overflows = () => !phoneWidth.matches && nav.scrollWidth > nav.clientWidth + 1;
   if (overflows()) topBar.classList.add('bare');
   if (overflows()) topBar.classList.replace('bare', 'compact');
@@ -360,6 +404,7 @@ async function route() {
   stopOnline = null;
   setMenu(false);
   const path = location.pathname.replace(/\/+$/, '') || '/';
+  if (!/^\/admin\/rap2(?:\/\d+)?$/.test(path) || !mayUse('admin')) setRapNavigation(false);
   const match = routes.map(([re, page, section]) => [path.match(re), page, section]).find(([m]) => m);
   const token = ++routeToken;
   if (!match) { markNav(null); render(notFound()); return; }
@@ -710,13 +755,18 @@ function registerAdminPage({ id, label, icon: iconName, path, pattern, page, rol
   routes.push([pattern, page, 'admin']);
 }
 
+// Keep each staff role's pages together in both navigation layouts.
+function staffLinks(current, extraClass = '') {
+  return adminSections.filter(([id]) => mayUse(sectionRoles[id]))
+    .sort((a, b) => roleRank[sectionRoles[a[0]] || 'gm'] - roleRank[sectionRoles[b[0]] || 'gm'])
+    .map(([id, href, label, name]) => link(href, {
+      class: ['nav-link', extraClass].filter(Boolean).join(' '), 'aria-current': id === current ? 'page' : null
+    }, icon(name), h('span', { class: 'nav-link-title' }, label)));
+}
+
 function adminLayout(current, ...content) {
   const navigation = h('nav', { id: 'staff-navigation', class: 'nav nav-pills flex-column', 'aria-label': 'Admin' },
-    h('span', { class: 'label' }, 'Admin'),
-    // The roles' own pages first: moderation, then the GM tools, then the Admin's (a stable sort keeps each group's order).
-    adminSections.filter(([id]) => mayUse(sectionRoles[id]))
-      .sort((a, b) => roleRank[sectionRoles[a[0]] || 'gm'] - roleRank[sectionRoles[b[0]] || 'gm']).map(([id, href, label, name]) =>
-      link(href, { class: 'nav-link', 'aria-current': id === current ? 'page' : null }, icon(name), label)),
+    h('span', { class: 'label' }, 'Admin'), staffLinks(current),
     laterSections.length > 0 && [h('hr'), h('span', { class: 'label' }, 'Coming later')],
     laterSections.map(([, label, name]) => h('span', { class: 'later', 'aria-disabled': 'true' }, icon(name), label)));
   const side = h('div', { class: 'card side' }, h('button', {

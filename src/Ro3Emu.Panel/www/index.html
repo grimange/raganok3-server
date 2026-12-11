@@ -109,22 +109,24 @@
     <a class="navbar-brand brand" href="/" data-link><svg class="i" id="brand-star"><use href="#i-star"/></svg><img class="brand-logo" id="brand-logo" alt="" hidden><span id="brand-name">RO3Emu</span></a>
     <nav class="nav" id="nav" aria-label="Main">
       <div class="nav-links">
-        <a class="nav-link link" href="/" data-link data-nav="home"><svg class="i"><use href="#i-home"/></svg>Home</a>
-        <a class="nav-link link" href="/online" data-link data-nav="online"><svg class="i"><use href="#i-users"/></svg>Who's online</a>
-        <a class="nav-link link" href="/rankings" data-link data-nav="rankings"><svg class="i"><use href="#i-trophy"/></svg>Rankings</a>
-        <a class="nav-link link" href="/news" data-link data-nav="news"><svg class="i"><use href="#i-book"/></svg>News</a>
-        <a class="nav-link link" href="/items" data-link data-nav="items"><svg class="i"><use href="#i-box"/></svg>Items</a>
-        <a class="nav-link link" href="/monsters" data-link data-nav="monsters"><svg class="i"><use href="#i-paw"/></svg>Monsters</a>
-        <a class="nav-link link" href="/maps" data-link data-nav="maps"><svg class="i"><use href="#i-map"/></svg>Maps</a>
-        <a class="nav-link link" href="/database" data-link data-nav="database"><svg class="i"><use href="#i-grid"/></svg>Database</a>
-        <a class="nav-link link" href="/guilds" data-link data-nav="guilds"><svg class="i"><use href="#i-flag"/></svg>Guilds</a>
-        <a class="nav-link link" href="/market" data-link data-nav="market"><svg class="i"><use href="#i-coins"/></svg>Market</a>
-        <a class="nav-link link" href="/admin" data-link data-nav="admin" id="nav-admin" hidden><svg class="i"><use href="#i-shield"/></svg>Admin</a>
+        <a class="nav-link link" href="/" data-link data-nav="home"><svg class="i"><use href="#i-home"/></svg><span class="nav-link-title">Home</span></a>
+        <a class="nav-link link" href="/online" data-link data-nav="online"><svg class="i"><use href="#i-users"/></svg><span class="nav-link-title">Who's online</span></a>
+        <a class="nav-link link" href="/rankings" data-link data-nav="rankings"><svg class="i"><use href="#i-trophy"/></svg><span class="nav-link-title">Rankings</span></a>
+        <a class="nav-link link" href="/news" data-link data-nav="news"><svg class="i"><use href="#i-book"/></svg><span class="nav-link-title">News</span></a>
+        <a class="nav-link link" href="/items" data-link data-nav="items"><svg class="i"><use href="#i-box"/></svg><span class="nav-link-title">Items</span></a>
+        <a class="nav-link link" href="/monsters" data-link data-nav="monsters"><svg class="i"><use href="#i-paw"/></svg><span class="nav-link-title">Monsters</span></a>
+        <a class="nav-link link" href="/maps" data-link data-nav="maps"><svg class="i"><use href="#i-map"/></svg><span class="nav-link-title">Maps</span></a>
+        <a class="nav-link link" href="/database" data-link data-nav="database"><svg class="i"><use href="#i-grid"/></svg><span class="nav-link-title">Database</span></a>
+        <a class="nav-link link" href="/guilds" data-link data-nav="guilds"><svg class="i"><use href="#i-flag"/></svg><span class="nav-link-title">Guilds</span></a>
+        <a class="nav-link link" href="/market" data-link data-nav="market"><svg class="i"><use href="#i-coins"/></svg><span class="nav-link-title">Market</span></a>
+        <a class="nav-link link" href="/admin" data-link data-nav="admin" id="nav-admin" hidden><svg class="i"><use href="#i-shield"/></svg><span class="nav-link-title">Admin</span></a>
       </div>
+      <div class="nav-links" id="rap-staff-navigation" hidden></div>
       <div class="menu-auth" id="menu-auth"></div>
     </nav>
     <div class="auth" id="auth"></div>
     <button type="button" class="btn btn-icon btn-outline-secondary icon-btn theme-btn" id="theme" aria-label="Dark or light theme" title="Dark or light theme"><svg class="i moon"><use href="#i-moon"/></svg><svg class="i sun"><use href="#i-sun"/></svg></button>
+    <button type="button" class="btn btn-icon btn-outline-secondary icon-btn" id="rap-nav-toggle" aria-label="Collapse application navigation" aria-controls="nav" aria-expanded="true" hidden><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
     <button type="button" class="btn btn-icon btn-outline-secondary icon-btn menu-btn" id="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav"><svg class="i"><use href="#i-menu"/></svg></button>
   </div>
 </header>
