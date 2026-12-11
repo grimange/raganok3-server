@@ -205,9 +205,11 @@
   .rap-workspace .top .brand { grid-area: 1 / 1; font-size: 1rem; }
   .rap-workspace #rap-nav-toggle { display: grid; grid-area: 1 / 2; margin: 0; }
   .rap-workspace .top .nav { grid-area: 2 / 1 / 3 / -1; display: flex; flex-direction: column; align-items: stretch;
-    overflow-y: auto; align-self: stretch; padding: .125rem; }
+    overflow: hidden auto; align-self: stretch; padding: .125rem; }
   .rap-workspace .nav-links { display: flex; flex-direction: column; gap: .125rem; }
-  .rap-workspace .nav-links .link { padding-inline: .5rem; gap: .5rem; flex: none; }
+  .rap-workspace .nav-links .link { min-width: 0; height: auto; min-height: 2rem; padding: .35rem .5rem;
+    gap: .5rem; flex: none; white-space: normal; line-height: 1.15; }
+  .rap-workspace .nav-links .link svg { flex: none; }
   .rap-workspace .nav-links .link[hidden] { display: none; }
   .rap-workspace .top .auth { grid-area: 3 / 1; margin: 0; min-width: 0; gap: .25rem; }
   .rap-workspace .top .me { min-width: 0; }
@@ -233,7 +235,8 @@
   .rap2-mobile-roster { display: block; }
 }
 @media (max-width: 660px) {
-  .rap2-population-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rap2-population-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; }
+  .rap2-population-grid .rap2-stat .card-body { padding: .5rem; gap: .375rem; }
   .rap2-combat-stats { grid-template-columns: minmax(0, 1fr); }
   .rap2-pair { grid-template-columns: minmax(0, 1fr); }
   .rap2-tabs .icon { display: none; }
