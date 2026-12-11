@@ -62,6 +62,7 @@ function rap2Page(selected) {
   let roster, reports, census, sampleStart, lastSheet = -Infinity, pending = false, failed = false, errorMessage;
   let filter = 'All', sending = false, activeTab = 'overview';
   const sections = new Map();
+  const activityEvidence = new WeakMap();
   const summary = h('div', { class: 'rap2-population' });
   const rosterHost = h('aside', { class: 'rap2-roster', 'aria-label': 'Character roster' });
   const character = h('div', { class: 'rap2-character' });
@@ -102,8 +103,17 @@ function rap2Page(selected) {
       const old = previous.node;
       const focus = document.activeElement;
       const focusKey = old.contains(focus) && (focus.dataset.key || focus.getAttribute('href'));
-      const open = new Set([...old.querySelectorAll('details[open][data-key]')].map(d => d.dataset.key));
-      for (const d of node.querySelectorAll('details[data-key]')) d.open = open.has(d.dataset.key);
+      const details = [...node.querySelectorAll('details[data-key]')];
+      const retainedDetail = oldDetail => {
+        const members = activityEvidence.get(oldDetail);
+        return details.find(d => d.dataset.key === oldDetail.dataset.key) ||
+          (members && details.find(d => activityEvidence.get(d)?.some(key => members.includes(key))));
+      };
+      // Match a grouped row through its retained events if the first event has rolled out.
+      for (const d of old.querySelectorAll('details[open][data-key]')) {
+        const retained = retainedDetail(d);
+        if (retained) retained.open = true;
+      }
       const scrolls = [...old.querySelectorAll('[data-rap2-scroll]')].map(el => [el.dataset.rap2Scroll, el.scrollTop]);
       old.replaceWith(node);
       for (const el of node.querySelectorAll('[data-rap2-scroll]')) {
@@ -112,7 +122,9 @@ function rap2Page(selected) {
       if (focusKey) {
         const replacement = [...node.querySelectorAll('[data-key],a[href]')].find(el =>
           (el.dataset.key || el.getAttribute('href')) === focusKey && !el.disabled);
-        (replacement || node.querySelector('[data-focus-fallback],summary'))?.focus({ preventScroll: true });
+        const focusedDetail = focus.matches('summary') && focus.parentElement;
+        const retainedSummary = focusedDetail && retainedDetail(focusedDetail)?.querySelector('summary');
+        (replacement || retainedSummary || node.querySelector('[data-focus-fallback],summary'))?.focus({ preventScroll: true });
       }
     } else host.append(node);
     sections.set(key, { signature, node });
@@ -242,15 +254,15 @@ function rap2Page(selected) {
             [r.sampleFresh ? 'Native party' : 'Native party at last observation', party],
             ['Runtime attachment', attachment(r)]
           ])))),
-        card('Recent Gameplay Outcomes', h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary',
+        card('Recent Gameplay Outcomes', h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', 'data-key': 'view-activity',
           onclick: () => { tabList.querySelector('#rap2-tab-activity').click(); tabList.querySelector('#rap2-tab-activity').focus(); } },
         'View Activity'), recentOutcomes(events, report))), panes.overview);
     }
-    if (activeTab === 'combat') section('combat', [...common, events, events.map(eventText)], () => combat(events), panes.combat);
+    if (activeTab === 'combat') section('combat', [...common, events, events.map(eventText)], () => combat(events, r.roleId), panes.combat);
     if (activeTab === 'loadout') section('loadout', [...common, s.stats, s.equipment, s.skills], () => loadout(s), panes.loadout);
     if (activeTab === 'progression') section('progression', [...common, s.level, s.jobLevel, s.exp, s.jobExp, s.statPoints,
       s.skillPoints, events, events.map(eventText)], () => progression(r, events), panes.progression);
-    if (activeTab === 'activity') section('activity', [...common, events, filter, events.map(eventText)], () => activityCard(events), panes.activity);
+    if (activeTab === 'activity') section('activity', [...common, events, filter, events.map(eventText)], () => activityCard(events, r.roleId), panes.activity);
     if (activeTab === 'runtime') section('runtime', [...common, r.active, r.status, r.sampleFresh, report?.state,
       report?.generation, report?.accepted, report?.pending, report?.updatedUtc, seen, census?.capturedUtc, r.fresh,
       sending, errorMessage], () => runtime(r), panes.runtime);
@@ -275,7 +287,7 @@ function rap2Page(selected) {
         icon(glyph), h('span', null, label), time && rap2Time(time)))) : body('No meaningful outcomes retained for this attachment.');
   }
 
-  function combat(events) {
+  function combat(events, roleId) {
     const retained = events.filter(e => rap2Category(e.kind) === 'Combat');
     const skills = new Map();
     let hits = 0, hitDamage = 0, healing = 0, healEffects = 0;
@@ -313,7 +325,7 @@ function rap2Page(selected) {
             h('th', { scope: 'row' }, k.name, k.id != null && rap2Details('skill-' + k.id, 'Native ID', String(k.id))),
             [k.hits, k.damage, k.effectDamage, k.healing].map(n => h('td', { class: 'text-end' }, rap2Number(n || null))))))))) :
         body('No retained skill effects or hit records.')),
-      card('Recent Combat Outcomes', null, retained.length ? feed([...retained].slice(-8), 'combat') :
+      card('Recent Combat Outcomes', null, retained.length ? feed([...retained].slice(-8), 'combat', roleId) :
         body('No retained combat observations.')));
   }
 
@@ -345,11 +357,11 @@ function rap2Page(selected) {
         body(facts([['Base level', rap2Number(s.level)], ['Base EXP', rap2Number(s.exp)],
           ['Job level', rap2Number(s.jobLevel)], ['Job EXP', rap2Number(s.jobExp)], ['Available stat points', rap2Number(s.statPoints)],
           ...(s.skillPoints != null ? [['Available skill points', rap2Number(s.skillPoints)]] : [])]))),
-      card('Recent Advancement & Quest Progress', null, development.length ? feed(development, 'progression') :
+      card('Recent Advancement & Quest Progress', null, development.length ? feed(development, 'progression', r.roleId) :
         body('No retained native advancement or quest observations.')));
   }
 
-  function activityCard(events) {
+  function activityCard(events, roleId) {
     const filtered = events.filter(e => filter === 'All' || rap2Category(e.kind) === filter);
     return card('Recent Activity', null, [
       h('div', { class: 'rap2-controls' }, h('span', { class: 'text-secondary small' },
@@ -358,12 +370,12 @@ function rap2Page(selected) {
         h('button', { type: 'button', class: 'btn btn-sm ' + (filter === label ? 'btn-primary' : 'btn-outline-secondary'),
           'data-key': 'filter-' + label, 'aria-pressed': String(filter === label),
           onclick: () => { filter = label; render(); } }, label)))),
-      filtered.length ? feed(filtered, 'activity', filter === 'All') :
+      filtered.length ? feed(filtered, 'activity', roleId, filter === 'All') :
         body(events.length ? 'No retained events match this filter.' : 'No retained observations for this attachment.')
     ]);
   }
 
-  function feed(events, id, groupHits = true) {
+  function feed(events, id, roleId, groupHits = true) {
     const groups = [];
     for (const e of events) {
       const last = groups.at(-1);
@@ -376,14 +388,16 @@ function rap2Page(selected) {
     }
     return h('ol', { class: 'rap2-feed list-group list-group-flush', 'data-rap2-scroll': id }, groups.reverse().map(group => {
       const e = group[0];
-      const key = e.utc + '-' + e.kind + '-' + JSON.stringify(e.facts);
+      const keys = group.map(event => roleId + '-' + event.utc + '-' + event.kind + '-' + JSON.stringify(event.facts));
       const text = group.length === 1 ? eventText(e) : rap2Event({ ...e, facts: { ...e.facts,
         damage: group.reduce((sum, row) => sum + (Number(row.facts.damage) || 0), 0) } }, memberName) +
         ' · ' + plural(group.length, 'recorded hit');
-      return h('li', { class: 'list-group-item p-0' }, rap2Details(id + '-' + key,
+      const details = rap2Details(id + '-' + keys[0],
         [icon(rap2EventIcon(e)), h('span', null, text), rap2Time(group.at(-1).utc)],
         h('div', { class: 'rap2-evidence' }, h('div', { class: 'text-secondary small' }, 'Native evidence'),
-          rap2Evidence(group.length === 1 ? e : group))));
+          rap2Evidence(group.length === 1 ? e : group)));
+      activityEvidence.set(details, keys);
+      return h('li', { class: 'list-group-item p-0' }, details);
     }));
   }
 
