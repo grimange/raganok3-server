@@ -65,3 +65,9 @@ client cannot establish is marked `(inferred)` where it is implemented. Never pr
   credentials, logs with personal data.
 - Commit messages: a short imperative subject in English, an optional body that explains why. No tool attribution
   trailers.
+
+## Web panel in this fork
+
+Tabler UI and Tabler Icons are the canonical presentation standard for the RO3Emu web panel and RAP.
+Reuse their layouts, components, typography and theme. Preserve the panel's existing session, permission,
+API and persistence contracts. See the [web panel guide](docs/guide/panel.md#frontend-design-standard).
