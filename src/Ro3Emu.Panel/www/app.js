@@ -325,9 +325,11 @@ function updateRapTooltips() {
   }
   rapTooltips = [];
   if (!rapDesktop.matches || !rapNavCollapsed || !document.body.classList.contains('rap-workspace')) return;
-  for (const anchor of nav.querySelectorAll('.nav-link:not([hidden])')) {
-    rapTooltips.push(new tabler.Tooltip(anchor, { title: anchor.textContent.trim(), placement: 'right',
-      container: 'body', trigger: 'hover focus', delay: { show: 0, hide: 100 }, animation: false }));
+  const controls = topBar.querySelectorAll('.brand, #nav .nav-link:not([hidden]), #auth .me, #auth .icon-btn, #theme, #rap-nav-toggle');
+  for (const control of controls) {
+    const title = control.title || control.getAttribute('aria-label') || control.textContent.trim();
+    rapTooltips.push(new tabler.Tooltip(control, { title, placement: 'right', container: 'body',
+      trigger: 'hover focus', delay: { show: 0, hide: 100 }, animation: false }));
   }
 }
 function drawRapNavigation() {
