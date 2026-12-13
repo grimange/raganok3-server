@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Romsg;
 using Ro3Emu.Bot;
 using Ro3Emu.Server;
 using Ro3Emu.Server.Game;
@@ -90,6 +91,31 @@ public sealed class LoginGateTests : IAsyncLifetime
         Assert.DoesNotContain(bot.Inbox.Snapshot(), e => e.Kind == BotEventKind.Game && e.MsgId != MsgId.Heartbeat);
         // The role screen still works: a role is created and enters the world.
         await bot.EnterWorldAsync((await bot.CreateRoleAsync("Screen")).RoleBaseInfo.Id);
+    }
+
+    [Fact]
+    public async Task HeartbeatsEchoTheRequestingSessionsTagAndServerTime()
+    {
+        await using var alice = new BotClient(_http, _pem);
+        await using var bob = new BotClient(_http, _pem);
+        await alice.LoginAsync("alice", "pw");
+        await bob.LoginAsync("bob", "pw");
+        await alice.OpenGateAsync();
+        await bob.EnterGateAsync();
+
+        async Task Check(BotClient client, Ping ping)
+        {
+            using var reply = client.Inbox.Expect(e => e.IsGame(MsgId.Heartbeat));
+            ulong before = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            await client.SendGameAsync(MsgId.Heartbeat, ping);
+            var pong = Pong.Parser.ParseFrom((await reply.WaitAsync(TimeSpan.FromSeconds(5))).Body);
+            Assert.Equal(ping.StrDebugTag, pong.StrDebugTag);
+            Assert.InRange(pong.ServerTimeMs, before, (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+
+        await Task.WhenAll(Check(alice, new Ping { StrDebugTag = "ro3pt:0000000000000001| α " }),
+            Check(bob, new Ping { StrDebugTag = "ro3pt:0000000000000001| β " }));
+        await Task.WhenAll(Check(alice, new Ping()), Check(bob, new Ping { Account = "bob" }));
     }
 
     [Fact]
