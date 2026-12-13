@@ -82,15 +82,17 @@ public sealed class CoreMessages(
             await guilds.OnlineChangedAsync(session, true);
             await guilds.SceneGuildIdAsync(session);
         }, runtimeOrigin: OwnedContinuation);
-        routes.Map(MsgId.Heartbeat, "daily", RouteAdmission.Runtime, async session =>
+        routes.Map<Ping>(MsgId.Heartbeat, "daily", RouteAdmission.Runtime, async (session, ping) =>
         {
+            // RO3.ClientTiming.HeartbeatTiming.Receive matches Pong.strDebugTag to Ping.strDebugTag (MG_Login.proto).
+            // Answer before maintenance can wait on role or guild reservations.
+            await session.SendGameAsync(MsgId.Heartbeat, new Pong { ServerTimeMs = roleSessions.NowMs(), StrDebugTag = ping.StrDebugTag });
             async Task OwnAsync() { await daily.ReconcileWindowsAsync(session); await dungeons.ReconcileAsync(session); }
             if (session.Owners is { } owners && session.Role is { } role)
                 await owners.RunSessionAsync("heartbeat",
                     [Ownership.ReservationKey.Role(role.Id), Ownership.ReservationKey.Lifecycle(role.Id)], session, OwnAsync);
             else await OwnAsync();
             await guilds.ReconcileOnHeartbeatAsync();
-            await session.SendGameAsync(MsgId.Heartbeat, new Pong { ServerTimeMs = roleSessions.NowMs() });
         }, runtimeOrigin: OwnedContinuation);
     }
 

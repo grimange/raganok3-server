@@ -239,12 +239,12 @@ public sealed partial class GuildTests : IAsyncLifetime
         guild.BuildingEndTimes[1] = _clock.GetUtcNow().ToUnixTimeMilliseconds() - 1;
         Assert.True(store.Save(guild));
         await alice.HeartbeatAsync(); // GuildService.ReconcileOnHeartbeatAsync finishes it, no guild operation needed
+        Assert.Equal(2, (await Next(alice, GuildService.BaseChange, GuildBaseInfoChangeNtf.Parser,
+            x => x.Build?.BuildingID == 1 && x.Build.Level == 2)).Build.Level);
         guild = store.Get(id)!;
         Assert.Equal(2, guild.Buildings[1]);
         Assert.Equal(2, guild.Level);
         Assert.False(guild.BuildingEndTimes.ContainsKey(1));
-        Assert.Equal(2, (await Next(alice, GuildService.BaseChange, GuildBaseInfoChangeNtf.Parser,
-            x => x.Build?.BuildingID == 1 && x.Build.Level == 2)).Build.Level);
     }
 
     [ClientDataFact]
